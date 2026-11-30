@@ -97,8 +97,11 @@ class SandboxRechargeTest {
         SandboxPaymentService payments(
                 SandboxRechargeService orders,
                 SandboxPaymentMapper mapper,
-                SandboxGateway gateway) {
-            return new SandboxPaymentService(orders, mapper, gateway);
+                SandboxGateway gateway,
+                AlipaySandboxProperties properties) {
+            var provider = new com.threadfit.glucopilot.payment.provider.AlipaySandboxPaymentProvider(
+                    gateway, mock(SandboxTransferGateway.class), properties);
+            return new SandboxPaymentService(orders, mapper, new PaymentService(List.of(provider)));
         }
     }
 
@@ -289,6 +292,10 @@ class SandboxRechargeTest {
     @Test
     void concurrentNotificationsAndQueriesSerializeWithoutDoubleCredit() throws Exception {
         String no = create("request_001");
+        when(gateway.query(any())).thenReturn(paid(no, "trade_001"));
+        when(gateway.verify(any())).thenReturn(true);
+        var notice = Map.of("out_trade_no", no, "trade_no", "trade_001", "trade_status", "TRADE_SUCCESS",
+                "total_amount", "10.00", "app_id", "2026000000000001", "seller_id", "2088000000000001");
         var executor = Executors.newFixedThreadPool(2);
         var start = new CountDownLatch(1);
         try {
@@ -296,14 +303,13 @@ class SandboxRechargeTest {
                     executor.submit(
                             () -> {
                                 start.await();
-                                orders.settle(paid(no, "trade_001"));
-                                return true;
+                                return payments.notify(notice);
                             });
             var two =
                     executor.submit(
                             () -> {
                                 start.await();
-                                orders.settle(paid(no, "trade_001"));
+                                payments.refresh(1, no);
                                 return true;
                             });
             start.countDown();

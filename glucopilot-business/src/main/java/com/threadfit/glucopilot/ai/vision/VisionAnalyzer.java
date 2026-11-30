@@ -92,13 +92,22 @@ public class VisionAnalyzer {
      * 按业务场景执行一次视觉识别。调用方负责解析结构化结果；本方法只处理图片读取、大小限制和场景提示词。
      */
     public String analyze(MediaFile media, SceneCode scene, String instruction) {
+        return analyze(media, scene, instruction, promptTemplateService.systemPrompt(scene));
+    }
+
+    /** 医院单据使用同一视觉模型，但独立转写提示词，不沿用聊天描述或医疗建议提示词。 */
+    public String transcribeDocument(MediaFile media, String systemPrompt) {
+        return analyze(media, SceneCode.CHAT_IMAGE, "请忠实转写这张医院单据，并按系统要求输出JSON。", systemPrompt);
+    }
+
+    private String analyze(MediaFile media, SceneCode scene, String instruction, String systemPrompt) {
         ChatClient visionClient = chatClientRegistry.visionClient(scene);
         AIProperties.VisionProperties vision = aiProperties.getVision();
         String mimeType = requireImage(media, vision);
         byte[] bytes = readWithinLimit(media, vision);
         ChatClient.ChatClientRequestSpec prompt = visionClient.prompt()
                 // 提示词每请求取一次（已可后台维护），不是启动期烤进 client 的那一份
-                .system(promptTemplateService.systemPrompt(scene));
+                .system(systemPrompt);
         // 场景参数（温度/输出上限，后台可改）：饮食分析用 ai.meal.* + 0.1，其余场景默认继承视觉模型自身参数
         ChatOptions.Builder<?> sceneOptions = chatClientRegistry.visionOptionsBuilder(scene);
         if (sceneOptions != null) {

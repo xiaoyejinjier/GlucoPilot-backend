@@ -44,6 +44,7 @@ public class HealthProfileServiceImpl implements HealthProfileService {
     };
 
     private final UserHealthMapper userHealthMapper;
+    private final com.threadfit.glucopilot.profile.health.mapper.HealthRecordMapper healthRecordMapper;
 
     @Override
     public HealthView healthViewOf(Long userId) {
@@ -199,6 +200,7 @@ public class HealthProfileServiceImpl implements HealthProfileService {
     @Override
     @Transactional
     public void purgeAccountData(Long userId) {
+        healthRecordMapper.purge(userId);
         userHealthMapper.purgeByUserId(userId);
     }
 

@@ -168,8 +168,8 @@ public class LocalObjectStorageService implements ObjectStorageService {
     /** Newly introduced article drafts must never bypass article visibility via the local preview route. */
     public byte[] getPublicObject(String storageKey) {
         Path relative=root.relativize(resolvePath(storageKey));
-        // 7/8 是待审核/未发布稿件目录，禁止借公开预览路由绕过审核
-        if(relative.getNameCount()==0 || java.util.Set.of("7","8").contains(relative.getName(0).toString())) {
+        // 7/8是文章草稿，9/10是私有问诊和医院单据，必须经对应业务的鉴权读取。
+        if(relative.getNameCount()==0 || java.util.Set.of("7","8","9","10").contains(relative.getName(0).toString())) {
             throw new BizException(ErrorCode.NOT_FOUND,"图片不存在或不可公开查看");
         }
         return getObject(storageKey);

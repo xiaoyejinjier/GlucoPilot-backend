@@ -114,9 +114,13 @@ class ConsultationWorkflowTest {
         WithdrawalTransferService transfers(
                 SqlSessionFactory f,
                 WithdrawalTransferStore store,
-                SandboxTransferGateway gateway) {
+                SandboxTransferGateway gateway,
+                AlipaySandboxProperties properties) {
+            var provider = new com.threadfit.glucopilot.payment.provider.AlipaySandboxPaymentProvider(
+                    mock(com.threadfit.glucopilot.payment.service.SandboxGateway.class), gateway, properties);
             return new WithdrawalTransferService(
-                    store, new SqlSessionTemplate(f).getMapper(WithdrawalMapper.class), gateway);
+                    store, new SqlSessionTemplate(f).getMapper(WithdrawalMapper.class),
+                    new com.threadfit.glucopilot.payment.service.PaymentService(List.of(provider)));
         }
 
         @Bean

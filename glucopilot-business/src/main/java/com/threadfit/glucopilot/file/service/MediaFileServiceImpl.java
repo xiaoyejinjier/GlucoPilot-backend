@@ -149,7 +149,7 @@ public class MediaFileServiceImpl implements MediaFileService {
     }
 
     /**
-     * 账号注销：删除 C 端业务媒体（bizType 1..6）的对象与行；7/8 社区配图/视频保留。
+     * 账号注销：删除1..6、9/10私有业务媒体的对象与行；7/8社区配图/视频保留。
      * <p>
      * 顺序：<b>先删对象，再删行</b>。反过来的话行没了就再也拿不到 storageKey，
      * 一旦对象删除失败就成了"永久孤儿"，重试也救不回来。
@@ -164,7 +164,8 @@ public class MediaFileServiceImpl implements MediaFileService {
                 .eq(MediaFile::getUserId, userId)
                 .and(q -> q.between(MediaFile::getBizType,
                         CodeEnum.MediaBizType.AVATAR.getCode(), CodeEnum.MediaBizType.CHAT_VOICE.getCode())
-                        .or().eq(MediaFile::getBizType, CodeEnum.MediaBizType.CONSULTATION_IMAGE.getCode())));
+                        .or().eq(MediaFile::getBizType, CodeEnum.MediaBizType.CONSULTATION_IMAGE.getCode())
+                        .or().eq(MediaFile::getBizType, CodeEnum.MediaBizType.HOSPITAL_RECORD.getCode())));
         for (MediaFile file : owned) {
             String storageKey = file.getStorageKey();
             if (storageKey == null || storageKey.isBlank()) {
@@ -230,6 +231,8 @@ public class MediaFileServiceImpl implements MediaFileService {
 
     /** 入参体积 / MIME 白名单校验（凭证与登记入口共用，顺序固定：大小在前、MIME 在后）。 */
     private void validateSizeAndMime(MediaBizType bizType, String mimeType, long sizeBytes) {
+        if (bizType == MediaBizType.HOSPITAL_RECORD && sizeBytes > 5L * 1024 * 1024)
+            throw new BizException(ErrorCode.BAD_REQUEST, "医院单据图片不能超过5MB");
         if (bizType == MediaBizType.CONSULTATION_IMAGE && sizeBytes > 5L * 1024 * 1024)
             throw new BizException(ErrorCode.BAD_REQUEST, "问诊图片不能超过5MB");
         if (bizType == MediaBizType.ARTICLE_IMAGE && sizeBytes > 5L * 1024 * 1024) {
@@ -246,6 +249,9 @@ public class MediaFileServiceImpl implements MediaFileService {
     }
 
     private MediaFileRegisterResult toResult(MediaFile row) {
+        if (Integer.valueOf(10).equals(row.getBizType()))
+            return MediaFileRegisterResult.builder().id(String.valueOf(row.getId()))
+                    .fileUrl("/api/v1/health-record-media/" + row.getId()).build();
         if(Integer.valueOf(9).equals(row.getBizType()))return MediaFileRegisterResult.builder().id(String.valueOf(row.getId())).fileUrl("/api/v1/consultation-media/"+row.getId()).build();
         return MediaFileRegisterResult.builder()
                 .id(String.valueOf(row.getId()))

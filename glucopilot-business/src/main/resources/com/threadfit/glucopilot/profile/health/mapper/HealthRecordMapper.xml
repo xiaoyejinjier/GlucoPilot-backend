@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.threadfit.glucopilot.profile.health.mapper.HealthRecordMapper">
+    <!-- 每个分支均限定本人；先合并并统一排序，再分页，避免两类记录各自分页造成乱序。 -->
+    <sql id="unifiedRecords">
+        SELECT c.id, 'MINI' AS source, c.title,
+               COALESCE(c.claimed_at, c.created_at) AS occurred_at,
+               COALESCE(d.hospital, '') AS hospital,
+               COALESCE(d.real_name, '') AS doctor_name,
+               c.status, LEFT(c.symptoms, 160) AS preview
+        FROM consultation_request c
+        LEFT JOIN consultation_doctor d ON d.user_id = c.doctor_user_id
+        WHERE c.patient_id = #{user}
+          AND c.doctor_user_id IS NOT NULL
+          AND #{source} IN ('ALL', 'MINI')
+        UNION ALL
+        SELECT h.id, 'HOSPITAL' AS source, h.title,
+               CAST(h.visit_date AS DATETIME) AS occurred_at,
+               h.hospital, h.doctor_name, 'SAVED' AS status,
+               LEFT(h.record_text, 160) AS preview
+        FROM hospital_health_record h
+        WHERE h.user_id = #{user}
+          AND #{source} IN ('ALL', 'HOSPITAL')
+    </sql>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM (<include refid="unifiedRecords"/>) records
+    </select>
+    <select id="list" resultType="com.threadfit.glucopilot.profile.health.entity.HealthRecordRow">
+        SELECT * FROM (<include refid="unifiedRecords"/>) records
+        ORDER BY occurred_at DESC, source DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="lockOwner" resultType="long">
+        SELECT id FROM user_account WHERE id = #{user} FOR UPDATE
+    </select>
+    <select id="owned" resultType="com.threadfit.glucopilot.profile.health.entity.HospitalRecord">
+        SELECT * FROM hospital_health_record WHERE user_id = #{user} AND id = #{id}
+    </select>
+    <select id="request" resultType="com.threadfit.glucopilot.profile.health.entity.HospitalRecord">
+        SELECT * FROM hospital_health_record WHERE user_id = #{user} AND client_request_id = #{key}
+    </select>
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO hospital_health_record
+            (user_id, media_id, title, hospital, doctor_name, visit_date, record_text, client_request_id)
+        VALUES
+            (#{userId}, #{mediaId}, #{title}, #{hospital}, #{doctorName}, #{visitDate}, #{recordText}, #{clientRequestId})
+    </insert>
+    <delete id="purge">
+        DELETE FROM hospital_health_record WHERE user_id = #{user}
+    </delete>
+</mapper>

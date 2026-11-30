@@ -48,7 +48,10 @@ class WithdrawalRecipientServiceTest {
     final SandboxGateway gateway = mock(SandboxGateway.class);
     final AlipaySandboxProperties settings = mock(AlipaySandboxProperties.class);
     final WithdrawalRecipientService service =
-            new WithdrawalRecipientService(withdrawals, payments, consultations, gateway, settings);
+            new WithdrawalRecipientService(withdrawals, payments, consultations,
+                    new com.threadfit.glucopilot.payment.service.PaymentService(java.util.List.of(
+                            new com.threadfit.glucopilot.payment.provider.AlipaySandboxPaymentProvider(
+                                    gateway, mock(com.threadfit.glucopilot.payment.service.SandboxTransferGateway.class), settings))), settings);
 
     @BeforeEach
     void setup() {
@@ -56,6 +59,7 @@ class WithdrawalRecipientServiceTest {
         doctor.setStatus("APPROVED");
         when(consultations.doctor(30L)).thenReturn(doctor);
         when(settings.transferReady()).thenReturn(true);
+        when(settings.ready()).thenReturn(true);
         when(settings.getAppId()).thenReturn("app");
         when(settings.getSellerId()).thenReturn("2088000000000001");
     }
@@ -92,7 +96,7 @@ class WithdrawalRecipientServiceTest {
     @Test
     void verifiedPaidRechargeSuppliesBuyerWithoutCreditingOrCreatingAnyOrder() {
         var order = order();
-        when(gateway.query(order)).thenReturn(proof("TRADE_SUCCESS", "2088000000000002"));
+        when(gateway.query(any())).thenReturn(proof("TRADE_SUCCESS", "2088000000000002"));
         var result = service.resolve(30L);
         assertEquals("RECHARGE", result.source());
         assertEquals("2088000000000002", result.payeeUserId());
@@ -107,9 +111,9 @@ class WithdrawalRecipientServiceTest {
         assertThrows(BizException.class, () -> service.resolve(30L));
         verifyNoInteractions(gateway);
         order.setUserId(30L);
-        when(gateway.query(order)).thenReturn(proof("WAIT_BUYER_PAY", "2088000000000002"));
+        when(gateway.query(any())).thenReturn(proof("WAIT_BUYER_PAY", "2088000000000002"));
         assertThrows(BizException.class, () -> service.resolve(30L));
-        when(gateway.query(order))
+        when(gateway.query(any()))
                 .thenReturn(
                         new Proof(
                                 "SR1",
@@ -120,7 +124,7 @@ class WithdrawalRecipientServiceTest {
                                 "2088000000000001",
                                 "2088000000000002"));
         assertThrows(BizException.class, () -> service.resolve(30L));
-        when(gateway.query(order))
+        when(gateway.query(any()))
                 .thenReturn(
                         new Proof(
                                 "OTHER",
@@ -138,7 +142,7 @@ class WithdrawalRecipientServiceTest {
         assertEquals("NONE", service.resolve(30L).source());
         var order = order();
         for (String uid : new String[] {"", "2088000000000001", "12345678900"}) {
-            when(gateway.query(order)).thenReturn(proof("TRADE_FINISHED", uid));
+            when(gateway.query(any())).thenReturn(proof("TRADE_FINISHED", uid));
             assertNull(service.resolve(30L).payeeUserId());
         }
         assertThrows(BizException.class, () -> service.resolve(22L));

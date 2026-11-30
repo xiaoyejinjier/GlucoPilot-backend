@@ -9,12 +9,12 @@ import org.apache.ibatis.annotations.Select;
 public interface MediaFileMapper extends BaseMapper<MediaFile> {
 
     /**
-     * 账号注销：物理删除 C 端用户的业务媒体（bizType 1..6）。
+     * 账号注销：物理删除本人私有媒体（1..6、9/10），含问诊图片和医院单据。
      * <p>
      * 7/8（社区配图/视频）刻意保留：文章与评论要匿名继续展示，删了对象图就裂了。
      * 这也意味着注销清理不能简单按 user_id 全删。
      */
-    @Delete("DELETE FROM media_file WHERE user_id = #{userId} AND biz_type BETWEEN 1 AND 6")
+    @Delete("DELETE FROM media_file WHERE user_id = #{userId} AND (biz_type BETWEEN 1 AND 6 OR biz_type IN (9,10))")
     int purgeUserBusinessFiles(@Param("userId") Long userId);
 
     /**

@@ -1,6 +1,34 @@
 # 支付宝沙箱充值联调
 
-当前流程为：创建充值订单和金额 → 当面付二维码 → 沙箱买家付款 → 验签通知/后端主动查单 → 沙箱余额与唯一流水；患者再用钱包余额支付100分查看问诊单，医生获得问诊收入。V78把医生提现从本地模拟升级为支付宝沙箱转账，仍需管理员审核并到第5个工作日出款；不会使用正式支付宝网关或真实资金。
+当前流程为：创建充值订单和金额 → 网页付款入口 → 沙箱买家付款 → 验签通知/后端主动查单 → 沙箱余额与唯一流水；患者再用钱包余额支付100分查看问诊单，医生获得问诊收入。V78把医生提现从本地模拟升级为支付宝沙箱转账，仍需管理员审核并到第5个工作日出款；不会使用正式支付宝网关或真实资金。
+
+## 统一支付入口（2026-11-30）
+
+业务通过`com.threadfit.glucopilot.payment.service.PaymentService`调用；IJPay和支付宝官方SDK类型只在底层网关内使用。统一入口按`Channel + Environment`路由注册的`PaymentProvider`，没有适配器的渠道/环境直接拒绝，不回退其他渠道。重复注册同一渠道和环境在启动时失败。
+
+```java
+import com.threadfit.glucopilot.payment.service.PaymentService;
+
+// order来自后端已保存订单的金额、单号、有效期和商户快照。
+PaymentService.Checkout checkout = paymentService.createPayment(channel, order);
+PaymentService.Receipt receipt = paymentService.queryPayment(channel, order);
+```
+
+- `createPayment`统一返回网页链接、二维码或JSAPI参数；生成付款入口不会入账。`queryPayment`与`verifyNotification`返回统一状态和凭据，业务不判断支付宝/微信原始状态名。
+- `Notification`保留签名头、原始body和表单，适配器先验签/解密再返回凭据。表单、签名头、body与渠道扩展参数均防御性复制，避免验签后被修改。回调仍使用各支付平台要求的HTTP协议；原支付宝`success/failure`地址不变。
+- `transfer`和`queryTransfer`供医生提现使用。统一校验渠道、环境、商户、单号、金额、收款人和成功流水；原提现先查单、同号出款、再查单及未知结果继续冻结的规则保留。
+- 当前实际注册`AlipaySandboxPaymentProvider`，桥接原IJPay支付宝充值和转账网关。原沙箱账本明确只接受支付宝沙箱，正式资金或其他渠道结果不能混入。HTTP参数、前端和数据库不变。
+- 接入微信时新增`WechatPaymentProvider`的Spring Bean，实现下单、查单、通知验签解密及状态转换；如需要转账，再实现相应转账接口。微信商户配置、订单渠道落库、回调HTTP入口和前端`wx.requestPayment`仍需接通。`Order.channelParameters`可传服务端身份映射得到的openid等渠道参数，不接收用户自报付款成功。业务继续使用`PaymentService`，无需导入`WxPayApi`。
+- 微信假适配器仅用于本地路由测试，不是已接通的支付渠道。本次未开通微信支付、未启用正式资金，也未实现一码多付收银台。
+
+## 多渠道支付依赖（2026-11-27）
+
+- Maven使用聚合依赖`com.github.javen205:IJPay-All:3.0.0`，同一JAR包含支付宝、微信等渠道API及核心工具，不再同时引入`IJPay-AliPay`、`IJPay-WxPay`或`IJPay-Core`独立JAR，避免重复类。不引入`javax.servlet`适配模块，沿用项目Spring MVC/Jakarta回调入口。依赖说明见[IJPay官方文档](https://ijpay.dreamlu.net/ijpay/guide/maven.html)。
+- business模块的Fastjson2核心与IJPay引入的兼容层、extension统一为2.0.66，避免Maven父级版本管理使新旧补丁混装。
+- All 3.0.0聚合JAR只打包IJPay自己的类，发布POM未传递支付宝官方SDK等底层库，因此显式保留`alipay-sdk-java`、Fastjson兼容层、Bouncy Castle、DOM4J及日期工具，并排除旧传递依赖。`com.alipay.api.*`模型和`AlipaySignature`仍是正常的底层依赖用法；`com.ijpay.alipay.*`与`com.ijpay.wxpay.*`分别是同一聚合包中的渠道命名空间。
+- 充值预下单、网页签名链接、查单、提现及提现查询统一经`AliPayApi`显式客户端重载执行；不设置IJPay全局或线程商户，避免并发请求串商户。
+- `SandboxGateway`、`SandboxTransferGateway`作为支付宝沙箱适配器的底层网关继续使用；业务统一通过上节`PaymentService`访问。回调验签、商户/金额对账、锁与事务、唯一资金流水保持原流程；不新增HTTP接口、前端支付渠道选项或数据库迁移。
+- 微信支付框架依赖已具备，但本轮没有微信商户配置、JSAPI下单、微信回调验签/解密及统一凭据转换，故不宣称微信支付已可用。后续新增渠道需实现适配器和对应前后端契约；正式资金还须独立的环境配置与订单/余额隔离，不能仅修改现有固定沙箱网关上线。
 
 本机目前没有公网HTTPS回调地址，保留`POST /api/v1/payments/alipay/sandbox/notify`，实际付款继续以后端主动查单结果确认；不能把localhost配置成支付宝可访问的回调地址。未来部署公网后在环境配置中填写`ALIPAY_SANDBOX_NOTIFY_URL`并重启，SDK预下单会携带该地址。回调先RSA2验签，再核对应用/商家/订单/金额/交易号和成功状态，只有`TRADE_SUCCESS`或`TRADE_FINISHED`才入账；重复通知和查单不会重复加钱。
 

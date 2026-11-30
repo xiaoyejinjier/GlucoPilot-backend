@@ -33,6 +33,10 @@
             因此这个版本约束只影响「Redisson 自身与 Netty 的兼容」。
         -->
         <redisson.version>4.7.0</redisson.version>
+        <!-- 聚合支付框架：All已包含各渠道类，不再同时导入独立渠道模块。 -->
+        <ijpay.version>3.0.0</ijpay.version>
+        <!-- 与IJPay 3.0.0使用的fastjson兼容层/extension一致，避免运行时混用补丁版本。 -->
+        <fastjson.version>2.0.66</fastjson.version>
     </properties>
 
     <dependencyManagement>
@@ -55,11 +59,49 @@
             <artifactId>spring-boot-starter-websocket</artifactId>
         </dependency>
 
-        <!-- 官方支付宝SDK：仅用于沙箱签名、验签、扫码预下单和查单。 -->
+        <!-- 聚合入口：同一个JAR包含支付宝、微信等渠道API及IJPay核心工具。 -->
+        <dependency>
+            <groupId>com.github.javen205</groupId>
+            <artifactId>IJPay-All</artifactId>
+            <version>${ijpay.version}</version>
+        </dependency>
+        <!--
+            IJPay-All 3.0.0只打包IJPay自己的渠道类，发布POM未传递支付宝官方SDK。
+            显式补齐底层执行、请求模型与验签库；排除旧传递库，沿用IJPay支付宝模块的替代版本。
+            这不是第二套支付业务入口；业务调用统一通过IJPay，HTTP客户端沿用下方okhttp依赖。
+        -->
         <dependency>
             <groupId>com.alipay.sdk</groupId>
             <artifactId>alipay-sdk-java</artifactId>
             <version>4.40.1067.ALL</version>
+            <exclusions>
+                <exclusion><groupId>com.alibaba</groupId><artifactId>fastjson</artifactId></exclusion>
+                <exclusion><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk15on</artifactId></exclusion>
+                <exclusion><groupId>dom4j</groupId><artifactId>dom4j</artifactId></exclusion>
+                <exclusion><groupId>com.squareup.okhttp3</groupId><artifactId>okhttp</artifactId></exclusion>
+                <exclusion><groupId>com.squareup.okio</groupId><artifactId>okio</artifactId></exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>fastjson</artifactId>
+            <version>${fastjson.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>1.86</version>
+        </dependency>
+        <dependency>
+            <groupId>org.dom4j</groupId>
+            <artifactId>dom4j</artifactId>
+            <version>2.1.5</version>
+        </dependency>
+        <!-- IJPay核心工具的日期运算依赖；All的发布POM也未传递此库。 -->
+        <dependency>
+            <groupId>com.github.xkzhangsan</groupId>
+            <artifactId>xk-time</artifactId>
+            <version>3.2.4</version>
         </dependency>
         <dependency>
             <groupId>com.google.zxing</groupId>

@@ -5,7 +5,7 @@ import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.consultation.mapper.ConsultationMapper;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
-import com.threadfit.glucopilot.payment.service.SandboxGateway;
+import com.threadfit.glucopilot.payment.service.PaymentService;
 import com.threadfit.glucopilot.wallet.withdrawal.mapper.WithdrawalMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -22,7 +22,7 @@ public class WithdrawalRecipientService {
     private final WithdrawalMapper withdrawals;
     private final SandboxPaymentMapper payments;
     private final ConsultationMapper consultations;
-    private final SandboxGateway gateway;
+    private final PaymentService paymentService;
     private final AlipaySandboxProperties sandbox;
 
     public record DefaultRecipient(String payeeUserId, String source) {}
@@ -45,19 +45,22 @@ public class WithdrawalRecipientService {
                 || !Objects.equals(order.getSandboxAppId(), sandbox.getAppId())
                 || !Objects.equals(order.getSandboxSellerId(), sandbox.getSellerId()))
             throw new BizException(ErrorCode.CONFLICT, "充值订单归属或沙箱应用不一致");
-        var proof = gateway.query(order);
+        var snapshot = new PaymentService.Order(order.getOrderNo(), order.getAmountCents(),
+                PaymentService.Mode.PAGE, order.getExpiresAt(),
+                new PaymentService.Merchant(PaymentService.Environment.SANDBOX,
+                        order.getSandboxAppId(), order.getSandboxSellerId()));
+        var proof = paymentService.queryPayment(PaymentService.Channel.ALIPAY, snapshot);
         if (proof == null
                 || !Objects.equals(proof.orderNo(), order.getOrderNo())
                 || !Objects.equals(proof.tradeNo(), order.getProviderTradeNo())
-                || !Objects.equals(proof.appId(), order.getSandboxAppId())
-                || !Objects.equals(proof.sellerId(), order.getSandboxSellerId())
+                || !Objects.equals(proof.merchant().appId(), order.getSandboxAppId())
+                || !Objects.equals(proof.merchant().merchantId(), order.getSandboxSellerId())
                 || proof.amount() == null
                 || proof.amount().compareTo(BigDecimal.valueOf(order.getAmountCents(), 2)) != 0
-                || !("TRADE_SUCCESS".equals(proof.status())
-                        || "TRADE_FINISHED".equals(proof.status())))
+                || proof.state() != PaymentService.State.SUCCESS)
             throw new BizException(ErrorCode.CONFLICT, "付款账号暂未核实，请稍后重试或手动设置");
-        return valid(proof.buyerUserId())
-                ? new DefaultRecipient(proof.buyerUserId(), "RECHARGE")
+        return valid(proof.payerId())
+                ? new DefaultRecipient(proof.payerId(), "RECHARGE")
                 : new DefaultRecipient(null, "NONE");
     }
 

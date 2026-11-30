@@ -94,7 +94,7 @@ class WalletOrderTest {
         var recharges = new SandboxRechargeService(paymentMapper, properties);
         var payments =
                 new SandboxPaymentService(
-                        recharges, paymentMapper, org.mockito.Mockito.mock(SandboxGateway.class));
+                        recharges, paymentMapper, org.mockito.Mockito.mock(PaymentService.class));
         web =
                 MockMvcBuilders.standaloneSetup(
                                 controller,

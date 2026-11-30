@@ -1,5 +1,6 @@
 package com.threadfit.glucopilot.profile.health.service;
 
+import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthPatchRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthSaveRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthView;
 
@@ -21,6 +22,13 @@ public interface HealthProfileService {
      * @return 保存后的健康档案视图
      */
     HealthView saveHealth(Long userId, HealthSaveRequest request);
+
+    /**
+     * 局部更新出生年月（个人信息页专用，避免全量 PUT 清空其他字段）。
+     * birthDate null=不修改、空串=清空；至少提交 birthDate 否则抛 BAD_REQUEST。
+     * @return 更新后的健康档案视图
+     */
+    HealthView patchBirthday(Long userId, HealthPatchRequest request);
 
     /**
      * 账号注销：物理删除健康档案。

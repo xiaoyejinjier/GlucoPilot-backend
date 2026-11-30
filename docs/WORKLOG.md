@@ -1,5 +1,14 @@
 # 拆仓工作记录
 
+## 2026-11-30 个人信息与健康档案重构
+
+- 负责范围：出生日期作为年龄唯一数据源，个人信息页与健康档案编辑页拆分。契约先行更新 API-CONTRACT，新增 V103__add_health_archive_fields.sql（V99～V102 已被远端占用，顺延为 V103）为 `user_health` 增加 `birth_date`、`birth_precision`、`blood_type`、`residence`、`occupation`，`age` 降级为冗余缓存。
+- 后端新增 `profile/health/support/AgeCalculator`，统一解析 `YYYY-MM` / `YYYY-MM-DD`、真实日期与 1900-01-01~当天校验、周岁计算（年月精度按当月 1 日，2 月 29 日在非闰年按 3 月 1 日长一岁，时区 Asia/Shanghai）；`HealthView` 输出一律按生日派生年龄，无生日才回退旧列。
+- 新增 `PATCH /users/me/health-profile` 只改生日，避个人信息页走全量 PUT 误清身高/体重/用药；PUT 的新字段采用 `null`=不修改、显式空值=清空，旧字段语义不变，`age` 入参按「带生日 / 库中已有生日 / 都没有」三态处理，兼容仅能写年龄的旧客户端。
+- 前端新增 `utils/birth-date.js`（归一化、校验、格式化、年龄计算）与 `components/birth-date-field`（手输 + 月历面板选择，周一起始、按真实月份生成可选 31 号、上限当天，选中当天给出确认提示，并移除格式说明文案）；`pages/profile-edit` 精简为头像/昵称/出生年月/只读年龄/电话/签名并改走 PATCH；新增 `pages/health-edit` 承载健康字段与性别（性别走 `PATCH /users/me/profile`）；`pages/health-archive` 改为只读看板，删除血糖记录与整月小结请求，新增「历史病例」静态占位。
+- 测试：后端 `HealthProfileServiceImplTest` 16 项通过，`test-compile` BUILD SUCCESS；前端 `birth-date`、`health-edit`、`profile-avatar` 等全部 745 项测试与 i18n、模块图检查通过，i18n 产物已按 en.tsv 重建。
+- 未操作真实业务数据库或重启服务，未提交部署；需重建后端由 Flyway 应用 V103，并重新编译小程序后复核运行接口。本期不实现 `show_birthday` 隐私开关。
+
 ## 2026-11-30 拉取合并与本地功能上传
 
 - 验证：合并后245项相关后端测试通过，9个模块干净打包成功；空库执行与本机数据副本升级到V102通过，132张业务表的原有数据保持一致。用户停止旧后端后，重新备份并完成本机V99医院记录→V102的迁移编号对齐及远端V99～V101升级；再次核对132张业务表的原有数据一致，Flyway校验通过。本机9个模块干净打包成功，旧编译产物已清理；待用户在IDEA启动后核对运行接口。

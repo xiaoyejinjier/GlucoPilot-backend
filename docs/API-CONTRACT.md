@@ -1228,3 +1228,13 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 - `carbsG` 只用于营养展示与整餐合计，不参与判定。克重（`weightG`）仍可录入，仅用于把每 100 克营养折算成这一餐的实际摄入。
 - 配置键 `focus_text_portion` 已删除；`meal_portion_adjust_rule`、`meal_carb_share_threshold`、`meal_unknown_skip_enabled` 保留在库、代码不再读取（remark 标「已失效」）。
 - 前端：识别结果页最上方新增营养卡（整餐碳水/热量 + 每样每 100 克的碳水/热量/GL），移除「份量」编辑与「（随份量变化）」提示。
+
+## 健康档案：生日/年龄派生与独立编辑页（V103）
+
+- `GET /api/v1/users/me` 的 `health` 新增 `birthDate`（ISO 字符串，仅年月精度也补 `-01`）、`birthPrecision`（0 年月 / 1 年月日）、`bloodType`（0 未知 / 1 A / 2 B / 3 AB / 4 O）、`bloodTypeText`、`residence`、`occupation`。`age` 改为按 `birthDate` 实时派生，仅无生日时回退 `user_health.age`，两者都无返回 `null`。
+- 新增 `PATCH /api/v1/users/me/health-profile`，请求体 `{birthDate, birthPrecision?}`：字段缺失或 `null` 不修改；`birthDate: ""` 清空生日并同时清空派生年龄；`YYYY-MM` / `YYYY-MM-DD` 分别按年月、年月日保存（`birthPrecision` 由服务端按格式推断，入参仅作兼容）；两个字段都未提供返回 400「至少提交一个待修改字段」；响应为保存后的 `HealthView`。
+- `PUT /api/v1/users/me/health-profile` 扩展：`birthDate`、`birthPrecision`、`bloodType`、`residence`、`occupation` 采用「`null`=不修改、显式空值=清空」，与旧字段「`null`=清空」并存，旧客户端不携带新字段时不会误清；`birthDate` 为 `""` 时 `birthPrecision`、`age` 一并置空。
+- `age` 入参三态（兼容旧客户端）：请求携带 `birthDate`（含 `""`）时忽略 `age`，按最终生日计算；未携带 `birthDate` 且库中已有生日时忽略 `age`；未携带 `birthDate` 且库中无生日时兼容写入 `age`，避免旧客户端保存「成功但静默丢失」。
+- 生日校验：只接受标准 `YYYY-MM` / `YYYY-MM-DD`；下限 `1900-01-01`，上限 `Asia/Shanghai` 当天且含当天；不存在的日期（02-30、非闰年 02-29）、越界与未来日期返回 `BIZ_REJECTED`，文案分别为「请输入正确的日期」「出生日期不能晚于今天」。
+- 已知限制与边界：管理端 `AdminUserService` 仍直读 `user_health.age`，仅「跨年后未再保存」存在偏差；AI 工具 `HealthProfileTools` 不暴露生日、精度、血型、居住地、职业，保留 `age` 时使用派生值。
+- 前端：个人信息页只保留头像、昵称、出生年月、只读年龄、电话、个性签名，生日改走 PATCH，不再调用全量 PUT；新增 `pages/health-edit` 承载健康字段与性别（性别属 profile 域，走 `PATCH /api/v1/users/me/profile`）；`pages/health-archive` 改为只读看板，移除血糖与小结模块，并合并医院病例列表（ALL/MINI/HOSPITAL 筛选）。

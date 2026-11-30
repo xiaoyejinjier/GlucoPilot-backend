@@ -14,7 +14,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.Map;
@@ -25,7 +24,7 @@ import java.util.Map;
 public class SandboxPaymentService {
     private final SandboxRechargeService orders;
     private final SandboxPaymentMapper mapper;
-    private final SandboxGateway gateway;
+    private final PaymentService paymentService;
 
     // 网络调用在数据库事务之外，避免长时间占用账号/余额行锁。
     public Payment pay(long userId, String orderNo) {
@@ -56,11 +55,11 @@ public class SandboxPaymentService {
                     null,
                     order.getExpiresAt(),
                     "PAGE",
-                    gateway.pagePay(order));
+                    paymentService.createPayment(PaymentService.Channel.ALIPAY, paymentOrder(order)).pageUrl());
         }
         // 兼容旧扫码订单：没有二维码时才预下单，保存二维码后重新读取订单。
         if (order.getQrCode() == null) {
-            String qr = gateway.precreate(order);
+            String qr = paymentService.createPayment(PaymentService.Channel.ALIPAY, paymentOrder(order)).qrCode();
             mapper.saveQr(orderNo, qr);
             order = orders.owned(userId, orderNo);
         }
@@ -79,7 +78,7 @@ public class SandboxPaymentService {
         orders.checkMerchant(order);
         // 只有待支付订单才查；claimQuery在数据库中争取查询窗口，避免多次刷新同时请求支付宝。
         if (!"PENDING".equals(order.getStatus()) || mapper.claimQuery(orderNo) == 0) return;
-        Proof proof = gateway.query(order);
+        var proof = paymentService.queryPayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
         // 查无交易时保持原状态；有凭据才进入事务，统一校验并处理成功、关闭或仍待付款。
         if (proof != null) orders.settle(proof);
     }
@@ -87,21 +86,21 @@ public class SandboxPaymentService {
     /** 支付宝主动通知入口：验签在前，金额与订单核验、幂等入账在settle内完成。 */
     public boolean notify(Map<String, String> parameters) {
         try {
-            if (!gateway.verify(parameters)) return false;
-            // 从已验签的通知中提取凭据，不能采用前端自行提交的“已支付”标记。
-            orders.settle(
-                    new Proof(
-                            parameters.get("out_trade_no"),
-                            parameters.get("trade_no"),
-                            parameters.get("trade_status"),
-                            new BigDecimal(parameters.getOrDefault("total_amount", "")),
-                            parameters.get("app_id"),
-                            parameters.get("seller_id")));
+            var notification = new PaymentService.Notification(
+                    PaymentService.Environment.SANDBOX, Map.of(), parameters, null);
+            orders.settle(paymentService.verifyNotification(PaymentService.Channel.ALIPAY, notification));
             return true;
         } catch (RuntimeException ex) {
             // 验签、金额解析或入账异常均返回failure，由回调协议和后续查单继续确认。
             return false;
         }
+    }
+
+    private PaymentService.Order paymentOrder(com.threadfit.glucopilot.payment.entity.SandboxRecharge order) {
+        return new PaymentService.Order(order.getOrderNo(), order.getAmountCents(),
+                "PAGE".equals(order.getPaymentMode()) ? PaymentService.Mode.PAGE : PaymentService.Mode.QR,
+                order.getExpiresAt(), new PaymentService.Merchant(PaymentService.Environment.SANDBOX,
+                order.getSandboxAppId(), order.getSandboxSellerId()));
     }
 
     // 旧扫码入口使用ZXing把二维码内容转换为PNG的Base64；网页付款不经过此方法。

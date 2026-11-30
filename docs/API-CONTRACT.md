@@ -1,5 +1,14 @@
 ﻿# API 契约
 
+## 2026-11-27 健康档案统一病例列表
+
+- 健康档案保留基础资料，将近期控糖小结和血糖历史替换为病例列表。新增鉴权GET `/api/v1/health-records?source=ALL|MINI|HOSPITAL&pageNum=1&pageSize=10`，返回PageResult。仅本人发布且doctor_user_id非空的小程序问诊参与列表；未接诊求助不显示。医院病例仅本人可见，两类在SQL分页前UNION ALL合并，按occurredAt倒序、source及id稳定排序。小程序问诊取接诊时间（历史缺失时回退发布时间），医院取本人确认的就诊日期零点；上传时间不取代就诊日期。
+- 列表字段`{id:string,source,title,occurredAt,hospital,doctorName,status,preview}`；MINI条目不返回问诊单正文或绕过付款权限，点击仍走现有问诊详情。HOSPITAL条目为本人的医院记录。
+- 新增媒体类型HOSPITAL_RECORD=10，图片上限5MB，沿用“获取凭证→PUT上传→登记”。媒体登记返回鉴权相对路径`/api/v1/health-record-media/{mediaId}`，仅当前文件所有者可读取；不暴露桶地址。注销删除医院文字和图片。
+- POST `/api/v1/health-records/hospital/recognitions`请求`{mediaId:string}`，仅识别本人的类型10图片，返回草稿`{mediaId,title,hospital,doctorName,visitDate:null|YYYY-MM-DD,recordText,notice}`。复用已配置的CHAT_IMAGE视觉模型，使用独立的医院单据转写系统提示词；只转写已有文字，不补诊断、药名或剂量。识别不会创建病例、问诊或订单；识别失败保留图片，支持手动填写。
+- POST `/api/v1/health-records/hospital`请求`{clientRequestId,mediaId,title,hospital,doctorName,visitDate,recordText}`，必须由用户核对确认后提交；标题1～80字，医院≤120、医生≤50、正文1～12000，日期为1900年至今天。本人行锁和(user_id,client_request_id)唯一约束保障重试幂等，相同编号不同内容409。返回医院详情。GET `/api/v1/health-records/hospital/{id}`仅返回本人详情`{id,title,hospital,doctorName,visitDate,recordText,mediaId,imagePath}`，越权或缺失统一404；所有JSON响应沿用ApiResponse/no-store。
+- 新增V102医院病例表及媒体类型CHECK，不修改旧问诊和钱包数据。医院病例为个人档案，不发布到求助广场，也不自动生成医疗意见。
+
 ## 2026-11-26 医生认证结果全局提醒
 
 - GET `/api/v1/community/information/summary`追加`doctorReviews`（0或1）和可空`doctorReview {version:string,status,reviewedAt}`，并计入total。仅本人当前有效审核结果APPROVED/REJECTED/DISABLED且有reviewedAt、当前版本未读时返回；不含资质、执业证、审核员及审核备注。PENDING无提醒。

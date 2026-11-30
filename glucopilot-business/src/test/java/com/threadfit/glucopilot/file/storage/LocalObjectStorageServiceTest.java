@@ -110,6 +110,20 @@ class LocalObjectStorageServiceTest {
                 () -> service.acceptUpload(token, new ByteArrayInputStream(new byte[]{1, 2, 3}), -1));
         assertFalse(service.objectExists(credential.getStorageKey()));
     }
+    @Test void hospitalAndConsultationPhotosCannotUsePublicPreview() {
+        for (var type : new MediaBizType[]{MediaBizType.HOSPITAL_RECORD, MediaBizType.CONSULTATION_IMAGE}) {
+            byte[] bytes = {1, 2, 3};
+            var credential = service.createUploadCredential(type, "png", bytes.length, 8L);
+            String token = credential.getUploadUrl().substring(credential.getUploadUrl().lastIndexOf('/') + 1);
+            service.acceptUpload(token, new ByteArrayInputStream(bytes), bytes.length);
+            assertArrayEquals(bytes, service.getObject(credential.getStorageKey()));
+            assertThrows(com.threadfit.glucopilot.common.exception.BizException.class,
+                    () -> service.getPublicObject(credential.getStorageKey()));
+            assertThrows(com.threadfit.glucopilot.common.exception.BizException.class,
+                    () -> service.getPublicObject("3/../" + credential.getStorageKey()));
+        }
+    }
+
     @Test void articleImagesCannotBypassVisibilityThroughLocalPublicPreviewOrPathAliases() {
         byte[] bytes={1,2,3,4};
         var credential=service.createUploadCredential(MediaBizType.ARTICLE_IMAGE,"png",4,8L);

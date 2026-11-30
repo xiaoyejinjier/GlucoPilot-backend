@@ -1,6 +1,7 @@
 package com.threadfit.glucopilot.common.config;
 
 import com.threadfit.glucopilot.file.config.StorageProperties;
+import com.mysql.cj.conf.ConnectionUrl;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -15,8 +16,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,6 +49,22 @@ class ConfigFilesTest {
 
     /** 只匹配列 0 开始的顶层键；注释行（# 开头）与缩进子键都不会命中。 */
     private static final Pattern TOP_LEVEL_KEY = Pattern.compile("^([A-Za-z][A-Za-z0-9_.-]*):");
+
+    @Test
+    void 数据库会话应使用无需命名时区表的东八区偏移量() throws IOException {
+        List<PropertySource<?>> sources = new YamlPropertySourceLoader()
+                .load("application.yaml", new FileSystemResource(RESOURCES_DIR.resolve("application.yaml")));
+        String template = (String) sources.getFirst().getProperty("spring.datasource.url");
+        assertTrue(StringUtils.hasText(template));
+        // 仅解析公共配置的默认占位符，不连接数据库或加载本机私密配置。
+        String url = template.replaceAll("\\$\\{[^:}]+:([^}]*)}", "$1");
+        Properties properties = ConnectionUrl.getConnectionUrlInstance(url, new Properties())
+                .getConnectionArgumentsAsProperties();
+        String zone = properties.getProperty("connectionTimeZone");
+        assertEquals(ZoneOffset.ofHours(8), ZoneId.of(zone));
+        assertEquals("true", properties.getProperty("forceConnectionTimeZoneToSession"));
+        assertFalse(url.contains("serverTimezone="), "避免别名覆盖显式的连接时区");
+    }
 
     @Test
     void 所有配置文件都应能被解析() {

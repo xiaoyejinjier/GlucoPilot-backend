@@ -35,8 +35,18 @@ class HealthProfileServiceImplTest {
     @Mock
     private UserHealthMapper userHealthMapper;
 
+    @Mock
+    private com.threadfit.glucopilot.profile.health.mapper.HealthRecordMapper healthRecordMapper;
+
     @InjectMocks
     private HealthProfileServiceImpl service;
+
+    @Test
+    void accountPurgeAlsoRemovesPrivateHospitalRecords() {
+        service.purgeAccountData(USER_ID);
+        verify(healthRecordMapper).purge(USER_ID);
+        verify(userHealthMapper).purgeByUserId(USER_ID);
+    }
 
     @BeforeAll
     static void initTableInfo() {

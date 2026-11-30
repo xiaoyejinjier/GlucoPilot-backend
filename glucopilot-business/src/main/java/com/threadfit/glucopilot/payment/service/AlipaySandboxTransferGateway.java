@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.payment.service;
 import com.alipay.api.AlipayApiException;
 import com.alipay.api.domain.*;
 import com.alipay.api.request.*;
+import com.ijpay.alipay.AliPayApi;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;
@@ -66,7 +67,7 @@ public class AlipaySandboxTransferGateway implements SandboxTransferGateway {
         request.setBizModel(model);
         try {
             // 【2. 调用SDK】复用固定沙箱网关的客户端，按配置完成RSA2请求签名和响应验签。
-            var response = gateway.client().execute(request);
+            var response = AliPayApi.execute(gateway.client(), request);
             String status = response.getStatus();
             log.info(
                     "Alipay sandbox transfer stage=QUERY orderNo={} code={} subCode={} status={}",
@@ -128,7 +129,7 @@ public class AlipaySandboxTransferGateway implements SandboxTransferGateway {
         request.setBizModel(model);
         try {
             // 【5. 提交SDK请求】只记录订单号、错误码和状态，方便排查，不记录密钥或完整响应。
-            var response = gateway.client().execute(request);
+            var response = AliPayApi.execute(gateway.client(), request);
             log.info(
                     "Alipay sandbox transfer stage=SEND orderNo={} code={} subCode={} status={}",
                     order.getOrderNo(),

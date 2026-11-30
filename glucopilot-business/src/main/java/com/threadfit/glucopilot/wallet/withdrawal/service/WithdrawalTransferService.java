@@ -1,7 +1,7 @@
 package com.threadfit.glucopilot.wallet.withdrawal.service;
 
 import com.threadfit.glucopilot.common.exception.BizException;
-import com.threadfit.glucopilot.payment.service.SandboxTransferGateway;
+import com.threadfit.glucopilot.payment.service.PaymentService;
 import com.threadfit.glucopilot.wallet.withdrawal.entity.WithdrawalOrder;
 import com.threadfit.glucopilot.wallet.withdrawal.mapper.WithdrawalMapper;
 
@@ -16,7 +16,7 @@ import java.util.Map;
 public class WithdrawalTransferService {
     private final WithdrawalTransferStore store;
     private final WithdrawalMapper mapper;
-    private final SandboxTransferGateway gateway;
+    private final PaymentService paymentService;
 
     public WithdrawalOrder payout(String no, Long actor) {
         return process(no, true, actor);
@@ -34,10 +34,13 @@ public class WithdrawalTransferService {
         var order = store.claim(no, allowSend, actor);
         if (order == null) return store.find(no);
         try {
-            var proof = gateway.query(order);
+            var snapshot = new PaymentService.TransferOrder(order.getOrderNo(), order.getAmountCents(),
+                    new PaymentService.Merchant(PaymentService.Environment.SANDBOX,
+                            order.getSandboxAppId(), order.getSandboxSellerId()), order.getPayeeUserId());
+            var proof = paymentService.queryTransfer(PaymentService.Channel.ALIPAY, snapshot);
             if (proof == null && allowSend) {
-                gateway.transfer(order);
-                proof = gateway.query(order);
+                paymentService.transfer(PaymentService.Channel.ALIPAY, snapshot);
+                proof = paymentService.queryTransfer(PaymentService.Channel.ALIPAY, snapshot);
             }
             if (proof == null) store.unknown(no, "ORDER_NOT_EXIST", actor);
             else store.result(no, proof, actor);

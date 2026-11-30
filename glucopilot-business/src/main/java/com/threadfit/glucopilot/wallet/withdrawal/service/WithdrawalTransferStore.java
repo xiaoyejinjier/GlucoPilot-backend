@@ -4,7 +4,7 @@ import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.enums.CodeEnum.AccountStatus;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;
-import com.threadfit.glucopilot.payment.service.SandboxTransferGateway.Proof;
+import com.threadfit.glucopilot.payment.service.PaymentService;
 import com.threadfit.glucopilot.wallet.withdrawal.entity.WithdrawalOrder;
 import com.threadfit.glucopilot.wallet.withdrawal.mapper.WithdrawalMapper;
 
@@ -68,17 +68,21 @@ public class WithdrawalTransferStore {
     }
 
     @Transactional
-    public void result(String no, Proof proof, Long actor) {
+    public void result(String no, PaymentService.TransferReceipt proof, Long actor) {
         var order = mapper.lock(no);
         if (order == null || !"APPROVED".equals(order.getStatus())) return;
         merchant(order);
-        if (!Objects.equals(no, proof.orderNo())
-                || (proof.receiverUserId() != null
-                        && !proof.receiverUserId().isBlank()
-                        && !Objects.equals(order.getPayeeUserId(), proof.receiverUserId())))
+        if (proof.channel() != PaymentService.Channel.ALIPAY || proof.merchant() == null
+                || proof.merchant().environment() != PaymentService.Environment.SANDBOX
+                || !Objects.equals(order.getSandboxAppId(), proof.merchant().appId())
+                || !Objects.equals(order.getSandboxSellerId(), proof.merchant().merchantId())
+                || !Objects.equals(no, proof.orderNo())
+                || (proof.payeeId() != null
+                        && !proof.payeeId().isBlank()
+                        && !Objects.equals(order.getPayeeUserId(), proof.payeeId())))
             throw new BizException(ErrorCode.CONFLICT, "沙箱转账查询单号或收款人不匹配");
-        String state = proof.status();
-        if ("SUCCESS".equals(state)) {
+        var state = proof.state();
+        if (state == PaymentService.State.SUCCESS) {
             if (proof.amount() == null
                     || proof.amount().compareTo(BigDecimal.valueOf(order.getAmountCents(), 2)) != 0
                     || proof.providerOrderId() == null
@@ -98,7 +102,7 @@ public class WithdrawalTransferStore {
                     mapper.balance(order.getUserId(), true),
                     actor);
             mapper.transferLog(no, "RESULT", "SUCCESS", null, actor);
-        } else if ("FAIL".equals(state) || "CLOSED".equals(state)) {
+        } else if (state == PaymentService.State.FAILED || state == PaymentService.State.CLOSED) {
             if (mapper.release(order.getUserId(), order.getAmountCents(), true) != 1
                     || mapper.transferResult(no, "FAILED", safe(proof.errorCode())) != 1
                     || mapper.transferFailed(no) != 1) throw new BizException(ErrorCode.CONFLICT);
@@ -111,7 +115,7 @@ public class WithdrawalTransferStore {
             mapper.transferLog(no, "RESULT", "FAILED", safe(proof.errorCode()), actor);
         } else {
             String next =
-                    "DEALING".equals(state) || "WAIT_PAY".equals(state) ? "WAITING" : "UNKNOWN";
+                    state == PaymentService.State.PENDING ? "WAITING" : "UNKNOWN";
             mapper.transferResult(
                     no, next, "UNKNOWN".equals(next) ? "PROVIDER_STATUS_UNKNOWN" : null);
             mapper.transferLog(no, "RESULT", next, null, actor);

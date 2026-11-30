@@ -5,6 +5,7 @@ import com.alipay.api.domain.*;
 import com.alipay.api.internal.util.AlipayLogger;
 import com.alipay.api.internal.util.AlipaySignature;
 import com.alipay.api.request.*;
+import com.ijpay.alipay.AliPayApi;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;
@@ -25,8 +26,9 @@ import java.util.Base64;
 import java.util.Map;
 
 /**
- * 支付宝充值网关：封装SDK客户端、签名验签、付款链接/二维码生成和主动查单。
+ * 支付宝充值网关：使用IJPay-All聚合包中的支付宝API生成付款入口并主动查单。
  * 本类只负责与支付宝通信，订单状态、余额和流水由SandboxRechargeService在事务内处理。
+ * 显式传入本次客户端，不使用IJPay全局/线程配置，避免多商户或多环境串用密钥。
  */
 @Component
 @RequiredArgsConstructor
@@ -214,7 +216,7 @@ public class AlipaySandboxGateway implements SandboxGateway {
         // 有公网回调地址时才携带；未配置时仍可通过主动查单核实交易。
         if (!properties.getNotifyUrl().isBlank()) request.setNotifyUrl(properties.getNotifyUrl());
         try {
-            var response = client().execute(request);
+            var response = AliPayApi.execute(client(), request);
             logResult("PRECREATE", order, response.getCode(), response.getSubCode(), null);
             if (!response.isSuccess()
                     || response.getQrCode() == null
@@ -247,7 +249,7 @@ public class AlipaySandboxGateway implements SandboxGateway {
         if (!properties.getNotifyUrl().isBlank()) request.setNotifyUrl(properties.getNotifyUrl());
         try {
             // GET返回完整签名URL，生成链接不调用交易创建接口，也不采信浏览器回跳。
-            String url = client().pageExecute(request, "GET").getBody();
+            String url = AliPayApi.pageExecute(client(), request, "GET").getBody();
             // 返回链接必须属于固定沙箱网关，避免把异常响应作为跳转地址交给小程序。
             if (url == null || !url.startsWith(AlipaySandboxProperties.GATEWAY + "?"))
                 throw upstream("PAGE_PAY", "SDK_INVALID_RESPONSE", null);
@@ -266,7 +268,7 @@ public class AlipaySandboxGateway implements SandboxGateway {
         var request = new AlipayTradeQueryRequest();
         request.setBizModel(model);
         try {
-            var response = client().execute(request);
+            var response = AliPayApi.execute(client(), request);
             // code=10000 仅代表查单成功；是否付款必须看 trade_status，再由 settle 校验入账。
             logResult(
                     "QUERY",
@@ -296,7 +298,7 @@ public class AlipaySandboxGateway implements SandboxGateway {
         }
     }
 
-    /** 异步通知来自公网，必须先用支付宝公钥验签；验签通过后仍需核对订单和金额。 */
+    /** 聚合包的支付宝API复用官方SDK；回调使用支付宝公钥验签，再由业务层核对订单和金额。 */
     @Override
     public boolean verify(Map<String, String> parameters) {
         if (!properties.ready() || !"RSA2".equals(parameters.get("sign_type"))) return false;

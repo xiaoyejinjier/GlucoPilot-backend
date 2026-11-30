@@ -91,6 +91,23 @@ public class SandboxRechargeService {
 
     /** 订单行锁 + 状态条件 + 流水唯一键：重复回调/查单只入账一次。 */
     @Transactional
+    public void settle(PaymentService.Receipt receipt) {
+        // 现有沙箱账本只接受支付宝沙箱；新渠道不能误记进这套资金账户。
+        if (receipt.channel() != PaymentService.Channel.ALIPAY
+                || receipt.merchant().environment() != PaymentService.Environment.SANDBOX)
+            throw new BizException(ErrorCode.CONFLICT, "支付渠道与当前订单账本不一致");
+        String status = switch (receipt.state()) {
+            case SUCCESS -> "TRADE_SUCCESS";
+            case CLOSED -> "TRADE_CLOSED";
+            case PENDING -> "WAIT_BUYER_PAY";
+            default -> "UNKNOWN";
+        };
+        settle(new Proof(receipt.orderNo(), receipt.tradeNo(), status, receipt.amount(),
+                receipt.merchant().appId(), receipt.merchant().merchantId(), receipt.payerId()));
+    }
+
+    /** 兼容既有内部对账凭据；统一入口调用上方Receipt重载，仍共用原有事务与幂等规则。 */
+    @Transactional
     public void settle(Proof proof) {
         // 【1. 锁定订单】主动查单和异步回调可能同时到达，先锁同一行，再判断是否已经处理。
         var order = mapper.lockOrder(proof.orderNo());

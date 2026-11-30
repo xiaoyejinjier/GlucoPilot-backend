@@ -64,6 +64,7 @@ public class OwnedMediaResolver {
             case ARTICLE_IMAGE -> "文章配图";
             case ARTICLE_VIDEO -> "文章视频";
             case CONSULTATION_IMAGE -> "问诊图片";
+            case HOSPITAL_RECORD -> "医院单据图片";
         };
     }
 }

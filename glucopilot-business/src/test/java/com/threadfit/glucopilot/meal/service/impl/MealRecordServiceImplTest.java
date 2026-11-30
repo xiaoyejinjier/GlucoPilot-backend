@@ -680,7 +680,7 @@ class MealRecordServiceImplTest {
 
         assertEquals("READY", meal.getAnalysisStatus());
         assertEquals("HIGH", meal.getAnalysis().getTier());
-        assertEquals("升糖负担较高", meal.getAnalysis().getTierLabel());
+        assertEquals("不建议食用", meal.getAnalysis().getTierLabel());
         assertEquals("v2", meal.getAnalysis().getRuleVersion());
         assertEquals(1, meal.getAnalysis().getItems().size());
         MealVos.AnalysisItem advice = meal.getAnalysis().getItems().getFirst();
@@ -750,7 +750,7 @@ class MealRecordServiceImplTest {
     private static MealVos.Analysis analysis(String tier, String ruleVersion) {
         return MealVos.Analysis.builder()
                 .tier(tier)
-                .tierLabel("升糖负担较高")
+                .tierLabel("不建议食用")
                 .summary("摘要")
                 .ruleVersion(ruleVersion)
                 .items(List.of(MealVos.AnalysisItem.builder()
@@ -804,6 +804,23 @@ class MealRecordServiceImplTest {
         });
     }
 
+    @Test
+    void persistsDishGroupingFieldsFromNormalizedItems() {
+        stubCreate();
+        ItemInput resolved = input("青椒");
+        resolved.setDishName("青椒炒肉");
+        resolved.setRole("SEASONING");
+        resolved.setCookMethod("炒");
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("breakfast", null, null, List.of(clientItem("青椒"))));
+
+        MealFoodItem saved = captureSingleItem();
+        // 三样只用于展示，但必须落库：详情接口与前端分组都靠它，丢了就只能平铺食材名
+        assertEquals("青椒炒肉", saved.getDishName());
+        assertEquals("SEASONING", saved.getItemRole());
+        assertEquals("炒", saved.getCookMethod());
+    }
     private MealFoodItem captureSingleItem() {
         ArgumentCaptor<MealFoodItem> captor = ArgumentCaptor.forClass(MealFoodItem.class);
         verify(mealFoodItemMapper).insert(captor.capture());

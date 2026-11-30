@@ -2,6 +2,7 @@ package com.threadfit.glucopilot.user.controller;
 
 import com.threadfit.glucopilot.common.api.ApiResponse;
 import com.threadfit.glucopilot.common.context.RequestContext;
+import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthPatchRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthSaveRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthView;
 import com.threadfit.glucopilot.profile.health.service.HealthProfileService;
@@ -51,6 +52,16 @@ public class UserController {
     public ApiResponse<HealthView> saveHealth(@Valid @RequestBody HealthSaveRequest request) {
         return ApiResponse.ok(
                 healthProfileService.saveHealth(RequestContext.requireUserId(), request));
+    }
+
+    /**
+     * 健康档案局部更新（PATCH，仅出生年月）。个人信息页只改出生年月时使用，避免全量 PUT 清空其他字段。
+     * birthDate null=不修改、空串=清空；至少提交 birthDate 否则 BAD_REQUEST。
+     */
+    @PatchMapping("/health-profile")
+    public ApiResponse<HealthView> patchHealth(@Valid @RequestBody HealthPatchRequest request) {
+        return ApiResponse.ok(
+                healthProfileService.patchBirthday(RequestContext.requireUserId(), request));
     }
 
     @PatchMapping("/settings")

@@ -1,5 +1,7 @@
 package com.threadfit.glucopilot.profile.health.constant;
 
+import java.time.LocalDate;
+
 /**
  * 健康档案与偏好设置的业务常量（值域边界、格式）。
  */
@@ -11,9 +13,12 @@ public final class ProfileHealthConstant {
     /** 确诊年月格式 YYYY-MM（对应 user_health.diagnosed_ym CHAR(7)，月校验 01–12）。 */
     public static final String DIAGNOSED_YM_PATTERN = "\\d{4}-(0[1-9]|1[0-2])";
 
-    /** 年龄合法区间。 */
-    public static final int AGE_MIN = 1;
+    /** 年龄合法区间（0 表示新生儿；支持按出生日期派生，故下限放宽为 0）。 */
+    public static final int AGE_MIN = 0;
     public static final int AGE_MAX = 150;
+
+    /** 出生日期下限（早于该日期视为非法）。 */
+    public static final LocalDate BIRTH_DATE_MIN = LocalDate.of(1900, 1, 1);
 
     /** 身高合法区间（cm）。 */
     public static final int HEIGHT_MIN = 50;

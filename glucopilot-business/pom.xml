@@ -116,6 +116,18 @@
         </dependency>
 
         <!--
+            知识库文档解析要用 XWPF（docx 的 getBodyElements）与 XSSF 之外的 POI 核心类。
+            poi-ooxml 本来是 pdfbox → fontbox 的传递依赖（compile 可见），但「我的代码直接用它」
+            就不该依赖别人的传递关系：上游换了依赖树，这里会突然编译失败，而且报错离原因很远。
+            版本与 pdfbox 3.0.8 自带的 fontbox 对齐（5.5.1）。
+        -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>5.5.1</version>
+        </dependency>
+
+        <!--
             知识库的向量索引在独立的 PostgreSQL（pgvector）实例里，与业务 MySQL 不是同一个库。
             只用驱动 + 自己 new 一个 HikariDataSource：不引 spring-boot-starter-jdbc 的自动装配，
             避免 DataSourceAutoConfiguration / JdbcTemplateAutoConfiguration 在容器里多出一个

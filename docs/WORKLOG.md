@@ -1,13 +1,17 @@
 # 拆仓工作记录
 
-## 2026-11-30 个人信息与健康档案重构
+## 2026-12-01 本地修改上传与远端健康档案合并
 
-- 负责范围：出生日期作为年龄唯一数据源，个人信息页与健康档案编辑页拆分。契约先行更新 API-CONTRACT，新增 V103__add_health_archive_fields.sql（V99～V102 已被远端占用，顺延为 V103）为 `user_health` 增加 `birth_date`、`birth_precision`、`blood_type`、`residence`、`occupation`，`age` 降级为冗余缓存。
-- 后端新增 `profile/health/support/AgeCalculator`，统一解析 `YYYY-MM` / `YYYY-MM-DD`、真实日期与 1900-01-01~当天校验、周岁计算（年月精度按当月 1 日，2 月 29 日在非闰年按 3 月 1 日长一岁，时区 Asia/Shanghai）；`HealthView` 输出一律按生日派生年龄，无生日才回退旧列。
-- 新增 `PATCH /users/me/health-profile` 只改生日，避个人信息页走全量 PUT 误清身高/体重/用药；PUT 的新字段采用 `null`=不修改、显式空值=清空，旧字段语义不变，`age` 入参按「带生日 / 库中已有生日 / 都没有」三态处理，兼容仅能写年龄的旧客户端。
-- 前端新增 `utils/birth-date.js`（归一化、校验、格式化、年龄计算）与 `components/birth-date-field`（手输 + 月历面板选择，周一起始、按真实月份生成可选 31 号、上限当天，选中当天给出确认提示，并移除格式说明文案）；`pages/profile-edit` 精简为头像/昵称/出生年月/只读年龄/电话/签名并改走 PATCH；新增 `pages/health-edit` 承载健康字段与性别（性别走 `PATCH /users/me/profile`）；`pages/health-archive` 改为只读看板，删除血糖记录与整月小结请求，新增「历史病例」静态占位。
-- 测试：后端 `HealthProfileServiceImplTest` 16 项通过，`test-compile` BUILD SUCCESS；前端 `birth-date`、`health-edit`、`profile-avatar` 等全部 745 项测试与 i18n、模块图检查通过，i18n 产物已按 en.tsv 重建。
-- 未操作真实业务数据库或重启服务，未提交部署；需重建后端由 Flyway 应用 V103，并重新编译小程序后复核运行接口。本期不实现 `show_birthday` 隐私开关。
+- 验证：72项反馈、提醒、健康档案、病例与配置相关测试通过，9模块隔离打包成功；使用将上传的配置源码验证，未将本机支付配置带入构建副本。本次未手工修改实际业务数据库，重建重启后端后由Flyway加载远端V103新增字段。
+- 合入远端健康档案字段、生日精度与独立档案更新接口，上传本地反馈关联设备名称查询与展示接口；V103为远端新增健康档案字段，无本地迁移撞号。
+- 本机环境配置、支付宝配置源码中的本机改动、RabbitMQ文档草稿保留本地，不参与上传；合并后验证反馈、健康档案及关联功能。
+
+## 2026-11-30 反馈设备选择与说明分开展示
+
+- 负责人：Codex（用户授权）；反馈管理原先仅展示自由填写的设备说明，补充返回deviceName，并在管理端列表、审批弹窗分别展示“关联设备”“设备说明”，使“未绑定或其他设备”和“模拟血糖仪”等选择可见。
+- 后端通过MyBatis XML按当前页反馈批量查询设备名称，仅关联仍归原反馈人所有且未删除的设备；已解绑、转绑或旧接口无法取得名称时不猜测，管理端保留设备编号回退。无设备的普通反馈仍显示横线。
+- 本次无数据库迁移或小程序接口变更；需重建重启后端、刷新管理端加载。
+- 验证：30项反馈/提醒后端测试通过，真实Mapper XML验证名称与填写说明分离、空列表、解绑/转绑/删除设备的查询隔离；管理端19项相关测试、类型检查和生产构建通过，实际Vue页面的两类设备列表及审批弹窗预览通过。未修改实际业务数据。
 
 ## 2026-11-30 拉取合并与本地功能上传
 
@@ -1121,3 +1125,11 @@
 - 操作前完成数据库备份.tmp/wallet-orders-20261112/database-before-sandbox-reset-20261118-164521.sql（857960字节）。在同一数据库事务中锁定目标、取消该未出款测试提现，按原账务释放冻结额并写REJECT事件/RESET诊断，再将两个钱包余额、可提现额、冻结额清零。两笔LOCAL_TEST_RESET审计记录完整保存前后状态；固定动作编号防止重复执行误清后续新充值。
 - 充值订单、问诊订单、历史充值流水、已购权限、问诊聊天均保留，没有调用支付宝、伪造出款或删除历史。共移除2000分沙箱测试资金。旧待支付充值记录未改动，完整流程测试应新建充值订单和新问诊单。
 - 数据库核验两个钱包三项金额全部0；用户30运行钱包及提现汇总均200且金额0。用户22当前无有效登录会话，已核对数据库0，不代登录。提现状态REJECTED且仍无转账发起记录。
+## 2026-11-30 个人信息与健康档案重构
+
+- 负责范围：出生日期作为年龄唯一数据源，个人信息页与健康档案编辑页拆分。契约先行更新 API-CONTRACT，新增 V103__add_health_archive_fields.sql（V99～V102 已被远端占用，顺延为 V103）为 `user_health` 增加 `birth_date`、`birth_precision`、`blood_type`、`residence`、`occupation`，`age` 降级为冗余缓存。
+- 后端新增 `profile/health/support/AgeCalculator`，统一解析 `YYYY-MM` / `YYYY-MM-DD`、真实日期与 1900-01-01~当天校验、周岁计算（年月精度按当月 1 日，2 月 29 日在非闰年按 3 月 1 日长一岁，时区 Asia/Shanghai）；`HealthView` 输出一律按生日派生年龄，无生日才回退旧列。
+- 新增 `PATCH /users/me/health-profile` 只改生日，避个人信息页走全量 PUT 误清身高/体重/用药；PUT 的新字段采用 `null`=不修改、显式空值=清空，旧字段语义不变，`age` 入参按「带生日 / 库中已有生日 / 都没有」三态处理，兼容仅能写年龄的旧客户端。
+- 前端新增 `utils/birth-date.js`（归一化、校验、格式化、年龄计算）与 `components/birth-date-field`（手输 + 月历面板选择，周一起始、按真实月份生成可选 31 号、上限当天，选中当天给出确认提示，并移除格式说明文案）；`pages/profile-edit` 精简为头像/昵称/出生年月/只读年龄/电话/签名并改走 PATCH；新增 `pages/health-edit` 承载健康字段与性别（性别走 `PATCH /users/me/profile`）；`pages/health-archive` 改为只读看板，删除血糖记录与整月小结请求，新增「历史病例」静态占位。
+- 测试：后端 `HealthProfileServiceImplTest` 16 项通过，`test-compile` BUILD SUCCESS；前端 `birth-date`、`health-edit`、`profile-avatar` 等全部 745 项测试与 i18n、模块图检查通过，i18n 产物已按 en.tsv 重建。
+- 未操作真实业务数据库或重启服务，未提交部署；需重建后端由 Flyway 应用 V103，并重新编译小程序后复核运行接口。本期不实现 `show_birthday` 隐私开关。

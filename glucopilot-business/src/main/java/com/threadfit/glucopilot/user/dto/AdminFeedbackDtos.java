@@ -28,6 +28,7 @@ public final class AdminFeedbackDtos {
         private Integer feedbackType;
         private String feedbackTypeName;
         private String deviceId;
+        private String deviceName;
         private String deviceDescription;
         private String contentText;
         private Integer replyStatus;

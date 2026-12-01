@@ -17,6 +17,11 @@
 - 全部只读：不新增写接口、不新增权限点。权限仍为 `user:manage`（列表/详情）与 `health:archive:view`（档案）。`UserItem` 不新增生日/血型字段，避免列表载荷膨胀。
 - 年龄统一由 `AgeCalculator.resolveAge(birthDate, age)` 派生，`HealthProfileServiceImpl` 与 `AdminUserService` 共用；血型文案共用 `ProfileHealthConstant.bloodTypeText`。
 - 验收：有生日账号年龄与 C 端一致且跨年自动更新；无生日回退旧 `age`；两者皆无为 `null`。
+## 2026-11-30 反馈关联设备名称展示
+
+- `GET /admin/v1/feedbacks` 的记录增加可空 `deviceName`，按当前页反馈批量查询关联设备名称；仅返回仍归该反馈提交人所有且未删除的设备，不增加按行查询或额外客户端请求。
+- 管理端分别展示“关联设备”和“设备说明”。有名称时显示名称（如“模拟血糖仪”）；有设备ID但名称不可用时显示“已绑定设备 #ID”；无设备ID但有设备说明时显示“未绑定或其他设备”；普通反馈无设备字段时显示横线。
+- `deviceName` 为当前可查询的设备名称，不从用户填写的品牌、型号推断；既有设备ID、说明、提交与回复接口保持不变，无数据库迁移。
 
 ## 2026-11-27 健康档案统一病例列表
 

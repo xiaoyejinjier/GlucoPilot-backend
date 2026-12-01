@@ -1,6 +1,7 @@
 package com.threadfit.glucopilot.user.feedback.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -11,6 +12,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.threadfit.glucopilot.common.api.PageQuery;
 import com.threadfit.glucopilot.common.api.PageResult;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.device.entity.UserDevice;
 import com.threadfit.glucopilot.user.dto.AdminFeedbackDtos;
 import com.threadfit.glucopilot.user.entity.Feedback;
 import com.threadfit.glucopilot.user.entity.UserAccount;
@@ -76,6 +78,36 @@ class AdminFeedbackServiceTest {
         AdminFeedbackDtos.ReplyRequest request = replyRequest(2, "   ");
 
         assertThrows(BizException.class, () -> service.reply(9L, 7L, request));
+    }
+
+    @Test
+    void pageSeparatesSelectedDeviceNameFromDescriptionAndBatchesBoundRowsOnly() {
+        var bound = feedback(7L, 3L, 5, 0, null);
+        bound.setDeviceId(100L);
+        bound.setDeviceDescription("小米手环");
+        var unbound = feedback(8L, 3L, 5, 0, null);
+        unbound.setDeviceDescription("其他品牌 X2");
+        when(feedbackMapper.selectPage(any(), any())).thenAnswer(inv -> {
+            Page<Feedback> page = inv.getArgument(0);
+            page.setRecords(List.of(bound, unbound));
+            page.setTotal(2);
+            return page;
+        });
+        var device = new UserDevice();
+        device.setId(100L);
+        device.setUserId(3L);
+        device.setDeviceName("模拟血糖仪");
+        when(feedbackMapper.selectFeedbackDevices(List.of(7L))).thenReturn(List.of(device));
+
+        var rows = service.page(5, null, null, new PageQuery()).getRecords();
+
+        assertEquals("模拟血糖仪", rows.get(0).getDeviceName());
+        assertEquals("100", rows.get(0).getDeviceId());
+        assertEquals("小米手环", rows.get(0).getDeviceDescription());
+        assertNull(rows.get(1).getDeviceName());
+        assertNull(rows.get(1).getDeviceId());
+        assertEquals("其他品牌 X2", rows.get(1).getDeviceDescription());
+        verify(feedbackMapper).selectFeedbackDevices(List.of(7L));
     }
 
     @Test

@@ -183,20 +183,31 @@ class FeedbackApprovalSqlTest {
                 deviceRequest.setFeedbackType(5);
                 deviceRequest.setContentText("同步失败");
                 deviceRequest.setDeviceId(100L);
+                deviceRequest.setDeviceDescription("用户填写的型号说明");
                 jdbc.update("INSERT INTO user_device VALUES(100,9,'血糖仪X2','MOCK',0)");
                 user.submit(9L, deviceRequest);
                 var deviceFeedback = admin.page(5, null, null, all).getRecords().getFirst();
                 assertEquals("设备支持", deviceFeedback.getFeedbackTypeName());
                 assertEquals("100", deviceFeedback.getDeviceId());
-                assertEquals("血糖仪X2（MOCK）", deviceFeedback.getDeviceDescription());
+                assertEquals("血糖仪X2", deviceFeedback.getDeviceName());
+                assertEquals("用户填写的型号说明", deviceFeedback.getDeviceDescription());
+                assertTrue(mapper.selectFeedbackDevices(java.util.List.of()).isEmpty());
                 jdbc.update("UPDATE user_device SET user_id=NULL WHERE id=100");
+                // JDBC模拟另一请求解绑，清理会话缓存以模拟下一次HTTP查询。
+                session.clearCache();
+                assertNull(admin.page(5, null, null, all).getRecords().getFirst().getDeviceName());
                 assertThrows(BizException.class, () -> user.submit(9L, deviceRequest));
                 jdbc.update("UPDATE user_device SET user_id=10 WHERE id=100");
+                session.clearCache();
+                assertNull(admin.page(5, null, null, all).getRecords().getFirst().getDeviceName());
                 assertThrows(BizException.class, () -> user.submit(9L, deviceRequest));
+                jdbc.update("UPDATE user_device SET user_id=9,is_deleted=1 WHERE id=100");
+                session.clearCache();
+                assertNull(admin.page(5, null, null, all).getRecords().getFirst().getDeviceName());
                 jdbc.update("DELETE FROM user_device WHERE id=100");
                 var historical = user.page(9L, all).getRecords().getFirst();
                 assertNull(historical.getDeviceId());
-                assertEquals("血糖仪X2（MOCK）", historical.getDeviceDescription());
+                assertEquals("用户填写的型号说明", historical.getDeviceDescription());
                 assertThrows(
                         org.springframework.dao.DataIntegrityViolationException.class,
                         () -> jdbc.update("UPDATE feedback SET feedback_type=99 WHERE id=1"));

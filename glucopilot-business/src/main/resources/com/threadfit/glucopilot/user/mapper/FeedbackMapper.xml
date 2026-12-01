@@ -1,6 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.threadfit.glucopilot.user.mapper.FeedbackMapper">
+    <!-- 只按当前页反馈取设备，避免逐条查询或读到已转绑给其他用户的设备。 -->
+    <select id="selectFeedbackDevices" resultType="com.threadfit.glucopilot.device.entity.UserDevice">
+        SELECT DISTINCT d.id, d.user_id, d.device_name
+        FROM feedback f
+        JOIN user_device d ON d.id = f.device_id AND d.user_id = f.user_id
+        WHERE f.is_deleted = 0
+          AND d.is_deleted = 0
+          AND
+          <choose>
+              <when test="feedbackIds != null and feedbackIds.size() > 0">
+                  f.id IN
+                  <foreach collection="feedbackIds" item="feedbackId" open="(" separator="," close=")">
+                      #{feedbackId}
+                  </foreach>
+              </when>
+              <otherwise>1 = 0</otherwise>
+          </choose>
+    </select>
+
     <!-- 同设备解绑/重新绑定的更新互斥；只读取本人设备，不暴露其他用户档案。 -->
     <select id="lockOwnedDevice" resultType="com.threadfit.glucopilot.device.entity.UserDevice">
         SELECT id, user_id, device_name, provider

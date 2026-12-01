@@ -9,6 +9,7 @@ import com.threadfit.glucopilot.common.api.PageResult;
 import com.threadfit.glucopilot.common.enums.CodeEnum;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.common.util.PhoneUtils;
+import com.threadfit.glucopilot.device.entity.UserDevice;
 import com.threadfit.glucopilot.user.dto.AdminFeedbackDtos;
 import com.threadfit.glucopilot.user.entity.Feedback;
 import com.threadfit.glucopilot.user.entity.UserAccount;
@@ -28,6 +29,7 @@ import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -91,6 +93,17 @@ public class AdminFeedbackService {
                                                 (a, b) -> a));
 
         Map<Integer, String> typeNames = feedbackTypeService.names();
+        List<Long> deviceFeedbackIds =
+                rows.getRecords().stream()
+                        .filter(row -> row.getDeviceId() != null)
+                        .map(Feedback::getId)
+                        .toList();
+        Map<Long, UserDevice> devices =
+                deviceFeedbackIds.isEmpty()
+                        ? Collections.emptyMap()
+                        : feedbackMapper.selectFeedbackDevices(deviceFeedbackIds).stream()
+                                .collect(Collectors.toMap(
+                                        UserDevice::getId, Function.identity(), (a, b) -> a));
         List<AdminFeedbackDtos.FeedbackItem> items =
                 rows.getRecords().stream()
                         .map(
@@ -99,6 +112,7 @@ public class AdminFeedbackService {
                                                 row,
                                                 profiles.get(row.getUserId()),
                                                 accounts.get(row.getUserId()),
+                                                devices.get(row.getDeviceId()),
                                                 typeNames))
                         .toList();
         return PageResult.of(rows.getCurrent(), rows.getSize(), rows.getTotal(), items);
@@ -133,6 +147,7 @@ public class AdminFeedbackService {
             Feedback row,
             UserProfile profile,
             UserAccount account,
+            UserDevice device,
             Map<Integer, String> typeNames) {
         String fallbackName =
                 account != null && StringUtils.hasText(account.getUsername())
@@ -150,6 +165,10 @@ public class AdminFeedbackService {
                 .feedbackType(row.getFeedbackType())
                 .feedbackTypeName(typeNames.get(row.getFeedbackType()))
                 .deviceId(row.getDeviceId() == null ? null : String.valueOf(row.getDeviceId()))
+                .deviceName(
+                        device != null && Objects.equals(device.getUserId(), row.getUserId())
+                                ? device.getDeviceName()
+                                : null)
                 .deviceDescription(row.getDeviceDescription())
                 .contentText(row.getContentText())
                 .replyStatus(FeedbackReplyState.of(row))

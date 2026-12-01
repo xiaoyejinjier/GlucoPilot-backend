@@ -45,6 +45,13 @@ public class AiKbProperties {
 
         /** 维度，必须与 {@code kb_chunk_vec.embedding vector(1024)} 的声明一致。 */
         private int dim = 1024;
+
+        /**
+         * 一次请求最多带多少段文本。
+         * <p>取 10：中文长段落后单条就可能吃掉几百 token，10 条一批既摊薄 RTT、又不撞厂商限流
+         * （百炼上限 25 条 / OpenAI 2048 条，我们不需要贴着上限走）。</p>
+         */
+        private int textsPerRequest = 10;
     }
 
     /** 向量存储。 */

@@ -26,7 +26,16 @@ public enum AiChannel {
     TEXT("text"),
 
     /** OpenAI 兼容协议通道（视觉、ASR 等旁路都走它）。 */
-    VISION("vision");
+    VISION("vision"),
+
+    /**
+     * 向量化通道（OpenAI 兼容的 {@code /embeddings}）。
+     * <p>
+     * 单独成一个通道而不是复用 {@link #VISION}：虽然它们的 baseUrl/apiKey 通常是同一家云厂商
+     * （百炼），但<b>模型名、超时、批量上限</b>都不同——复用视觉通道会让"改视觉超时"顺手改掉向量化，
+     * 而向量化是离线批处理（可以慢），视觉是在线请求（必须快）。共用凭据不等于共用通道。
+     */
+    EMBED("embed");
 
     private final String configKey;
 
@@ -50,6 +59,6 @@ public enum AiChannel {
                 return channel;
             }
         }
-        throw new IllegalArgumentException("未知的模型通道：" + key + "（可用：text / vision）");
+        throw new IllegalArgumentException("未知的模型通道：" + key + "（可用：text / vision / embed）");
     }
 }

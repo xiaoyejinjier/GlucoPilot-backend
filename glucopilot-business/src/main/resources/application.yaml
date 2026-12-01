@@ -296,6 +296,9 @@ ai:
     embed:
       model: ${AI_KB_EMBED_MODEL:text-embedding-v3}
       dim: ${AI_KB_EMBED_DIM:1024}
+      # 一次请求最多带多少段文本。厂商上限通常是 25（百炼）或 2048（OpenAI），
+      # 取 10 是因为中文长段落后单条就可能吃掉几百 token，10 条一批既能摊薄 RTT，又不会撞限流。
+      texts-per-request: ${AI_KB_EMBED_TEXTS_PER_REQUEST:10}
     vector:
       # pg     —— PostgreSQL + pgvector（生产）；
       # memory —— 进程内暴力余弦（单测/无 PG 环境）：重启即丢、不支持多实例。
@@ -443,6 +446,16 @@ ai:
       temperature: ${ai.vision.temperature:}
       max-tokens: ${ai.vision.max-tokens:}
       timeout-seconds: ${ai.vision.timeout-seconds:60}
+    # 向量化通道（OpenAI 兼容的 /embeddings）：通常与视觉通道是同一家厂商、同一把密钥，
+    # 但模型名/超时独立——向量化是离线批处理，可以慢；视觉是在线请求，必须快。
+    # 注意这里只是**兜底**：后台 ai_model_config 里能力含 embed 的默认行优先。
+    embed:
+      base-url: ${AI_EMBED_BASE_URL:${ai.vision.base-url:}}
+      api-key: ${AI_EMBED_API_KEY:${ai.vision.api-key:}}
+      model: ${AI_EMBED_MODEL:text-embedding-v3}
+      temperature:
+      max-tokens:
+      timeout-seconds: ${AI_EMBED_TIMEOUT_SECONDS:30}
 
   scenes:
     # 纯文本对话（接口 2.23 / 2.24 / 2.25）：当前唯一已实现的场景

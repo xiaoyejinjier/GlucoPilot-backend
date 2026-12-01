@@ -36,10 +36,17 @@ public class AiChannelProperties {
     /** 视觉通道（OpenAI 兼容协议）。 */
     private Channel vision = new Channel();
 
+    /**
+     * 向量化通道（OpenAI 兼容的 {@code /embeddings}）。
+     * <p>与视觉通道通常共用同一家厂商与同一把密钥，但模型名/超时/批量各自独立。
+     */
+    private Channel embed = new Channel();
+
     public Channel channel(AiChannel channel) {
         return switch (channel) {
             case TEXT -> text;
             case VISION -> vision;
+            case EMBED -> embed;
         };
     }
 

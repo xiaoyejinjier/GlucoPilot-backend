@@ -115,6 +115,18 @@
             <version>3.0.8</version>
         </dependency>
 
+        <!--
+            知识库的向量索引在独立的 PostgreSQL（pgvector）实例里，与业务 MySQL 不是同一个库。
+            只用驱动 + 自己 new 一个 HikariDataSource：不引 spring-boot-starter-jdbc 的自动装配，
+            避免 DataSourceAutoConfiguration / JdbcTemplateAutoConfiguration 在容器里多出一个
+            「主」数据源候选（RuoYi 用 Druid，那是唯一的主数据源）。版本由 Spring Boot BOM 管理。
+        -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
         <!-- Isolated alert SQL/transaction regression tests; never a shared data source. -->
         <dependency>
             <groupId>com.h2database</groupId>

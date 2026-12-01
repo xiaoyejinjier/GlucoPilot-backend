@@ -285,6 +285,32 @@ ai:
     tool-cache-minutes: 30
     tool-cache-max-entries: 16
 
+
+  # ==================== 知识库（向量索引） ====================
+  # 知识库是渐进落地的独立能力，默认关闭；打开它的环境要能连上向量库。
+  # 关闭时 KbVectorStore 等 Bean 根本不创建，现有部署与全部单测不受影响。
+  kb:
+    enabled: ${AI_KB_ENABLED:false}
+    # 向量化模型与维度：换模型 = 全量重建，所以两者都写进每一行，检索按模型过滤，
+    # 不同模型产生的向量永不同场比较。dim 必须与 kb_chunk_vec.embedding vector(1024) 一致。
+    embed:
+      model: ${AI_KB_EMBED_MODEL:text-embedding-v3}
+      dim: ${AI_KB_EMBED_DIM:1024}
+    vector:
+      # pg     —— PostgreSQL + pgvector（生产）；
+      # memory —— 进程内暴力余弦（单测/无 PG 环境）：重启即丢、不支持多实例。
+      backend: ${AI_KB_VECTOR_BACKEND:memory}
+      # HNSW 查询期召回宽度：越大越准越慢，40 是 pgvector 默认值。
+      ef-search: ${AI_KB_EF_SEARCH:40}
+      pg:
+        # 向量库与业务 MySQL 是两个库：独立连接、独立连接池（池子刻意小，PG 实例 max_connections 只有 30）。
+        url: ${AI_KB_PG_URL:}
+        username: ${AI_KB_PG_USERNAME:}
+        password: ${AI_KB_PG_PASSWORD:}
+        # 只允许 [a-z_][a-z0-9_]*；拼进 SQL 前会做格式校验。
+        schema: vector_store
+        pool-size: 5
+        connection-timeout-ms: 3000
   # 医疗安全硬拦截：命中敏感词的请求不会发给模型，直接返回固定话术。
   # 提示词里的合规约束是软约束（模型可能不遵守），这里是硬约束。
   # 词表保持聚焦：不要放单字「药」，否则「二甲双胍能吃吗」这类正常科普问题也会被拦掉。

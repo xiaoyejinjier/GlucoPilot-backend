@@ -6,6 +6,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 /**
  * 健康档案实体（表 user_health），单行表、一用户一份活跃档案。
@@ -42,4 +43,19 @@ public class UserHealth extends BaseEntity {
 
     /** 血糖控制目标人群（0一般/1较严格/2较宽松/3妊娠期；默认 0=一般）。独立于 diabetesType。 */
     private Integer glucoseGoalProfile;
+
+    /** 出生日期（唯一数据源）；仅年月精度时存当月 1 日。 */
+    private LocalDate birthDate;
+
+    /** 生日精度 0仅年月/1年月日（由服务端按 birthDate 格式派生）。 */
+    private Integer birthPrecision;
+
+    /** 血型 0未知/1A/2B/3AB/4O。 */
+    private Integer bloodType;
+
+    /** 居住地。 */
+    private String residence;
+
+    /** 职业。 */
+    private String occupation;
 }

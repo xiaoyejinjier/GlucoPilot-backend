@@ -4,15 +4,18 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthPatchRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthSaveRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthView;
 import com.threadfit.glucopilot.profile.health.entity.UserHealth;
 import com.threadfit.glucopilot.profile.health.mapper.UserHealthMapper;
 import com.threadfit.glucopilot.profile.health.service.HealthProfileService;
+import com.threadfit.glucopilot.profile.health.support.AgeCalculator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.YearMonth;
 
 @Service
@@ -33,6 +36,11 @@ public class HealthProfileServiceImpl implements HealthProfileService {
     /** 糖尿病类型文案，下标即 CodeEnum.DiabetesType 的枚举码；与前端 utils/mappers.js 对齐。 */
     private static final String[] DIABETES_TYPE_TEXT = {
             "未填写", "1 型糖尿病", "2 型糖尿病", "妊娠糖尿病", "其他"
+    };
+
+    /** 血型文案，下标即血型编码（0未知/1A/2B/3AB/4O）。 */
+    private static final String[] BLOOD_TYPE_TEXT = {
+            "未知", "A", "B", "AB", "O"
     };
 
     private final UserHealthMapper userHealthMapper;
@@ -72,6 +80,11 @@ public class HealthProfileServiceImpl implements HealthProfileService {
         // 避免只写 entity 时 MyBatis-Plus 默认跳过 null 列导致旧值残留。
         UserHealth entity = new UserHealth();
         entity.setId(existing.getId());
+        // 旧客户端不带出生日期时，继承库中生日用于返回视图的年龄派生（update 重复写原值无害）
+        if (request.getBirthDate() == null) {
+            entity.setBirthDate(existing.getBirthDate());
+            entity.setBirthPrecision(existing.getBirthPrecision());
+        }
         LambdaUpdateWrapper<UserHealth> wrapper = new LambdaUpdateWrapper<UserHealth>()
                 .eq(UserHealth::getId, existing.getId());
 
@@ -88,11 +101,18 @@ public class HealthProfileServiceImpl implements HealthProfileService {
         } else {
             wrapper.set(UserHealth::getDiagnosedYm, null);
         }
-        if (request.getAge() != null) {
-            entity.setAge(request.getAge());
-        } else {
-            wrapper.set(UserHealth::getAge, null);
+        // 出生日期为唯一数据源；age 仅作旧客户端兼容（三态，见方案 5.3）
+        if (request.getBirthDate() != null) {
+            applyBirthDate(entity, wrapper, request.getBirthDate());
+        } else if (existing.getBirthDate() == null) {
+            // 旧客户端不带生日、库中无生日：兼容写入 age（全量语义 null=清空）
+            if (request.getAge() != null) {
+                entity.setAge(request.getAge());
+            } else {
+                wrapper.set(UserHealth::getAge, null);
+            }
         }
+        // 旧客户端不带生日、库中已有生日：忽略 age，保留派生值（不触碰 age 列）
         String medication = nullIfBlank(request.getMedication());
         if (medication != null) {
             entity.setMedication(medication);
@@ -130,10 +150,50 @@ public class HealthProfileServiceImpl implements HealthProfileService {
         if (request.getGlucoseGoalProfile() != null) {
             entity.setGlucoseGoalProfile(request.getGlucoseGoalProfile());
         }
+        // 新字段（null=不修改，显式空值/0=清空）
+        if (request.getBloodType() != null) {
+            entity.setBloodType(request.getBloodType());
+        }
+        if (request.getResidence() != null) {
+            String residence = request.getResidence().trim();
+            if (residence.isEmpty()) {
+                wrapper.set(UserHealth::getResidence, null);
+            } else {
+                entity.setResidence(residence);
+            }
+        }
+        if (request.getOccupation() != null) {
+            String occupation = request.getOccupation().trim();
+            if (occupation.isEmpty()) {
+                wrapper.set(UserHealth::getOccupation, null);
+            } else {
+                entity.setOccupation(occupation);
+            }
+        }
 
         userHealthMapper.update(entity, wrapper);
         entity.setUserId(existing.getUserId());
         return toHealthView(entity);
+    }
+
+    /** 局部更新出生年月（个人信息页专用），避免全量 PUT 清空其他字段。 */
+    @Override
+    @Transactional
+    public HealthView patchBirthday(Long userId, HealthPatchRequest request) {
+        if (request.getBirthDate() == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "至少提交一个待修改字段");
+        }
+        UserHealth existing = requireHealth(userId);
+
+        UserHealth entity = new UserHealth();
+        entity.setId(existing.getId());
+        LambdaUpdateWrapper<UserHealth> wrapper = new LambdaUpdateWrapper<UserHealth>()
+                .eq(UserHealth::getId, existing.getId());
+
+        applyBirthDate(entity, wrapper, request.getBirthDate());
+
+        userHealthMapper.update(entity, wrapper);
+        return toHealthView(requireHealth(userId));
     }
 
     /** 账号注销：物理删除健康档案（幂等，重复调用返回 0 行受影响）。 */
@@ -183,7 +243,7 @@ public class HealthProfileServiceImpl implements HealthProfileService {
                 .diabetesType(h.getDiabetesType())
                 .diabetesTypeText(h.getDiabetesTypeText())
                 .diagnosedYm(h.getDiagnosedYm())
-                .age(h.getAge())
+                .age(resolveAge(h))
                 .medication(h.getMedication())
                 .exerciseHabit(h.getExerciseHabit())
                 .height(h.getHeightCm())
@@ -191,6 +251,44 @@ public class HealthProfileServiceImpl implements HealthProfileService {
                 .targetFasting(h.getTargetFasting())
                 .targetPostprandial(h.getTargetPostprandial())
                 .glucoseGoalProfile(h.getGlucoseGoalProfile())
+                .birthDate(h.getBirthDate() == null ? null : h.getBirthDate().toString())
+                .birthPrecision(h.getBirthPrecision())
+                .bloodType(h.getBloodType())
+                .bloodTypeText(bloodTypeTextOf(h.getBloodType()))
+                .residence(h.getResidence())
+                .occupation(h.getOccupation())
                 .build();
+    }
+
+    /** 应用出生日期（非 null）："" 清空生日与派生年龄，有值解析+校验+写生日与派生年龄。 */
+    private static void applyBirthDate(UserHealth entity, LambdaUpdateWrapper<UserHealth> wrapper,
+                                       String birthDate) {
+        String v = birthDate.trim();
+        if (v.isEmpty()) {
+            entity.setBirthDate(null);
+            entity.setBirthPrecision(null);
+            wrapper.set(UserHealth::getBirthDate, null);
+            wrapper.set(UserHealth::getBirthPrecision, null);
+            wrapper.set(UserHealth::getAge, null);
+            return;
+        }
+        LocalDate parsed = AgeCalculator.parse(v);
+        AgeCalculator.validateRange(parsed);
+        entity.setBirthDate(parsed);
+        entity.setBirthPrecision(AgeCalculator.precisionOf(v));
+        entity.setAge(AgeCalculator.computeAge(parsed));
+    }
+
+    /** 年龄视图：以出生日期实时计算为权威；无生日时回退 age 列（旧数据兼容）。 */
+    private static Integer resolveAge(UserHealth h) {
+        if (h.getBirthDate() != null) {
+            return AgeCalculator.computeAge(h.getBirthDate());
+        }
+        return h.getAge();
+    }
+
+    /** 按血型编码取展示文案；越界防御性返回 null。 */
+    private static String bloodTypeTextOf(Integer code) {
+        return code == null || code < 0 || code >= BLOOD_TYPE_TEXT.length ? null : BLOOD_TYPE_TEXT[code];
     }
 }

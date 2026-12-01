@@ -21,9 +21,12 @@ public final class HealthDtos {
     /**
      * 全量保存请求（PUT /health-profile）。
      * null 语义：字段不传或传 null/空白，表示"清空该项恢复未填写"（服务端会显式置空）。
-     * 例外：glucoseGoalProfile 为 null 时表示"不修改"（保留库中原值），旧版本客户端不带该字段不得静默重置。
+     * 例外（历史兼容，为 null 表示"不修改"）：glucoseGoalProfile、birthDate、birthPrecision、
+     * bloodType、residence、occupation——旧版本客户端全量提交不带这些字段时不得静默重置。
+     * 清空方式：birthDate/residence/occupation 用空串；bloodType 用 0；birthPrecision 随 birthDate 派生。
      * 校验：diabetesType ∈ [0,4]；diagnosedYm 须为 YYYY-MM 且不得晚于当前月(应用层 40001)；
-     * targetFasting / targetPostprandial ∈ [1.0, 33.3] mmol/L；glucoseGoalProfile ∈ [0,3]；文本类字段带长度上限。
+     * targetFasting / targetPostprandial ∈ [1.0, 33.3] mmol/L；glucoseGoalProfile ∈ [0,3]；
+     * birthDate 格式/真实日期/上下限由 AgeCalculator 校验；文本类字段带长度上限。
      */
     @Data
     public static class HealthSaveRequest {
@@ -72,6 +75,25 @@ public final class HealthDtos {
         @Min(value = ProfileHealthConstant.GOAL_PROFILE_MIN, message = "血糖控制目标人群取值须在 0~3 之间")
         @Max(value = ProfileHealthConstant.GOAL_PROFILE_MAX, message = "血糖控制目标人群取值须在 0~3 之间")
         private Integer glucoseGoalProfile;
+
+        /** 出生日期（YYYY-MM 或 YYYY-MM-DD）；null=不修改，""=清空生日与派生年龄。格式/范围由服务端校验。 */
+        private String birthDate;
+
+        /** 生日精度：由服务端按 birthDate 格式派生，忽略客户端传值（与 diabetesTypeText 惯例一致）。 */
+        private Integer birthPrecision;
+
+        /** 血型 0未知/1A/2B/3AB/4O；null=不修改，0=未知/清空。 */
+        @Min(value = 0, message = "血型取值须在 0~4 之间")
+        @Max(value = 4, message = "血型取值须在 0~4 之间")
+        private Integer bloodType;
+
+        /** 居住地；null=不修改，""=清空。 */
+        @Size(max = 64, message = "居住地不能超过 64 个字符")
+        private String residence;
+
+        /** 职业；null=不修改，""=清空。 */
+        @Size(max = 32, message = "职业不能超过 32 个字符")
+        private String occupation;
     }
 
     /** 健康档案聚合视图，供 /users/me 幂等返回保存/读取结果。 */
@@ -90,5 +112,21 @@ public final class HealthDtos {
         private BigDecimal targetFasting;
         private BigDecimal targetPostprandial;
         private Integer glucoseGoalProfile;
+        private String birthDate;
+        private Integer birthPrecision;
+        private Integer bloodType;
+        private String bloodTypeText;
+        private String residence;
+        private String occupation;
+    }
+
+    /** 局部更新请求（PATCH /health-profile），个人信息页只改出生年月时使用；null=不修改，""=清空。 */
+    @Data
+    public static class HealthPatchRequest {
+        /** 出生日期（YYYY-MM 或 YYYY-MM-DD）；null=不修改，""=清空。 */
+        private String birthDate;
+
+        /** 生日精度：由服务端按 birthDate 格式派生，忽略客户端传值。 */
+        private Integer birthPrecision;
     }
 }

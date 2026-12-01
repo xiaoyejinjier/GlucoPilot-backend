@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.profile.health.constant.ProfileHealthConstant;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthPatchRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthSaveRequest;
 import com.threadfit.glucopilot.profile.health.dto.HealthDtos.HealthView;
@@ -36,11 +37,6 @@ public class HealthProfileServiceImpl implements HealthProfileService {
     /** 糖尿病类型文案，下标即 CodeEnum.DiabetesType 的枚举码；与前端 utils/mappers.js 对齐。 */
     private static final String[] DIABETES_TYPE_TEXT = {
             "未填写", "1 型糖尿病", "2 型糖尿病", "妊娠糖尿病", "其他"
-    };
-
-    /** 血型文案，下标即血型编码（0未知/1A/2B/3AB/4O）。 */
-    private static final String[] BLOOD_TYPE_TEXT = {
-            "未知", "A", "B", "AB", "O"
     };
 
     private final UserHealthMapper userHealthMapper;
@@ -254,7 +250,7 @@ public class HealthProfileServiceImpl implements HealthProfileService {
                 .birthDate(h.getBirthDate() == null ? null : h.getBirthDate().toString())
                 .birthPrecision(h.getBirthPrecision())
                 .bloodType(h.getBloodType())
-                .bloodTypeText(bloodTypeTextOf(h.getBloodType()))
+                .bloodTypeText(ProfileHealthConstant.bloodTypeText(h.getBloodType()))
                 .residence(h.getResidence())
                 .occupation(h.getOccupation())
                 .build();
@@ -281,14 +277,6 @@ public class HealthProfileServiceImpl implements HealthProfileService {
 
     /** 年龄视图：以出生日期实时计算为权威；无生日时回退 age 列（旧数据兼容）。 */
     private static Integer resolveAge(UserHealth h) {
-        if (h.getBirthDate() != null) {
-            return AgeCalculator.computeAge(h.getBirthDate());
-        }
-        return h.getAge();
-    }
-
-    /** 按血型编码取展示文案；越界防御性返回 null。 */
-    private static String bloodTypeTextOf(Integer code) {
-        return code == null || code < 0 || code >= BLOOD_TYPE_TEXT.length ? null : BLOOD_TYPE_TEXT[code];
+        return AgeCalculator.resolveAge(h.getBirthDate(), h.getAge());
     }
 }

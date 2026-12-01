@@ -79,6 +79,18 @@ public final class AgeCalculator {
         return birth == null ? 0 : Period.between(birth, today()).getYears();
     }
 
+    /**
+     * 档案视图年龄：有出生日期以实时计算为权威，无生日回退库中 age 列（旧数据兼容），两者皆空返回 null。
+     * 管理端档案/列表与 C 端 GET /users/me 共用本方法，避免多处口径漂移。
+     */
+    public static Integer resolveAge(LocalDate birth, Integer age) {
+        // 不用三元表达式：int 与 Integer 混用会触发数值提升并拆箱，age 为 null 时 NPE
+        if (birth != null) {
+            return computeAge(birth);
+        }
+        return age;
+    }
+
     private static LocalDate today() {
         return LocalDate.now(ZONE);
     }

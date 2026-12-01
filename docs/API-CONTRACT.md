@@ -1,5 +1,23 @@
 # API 契约
 
+## 2026-12-01 管理端账号注销管理（只读 + 唯一可逆动作）
+
+- `GET /admin/v1/users` 新增可选 `cancelState=recoverable|expired`，大小写不敏感、空值视为未筛选，其它值 400。`recoverable` = `account_status=4` 且存在活跃凭据（`status IN (0,1)`）且 `isolate_until > now`；`expired` 为同一条件但 `isolate_until <= now`。用 `EXISTS` 子查询实现，分页 `total` 与当前页同一口径。
+- `accountStatus` 缺省（前端「全部」）时默认排除 `account_status=3`（已注销墓碑账号）；显式传 `accountStatus=3` 才返回。后端状态机、7 天冷静期、Worker 清理时机与安全边际均未改动。
+- `GET /admin/v1/users` 与 `GET /admin/v1/users/{id}` 的 `UserItem` 新增 `cancelReasonCode`（1 不再使用 / 2 隐私 / 3 体验 / 4 其他）、`cancelVerifyChannel`（1 短信 / 2 邮箱 / 3 微信），取自活跃凭据，无则 `null`；新增 `cancelExecutedAt`（ISO `LocalDateTime`），**仅详情接口、已注销(3)账号**返回，列表恒为 `null`。
+- 新增只读 `GET /admin/v1/users/{id}/cancellation`，权限 `user:manage`，返回 `current`（当前活跃凭据，无则 `null`）、`history` 与 `logs`（各取最近 20 条，倒序）。时间戳统一 epoch 毫秒：`requestedAt` / `isolateUntil` / `purgeEligibleAt` / `recoveredAt` / `executedAt` / `createdAt`；与列表/详情的 ISO 字段分开处理，不混用。`logs[].operatorType` 为字符串 `USER`/`ADMIN`/`SYSTEM`，`actionType` 含 `SYSTEM_ABORT`。已注销账号的申请原因取 `history` 中最近一条终态记录，而不是 `UserItem.cancelReasonCode`。
+- `POST /admin/v1/users/{id}/cancellation/recover` 的 `remark` 由选填收紧为**必填 8–200 字**（trim 后计数，`@NotBlank` + `@Size` + 服务端二次校验），仍只写入 `user_cancel_logs`（`ADMIN_RECOVER`）。
+- 权限不变：列表/详情/注销记录/注销信息为 `user:manage`，取消注销为 `user:cancel:recover`。不新增强制注销、立即清理、删除用户、修改注销原因等任何写接口。
+- 迁移 `V104__user_cancel_logs_allow_system_abort.sql`：`user_cancel_logs.chk_ucl_action` 补上 `SYSTEM_ABORT`。V95 建表时漏了该值，而 Worker 的「到期执行时资产仍未结清」中止分支会写它——写入处 catch 了异常，所以账号回滚到 `pre_status` 仍然正确，但审计被 CHECK 拦下、事后无法追溯「谁撤销了注销」。纯约束放宽，不改数据、不改状态机，已有四类事件不受影响。
+
+## 2026-12-01 管理端健康档案只读字段补全
+
+- `GET /admin/v1/users` 与 `GET /admin/v1/users/{id}` 的 `age` 改为服务端派生：按 `user_health.birth_date` 实时计算周岁，无生日回退库中 `age`，两者皆无返回 `null`。字段名与结构不变，管理端按可空展示（`null` 显示 `—`，不再回落 `0`）。
+- `GET /admin/v1/users/{id}/archive` 的 `profile` 新增 `birthDate`（ISO 字符串，仅年月精度补 `-01`）、`birthPrecision`（0 年月 / 1 年月日）、`bloodType`（0 未知 / 1 A / 2 B / 3 AB / 4 O）、`bloodTypeText`（服务端派生）、`residence`、`occupation`；`owner` 新增 `gender`（0 未填写 / 1 男 / 2 女，取自 `user_profile.gender`）与 `genderText`（服务端派生）。口径与 `GET /api/v1/users/me` 一致，未填写返回 `null`。
+- 全部只读：不新增写接口、不新增权限点。权限仍为 `user:manage`（列表/详情）与 `health:archive:view`（档案）。`UserItem` 不新增生日/血型字段，避免列表载荷膨胀。
+- 年龄统一由 `AgeCalculator.resolveAge(birthDate, age)` 派生，`HealthProfileServiceImpl` 与 `AdminUserService` 共用；血型文案共用 `ProfileHealthConstant.bloodTypeText`。
+- 验收：有生日账号年龄与 C 端一致且跨年自动更新；无生日回退旧 `age`；两者皆无为 `null`。
+
 ## 2026-11-27 健康档案统一病例列表
 
 - 健康档案保留基础资料，将近期控糖小结和血糖历史替换为病例列表。新增鉴权GET `/api/v1/health-records?source=ALL|MINI|HOSPITAL&pageNum=1&pageSize=10`，返回PageResult。仅本人发布且doctor_user_id非空的小程序问诊参与列表；未接诊求助不显示。医院病例仅本人可见，两类在SQL分页前UNION ALL合并，按occurredAt倒序、source及id稳定排序。小程序问诊取接诊时间（历史缺失时回退发布时间），医院取本人确认的就诊日期零点；上传时间不取代就诊日期。
@@ -456,7 +474,7 @@ C端微信、手机号和邮箱登录统一采用后登录替换旧会话：同�
 
 **2026-11-24 变更**：冷静期内登录不再静默恢复，改为返回 409/40901 + 一次性票据；新增 POST /api/v1/auth/cancel-recovery/sessions 完成确认恢复并签发正式 Token；恢复使用账号 CAS（account_status=4）+ 凭据 markRecovered 双重乐观锁，同事务写 USER_RECOVER 审计；前端改为「账号注销中」自定义二次确认弹窗，放弃恢复不调用后端。
 
-**管理端**：P0 支持 accountStatus=0..4 筛选、详情返回注销摘要、状态 2/3/4 拒绝启用禁用，不提供代发起/代撤销；协助恢复（同通道核验+二级审批+留痕）排 P1；已注销用户健康档案返回空态并提示“健康数据已删除”。
+**管理端**：支持 `accountStatus=0..4` 与 `cancelState` 筛选、详情返回注销摘要、状态 2/3/4 拒绝启用禁用；**不提供代发起注销**。代撤销（`POST /admin/v1/users/{id}/cancellation/recover`）已于 2026-12-01 上线，取代此前的 P1 规划：权限 `user:cancel:recover`、仅冷静期内可用（过期 409）、备注必填 8–200 字、仅写 `user_cancel_logs`（`ADMIN_RECOVER`）；**不含同通道核验与二级审批**，如后续需要审批流另立方案。已注销用户健康档案返回空态并提示“健康数据已删除”。
 
 **迁移与前端清理**：V45 新建 user_account_cancellation、openid 放宽为 NULL、chk_ua_status 扩展至 0..4；V46 verify_channel 扩为 1=短信/2=邮箱/3=微信并新增 pre_status 列；V47 为 auth_sms_code / auth_email_code 增加 scene（login/bind/cancel，默认 login）与（目标,scene,is_used）索引，存量按 login 处理。前端提交注销或退出登录后清 isLoggedIn、accessToken、userInfo、glucoseRecords、dataBackup、lastBackupAt、displaySettings、disclaimerAgreed、disclaimerCurrentVersion，保留 apiBaseUrl；dataBackup 含血糖与资料副本，必须清除。
 
@@ -748,13 +766,16 @@ GET /api/v1/news/{id}/comments继续按pageNum/pageSize查询顶级评论，tota
 
 | 方法与路径 | 权限 | 数据来源 | 说明 |
 | --- | --- | --- | --- |
-| `GET /admin/v1/users?pageNum=1&pageSize=100&keyword=&accountStatus=` | `user:manage` | `user_account`，关联 `user_profile`、`user_health`、`glucose_record` | 分页查询 C 端用户；`accountStatus` 可传 `0`（禁用）、`1`（正常）、`2`（注销中） |
-| `PUT /admin/v1/users/{id}/status` | `user:manage` | `user_account.account_status` | 请求体为 `{ "accountStatus": 0 }` 或 `{ "accountStatus": 1 }`，用于禁用或解禁 |
+| `GET /admin/v1/users?pageNum=1&pageSize=100&keyword=&accountStatus=&cancelState=` | `user:manage` | `user_account`，关联 `user_profile`、`user_health`、`glucose_record` | 分页查询 C 端用户；`accountStatus` 可传 `0`（禁用）、`1`（正常）、`2`（注销处理中）、`3`（已注销）、`4`（注销中·可恢复）；缺省时默认排除 `3`。`cancelState` 可传 `recoverable` / `expired`，把 `4` 拆成「还能救」与「已过期待清理」 |
+| `GET /admin/v1/users/{id}/cancellation` | `user:manage` | `user_account_cancellation`、`user_cancel_logs` | 注销记录（只读）：`current` 当前活跃凭据、`history` 历史凭据、`logs` 审计事件，各取最近 20 条 |
+| `POST /admin/v1/users/{id}/cancellation/recover` | `user:cancel:recover` | `user_account`、`user_account_cancellation`、`user_cancel_logs` | 取消注销（唯一可逆动作）；请求体 `{ "remark": "8–200 字" }`，备注必填，仅冷静期内可用，过期 409 |
+| `PUT /admin/v1/users/{id}/status` | `user:manage` | `user_account.account_status` | 请求体为 `{ "accountStatus": 0 }` 或 `{ "accountStatus": 1 }`，用于禁用或解禁；注销中/已注销账号 409 |
 | `GET /admin/v1/users/{id}/archive` | `health:archive:view` | `user_account` / `user_profile` / `user_health` / `glucose_record`（+ `meal_record` 汇总） | 健康档案详情，供管理端「健康档案」页替换 Mock 数据 |
 
 列表返回统一的 `PageResult`，字段为 `pageNum`、`pageSize`、`total`、`pages`、`records`。每条用户记录同时返回账号表的 `username` 与资料表的 `nickname`；用户手机号仅返回脱敏值；血糖记录数与达标率取自未删除的 `glucose_record`，`mealCount` 取自未删除的 `meal_record`，不得用 Mock 数量冒充数据库数据。
 
-档案详情 `GET /admin/v1/users/{id}/archive` 返回 `data`：`userId`、`owner`（`nickname` / `phoneMasked` 脱敏 / `age` / `diabetesTypeText` / `registeredAt`）、`profile`（`height` / `weight` / `medication` / `exerciseHabit` / `diagnosedYm`）、`trend`（近 7 日 `{date, avg, okRate}`，仅含有记录的天）、`nodeStats`（各血糖节点 `{node, nodeName, avg, samples}`，节点名取自 `dict_glucose_node`）、`mealSummary`（近 30 日 `{recordDays, avgCarbsG, avgCal, topFoods}`）与 `summary`。
+档案详情 `GET /admin/v1/users/{id}/archive` 返回 `data`：`userId`、`owner`（`nickname` / `phoneMasked` 脱敏 / `age` / `gender` / `genderText` / `diabetesTypeText` / `registeredAt`）、`profile`（`birthDate` / `birthPrecision` / `bloodType` / `bloodTypeText` / `residence` / `occupation` / `height` / `weight` / `medication` / `exerciseHabit` / `diagnosedYm`）、`trend`（近 7 日 `{date, avg, okRate}`，仅含有记录的天）、`nodeStats`（各血糖节点 `{node, nodeName, avg, samples}`，节点名取自 `dict_glucose_node`）、`mealSummary`（近 30 日 `{recordDays, avgCarbsG, avgCal, topFoods}`）与 `summary`。
+`owner.age` 按 `user_health.birth_date` 实时派生，无生日回退库中 `age`，两者皆无返回 `null`；`owner.gender`（0 未填写 / 1 男 / 2 女）取自 `user_profile.gender`，`genderText` 由服务端派生、与 C 端 `GENDER_TEXT` 同口径；`profile` 中新增的生日/血型/居住地/职业与 C 端 `GET /api/v1/users/me` 的 `health` 同口径，未填写返回 `null`，管理端只读展示为「未填写」。
 **窗口口径已冻结：趋势 = 近 7 日、饮食汇总 = 近 30 日**（口径常量为 `AdminUserService` 内的 `TREND_DAYS` / `MEAL_SUMMARY_DAYS`）；变更需同步本契约与 `AdminUserServiceTest`。达标率口径为 `[3.9, 7.8)`，与用户列表 `complianceRate` 同源。
 其中 `profile.height` / `profile.weight` 取自 `user_health`（`profile.health` 域，C 端 `PUT /users/me/health-profile` 写入，未填写返回 `null`），`summary`（AI 档案小结无数据源）**暂返回 `null`，为 TODO**，前端按空值展示；用户不存在时按公共 `40400` 处理。
 
@@ -784,7 +805,7 @@ GET /api/v1/news/{id}/comments继续按pageNum/pageSize查询顶级评论，tota
 
 | 方法与路径 | 可选筛选参数 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| `GET /admin/v1/users` | `keyword`、`accountStatus`、`pageNum`、`pageSize` | `user:manage` | C 端用户分页；关键词匹配用户名、昵称或手机号 |
+| `GET /admin/v1/users` | `keyword`、`accountStatus`、`cancelState`、`pageNum`、`pageSize` | `user:manage` | C 端用户分页；关键词匹配用户名、昵称或手机号；`cancelState=recoverable/expired` 拆分注销中；`accountStatus` 缺省排除已注销 |
 | `GET /admin/v1/foods` | `keyword`、`categoryId`、`enabled`、`pageNum`、`pageSize` | `food:library:manage` | 食品分页；`enabled=true/false` 对应上架/下架 |
 | `GET /admin/v1/feedbacks` | `keyword`、`feedbackType`、`replyStatus`、`pageNum`、`pageSize` | `feedback:manage` | 反馈分页；类型为 `1～4`，处理状态为 `0～3` |
 
@@ -1236,5 +1257,5 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 - `PUT /api/v1/users/me/health-profile` 扩展：`birthDate`、`birthPrecision`、`bloodType`、`residence`、`occupation` 采用「`null`=不修改、显式空值=清空」，与旧字段「`null`=清空」并存，旧客户端不携带新字段时不会误清；`birthDate` 为 `""` 时 `birthPrecision`、`age` 一并置空。
 - `age` 入参三态（兼容旧客户端）：请求携带 `birthDate`（含 `""`）时忽略 `age`，按最终生日计算；未携带 `birthDate` 且库中已有生日时忽略 `age`；未携带 `birthDate` 且库中无生日时兼容写入 `age`，避免旧客户端保存「成功但静默丢失」。
 - 生日校验：只接受标准 `YYYY-MM` / `YYYY-MM-DD`；下限 `1900-01-01`，上限 `Asia/Shanghai` 当天且含当天；不存在的日期（02-30、非闰年 02-29）、越界与未来日期返回 `BIZ_REJECTED`，文案分别为「请输入正确的日期」「出生日期不能晚于今天」。
-- 已知限制与边界：管理端 `AdminUserService` 仍直读 `user_health.age`，仅「跨年后未再保存」存在偏差；AI 工具 `HealthProfileTools` 不暴露生日、精度、血型、居住地、职业，保留 `age` 时使用派生值。
+- 已知限制与边界：管理端 `AdminUserService` 已改为按生日派生年龄（与 C 端同源），仅「无生日」用户仍回退库中存量 `age`，跨年后未再保存会有偏差；AI 工具 `HealthProfileTools` 不暴露生日、精度、血型、居住地、职业，保留 `age` 时使用派生值。
 - 前端：个人信息页只保留头像、昵称、出生年月、只读年龄、电话、个性签名，生日改走 PATCH，不再调用全量 PUT；新增 `pages/health-edit` 承载健康字段与性别（性别属 profile 域，走 `PATCH /api/v1/users/me/profile`）；`pages/health-archive` 改为只读看板，移除血糖与小结模块，并合并医院病例列表（ALL/MINI/HOSPITAL 筛选）。

@@ -84,6 +84,23 @@ IDEA 运行配置中直接填写的环境变量也要核对。在“运行 → �
 
 ## 四、验收步骤
 
+### 公网异步通知的独立验收
+
+先确认部署的是包含回调诊断日志的同版后端，再使用携带当前notify_url的新订单付款。按订单号查询以下两类日志，并用requestId关联：
+
+```text
+Alipay sandbox stage=NOTIFY orderNo=SR_EXAMPLE result=SUCCESS notificationVerified=true tradeStatus=SUCCESS requestId=...
+Alipay sandbox stage=NOTIFY_ACK response=success requestId=...
+```
+
+第一行表示通知校验通过，订单对账与事务处理正常返回；第二行表示接口准备返回纯文本success。tradeStatus为统一支付状态，SUCCESS对应已确认支付成功。验收时还要核对订单为PAID、同订单充值流水仅一条，余额只增加一次。
+
+主动查单可能先完成入账，随后回调仍应成功验签并幂等应答；这种情况证明回调处理成功，不代表由回调首次入账。若要证明通知实际到达支付宝，应再结合平台侧通知结果。现有HTTP200和7字节正文长度无法区分success与failure，也不能倒推旧订单此前的验签结果。
+
+失败日志包含 `result=FAILURE phase=VERIFY`（验签及通知校验）或 `phase=SETTLE`（通知校验已通过，订单对账或事务处理失败）。仅记录安全标识符和错误类型，排查时不要补打完整报文、签名、密钥或账户信息。重复参数会直接拒绝，并记录 `stage=NOTIFY_ACK response=failure`。
+
+### 充值与余额核对
+
 1. 重启后端，让Flyway执行V66，重新编译小程序。进入“我的→钱包管理→开通钱包”。
 2. 确认页面显示“沙箱测试余额”，选择充值金额（1～1000元）。首次联调建议1元。
 3. 确认后生成订单、展示二维码。用沙箱买家账号扫码付款；不要使用真实资金。

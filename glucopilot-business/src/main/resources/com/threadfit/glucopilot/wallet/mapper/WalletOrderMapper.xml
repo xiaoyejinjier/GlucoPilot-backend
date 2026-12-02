@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.threadfit.glucopilot.wallet.mapper.WalletOrderMapper">
+    <!-- 充值记录按财务审计要求保留，不因账号禁用或注销而隐藏历史订单。 -->
+    <select id="userExists" resultType="long">
+        SELECT COUNT(*)
+        FROM user_account
+        WHERE id = #{userId}
+    </select>
     <select id="walletState" resultType="java.util.HashMap">
         SELECT u.id, u.wallet_activated_at AS activated_at, COALESCE(w.balance_cents,0) AS balance_cents
         FROM user_account u LEFT JOIN wallet_sandbox_account w ON w.user_id=u.id

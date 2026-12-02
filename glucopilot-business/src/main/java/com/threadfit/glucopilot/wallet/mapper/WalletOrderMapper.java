@@ -9,6 +9,9 @@ import java.util.List;
 
 @Mapper
 public interface WalletOrderMapper {
+    /** 按主键确认账号存在，包含注销后保留的墓碑账号，供财务记录只读查询使用。 */
+    long userExists(@Param("userId") long userId);
+
     java.util.Map<String, Object> walletState(@Param("userId") long userId);
 
     int activate(@Param("userId") long userId);

@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.*;
 import org.springframework.util.MultiValueMap;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 @RestController
 @Validated
 @RequiredArgsConstructor
+@Slf4j
 @RequestMapping("/api/v1")
 public class AlipaySandboxController {
     private final SandboxRechargeService orders;
@@ -80,6 +82,11 @@ public class AlipaySandboxController {
 
     // 验签和业务处理正常返回success；处理失败返回failure，允许支付宝后续重试通知。
     private ResponseEntity<String> callback(boolean success) {
+        // 与业务处理日志按requestId关联，明确响应正文，不能仅凭HTTP 200或字节数判断成功。
+        String requestId = RequestContext.getRequestId();
+        if (requestId == null || !requestId.matches("[A-Za-z0-9_-]{1,128}")) requestId = "N/A";
+        log.info("Alipay sandbox stage=NOTIFY_ACK response={} requestId={}",
+                success ? "success" : "failure", requestId);
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(success ? "success" : "failure");

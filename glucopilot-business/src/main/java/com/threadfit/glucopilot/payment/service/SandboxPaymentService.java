@@ -5,6 +5,7 @@ import com.google.zxing.EncodeHintType;
 import com.google.zxing.MultiFormatWriter;
 import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.threadfit.glucopilot.common.api.ErrorCode;
+import com.threadfit.glucopilot.common.context.RequestContext;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.payment.dto.SandboxPaymentDtos.*;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
@@ -120,17 +121,32 @@ public class SandboxPaymentService {
         return new ExpiryRefresh(checked, !mapper.expiredPending(userId, 1).isEmpty());
     }
 
-    /** 支付宝主动通知入口：验签在前，金额与订单核验、幂等入账在settle内完成。 */
+    /** 支付宝通知先验签再对账；仅记录订单、阶段和处理结果，不记录原始参数及签名。 */
     public boolean notify(Map<String, String> parameters) {
+        String orderNo = safeLogIdentifier(parameters == null ? null : parameters.get("out_trade_no"));
+        String requestId = safeLogIdentifier(RequestContext.getRequestId());
+        String phase = "VERIFY";
         try {
             var notification = new PaymentService.Notification(
                     PaymentService.Environment.SANDBOX, Map.of(), parameters, null);
-            orders.settle(paymentService.verifyNotification(PaymentService.Channel.ALIPAY, notification));
+            var receipt = paymentService.verifyNotification(PaymentService.Channel.ALIPAY, notification);
+            phase = "SETTLE";
+            orders.settle(receipt);
+            // settle的事务已经返回，包含首次入账或重复通知的幂等确认；不宣称再次增加余额。
+            log.info("Alipay sandbox stage=NOTIFY orderNo={} result=SUCCESS notificationVerified=true tradeStatus={} requestId={}",
+                    safeLogIdentifier(receipt.orderNo()), receipt.state(), requestId);
             return true;
         } catch (RuntimeException ex) {
             // 验签、金额解析或入账异常均返回failure，由回调协议和后续查单继续确认。
+            log.warn("Alipay sandbox stage=NOTIFY orderNo={} result=FAILURE phase={} notificationVerified={} errorType={} requestId={}",
+                    orderNo, phase, "SETTLE".equals(phase), ex.getClass().getSimpleName(), requestId);
             return false;
         }
+    }
+
+    /** 通知字段在验签前不可信，日志仅接收短标识符，避免换行注入和异常长输入。 */
+    private String safeLogIdentifier(String value) {
+        return value != null && value.matches("[A-Za-z0-9_-]{1,128}") ? value : "N/A";
     }
 
     private PaymentService.Order paymentOrder(com.threadfit.glucopilot.payment.entity.SandboxRecharge order) {

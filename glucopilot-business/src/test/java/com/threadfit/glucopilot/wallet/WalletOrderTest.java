@@ -14,8 +14,10 @@ import com.threadfit.glucopilot.payment.controller.AlipaySandboxController;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
 import com.threadfit.glucopilot.payment.service.*;
 import com.threadfit.glucopilot.wallet.controller.WalletOrderController;
+import com.threadfit.glucopilot.wallet.controller.AdminRechargeController;
 import com.threadfit.glucopilot.wallet.mapper.WalletOrderMapper;
 import com.threadfit.glucopilot.wallet.service.WalletOrderService;
+import com.threadfit.glucopilot.wallet.service.AdminRechargeService;
 
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSession;
@@ -98,6 +100,8 @@ class WalletOrderTest {
         web =
                 MockMvcBuilders.standaloneSetup(
                                 controller,
+                                new AdminRechargeController(new AdminRechargeService(
+                                        session.getMapper(WalletOrderMapper.class), wallets)),
                                 new AlipaySandboxController(recharges, payments, wallets),
                                 new ConsultationController(org.mockito.Mockito.mock(ConsultationService.class), wallets))
                         .setControllerAdvice(new GlobalExceptionHandler())
@@ -108,6 +112,71 @@ class WalletOrderTest {
     void cleanup() {
         RequestContext.clear();
         session.close();
+    }
+
+    @Test
+    void adminRechargeListScopesToPathUserAndUsesDatabasePagination() throws Exception {
+        RequestContext.setUserId(2L);
+        var response = web.perform(get("/admin/v1/users/1/recharge-orders")
+                        .param("userId", "2").param("pageNum", "1").param("pageSize", "1"))
+                .andReturn().getResponse();
+        assertEquals(200, response.getStatus());
+        assertEquals("no-store", response.getHeader("Cache-Control"));
+        var data = json.readTree(response.getContentAsString()).path("data");
+        assertEquals(2, data.path("total").asInt());
+        assertEquals("r2", data.path("records").get(0).path("orderNo").asString());
+        var second = adminRecharges(1, "pageNum=2&pageSize=1");
+        assertEquals("r1", second.path("records").get(0).path("orderNo").asString());
+        var paid = adminRecharges(1, "status=PAID&pageSize=100");
+        assertEquals(50, paid.path("pageSize").asInt());
+        assertEquals(1, paid.path("total").asInt());
+        assertEquals("r2", paid.path("records").get(0).path("orderNo").asString());
+    }
+
+    @Test
+    void adminRechargeDistinguishesMissingUserEmptyHistoryAndRetainedCancelledRecords() throws Exception {
+        assertEquals(0, adminRecharges(3, "").path("total").asInt());
+        assertEquals(404, web.perform(get("/admin/v1/users/999/recharge-orders"))
+                .andReturn().getResponse().getStatus());
+        jdbc.update("UPDATE user_account SET account_status=3,is_deleted=1 WHERE id=1");
+        session.clearCache();
+        assertEquals(2, adminRecharges(1, "").path("total").asInt());
+    }
+
+    @Test
+    void adminRechargeValidatesStatusAndPagination() throws Exception {
+        for (String query : new String[]{"status=SUCCESS", "pageNum=0", "pageSize=0", "pageSize=101"}) {
+            assertEquals(400, web.perform(get("/admin/v1/users/1/recharge-orders?" + query))
+                    .andReturn().getResponse().getStatus(), query);
+        }
+    }
+
+    @Test
+    void adminRechargeReadsOnlyHistoricalBalancesWithoutMutatingAccountsOrOrders() throws Exception {
+        jdbc.update("INSERT INTO wallet_sandbox_account VALUES(1,77777)");
+        jdbc.update("INSERT INTO wallet_sandbox_ledger VALUES('r2',1,0),('r1',1,9999)");
+        var records = adminRecharges(1, "").path("records");
+        assertEquals(0, records.get(0).path("balanceAfterCents").asLong());
+        assertFalse(records.get(0).path("balanceAfterCents").isNull());
+        assertTrue(records.get(1).path("balanceAfterCents").isNull());
+        assertFalse(records.get(0).has("pageUrl"));
+        assertFalse(records.get(0).has("providerTradeNo"));
+        assertEquals(77777L, jdbc.queryForObject(
+                "SELECT balance_cents FROM wallet_sandbox_account WHERE user_id=1", Long.class));
+        assertEquals("PENDING", jdbc.queryForObject(
+                "SELECT status FROM wallet_recharge_order WHERE order_no='r1'", String.class));
+        jdbc.update("DELETE FROM wallet_sandbox_ledger WHERE order_no='r2'");
+        jdbc.update("INSERT INTO wallet_sandbox_ledger VALUES('r2',2,6000)");
+        session.clearCache();
+        assertTrue(adminRecharges(1, "status=PAID").path("records").get(0)
+                .path("balanceAfterCents").isNull());
+    }
+
+    private JsonNode adminRecharges(long userId, String query) throws Exception {
+        var response = web.perform(get("/admin/v1/users/" + userId + "/recharge-orders?" + query))
+                .andReturn().getResponse();
+        assertEquals(200, response.getStatus(), response.getContentAsString());
+        return json.readTree(response.getContentAsString()).path("data");
     }
 
     private JsonNode getData(String path) throws Exception {

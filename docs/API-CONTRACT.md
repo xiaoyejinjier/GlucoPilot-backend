@@ -1,5 +1,19 @@
 # API 契约
 
+## 2026-12-02 支付宝回调处理结果日志
+
+- 回调HTTP协议不变：`POST /api/v1/payments/alipay/sandbox/notify` 返回200，正文严格为 `success` 或 `failure`。增加 `stage=NOTIFY` 日志，以订单号及requestId关联，记录通知校验是否通过、统一交易状态及处理成功/失败；失败标明VERIFY（验签及通知校验）或SETTLE（订单对账及入账）阶段。
+- `stage=NOTIFY_ACK` 明确记录即将返回的响应正文，并与业务日志共享requestId；重复通知处理成功属于幂等确认，不代表重复增加余额。只有服务端业务日志能够确认验证和处理结果，HTTP200及7字节长度不能单独作为成功证据。
+- 验签前标识符限制格式和长度；不记录完整通知参数、签名、账户、密钥或异常正文。功能需部署同版后端后生效，无数据库迁移。
+
+## 2026-12-02 用户管理查看充值记录
+
+- 新增只读 `GET /admin/v1/users/{id}/recharge-orders`，沿用 `user:manage` 权限；普通用户身份和无此权限的后台账号不能查询。按路径中的用户ID精确限定订单，不接受通过额外userId参数扩大查询范围。
+- 参数 `pageNum/pageSize/status` 沿用钱包订单查询约定，状态可选 `PENDING/PAID/CLOSED/REFUNDING/REFUNDED`，未传查询全部；分页每页最多50条。按创建时间、订单ID倒序，返回 `ApiResponse<PageResult<WalletDtos.Order>>`，响应 `Cache-Control: no-store`。
+- 展示订单号、充值金额（分）、状态、创建/支付/到账/关闭时间及该笔已支付订单的 `balanceAfterCents`（分）。余额来自同用户同订单的历史流水，不使用当前余额替代，缺失或未支付返回null。存在但无充值的用户返回空页，不存在的用户404；注销用户的留存财务记录仍可只读查看。
+- 管理端用户列表新增“充值记录”列，抽屉按对应用户查询，支持状态筛选、分页和刷新。只读取已保存的订单，不触发支付、查单、关单或余额变更，不返回付款链接、签名、商家密钥或支付账号。
+- 无数据库迁移，不增加独立菜单，不修改现有用户端订单与支付接口。
+
 ## 2026-12-01 充值订单过期核对与关单
 
 - 新增鉴权 `POST /api/v1/wallet/recharge-orders/refresh-expired`，仅核对本人已过期且仍为PENDING的充值单，每次最多5笔，返回 `{checked,unresolved}`；unresolved表示仍有过期订单待核实，客户端展示提示并允许再次刷新，不能据过期时间自行伪造已关闭。

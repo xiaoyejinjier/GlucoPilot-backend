@@ -1,0 +1,305 @@
+package com.threadfit.glucopilot.ai.business.kb.retrieve.service.impl;
+
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbChunk;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkLexicalRow;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbVisibleVersionRow;
+import com.threadfit.glucopilot.ai.business.kb.embed.KbEmbeddingClient;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorHit;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorQuery;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorStore;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 双路召回 + RRF 融合 + 回源校验的最小实现。
+ *
+ * <h2>为什么用 RRF 而不是把两路分数加权</h2>
+ * 词法分数是 MySQL 的 {@code MATCH} 值，向量分数是余弦相似度，两者量纲不同、还都随语料漂移
+ * （实测 2 块语料时 {@code MATCH} 分数只有 5.7e-9）。给它们配权重等于给两个不可比的数强行找换算，
+ * 语料一变权重就失效。RRF 只用名次：{@code Σ 1/(60 + rank)}，谁在两路里都靠前谁就上来。
+ *
+ * <h2>回源校验不是可选项</h2>
+ * PG 里的向量是派生副本：发布后补索引失败、下架后清场失败，都会让 PG 比 MySQL 慢一拍。
+ * 所以拿到候选后一定回 MySQL 问一次「这个版本现在还能不能被检索」，
+ * 只认 {@code review_state='PUBLISHED'} 且在有效期内的行。
+ *
+ * <h2>失败语义</h2>
+ * 向量那一路出问题（没配模型 / PG 不可用 / 调 embedding 报错）只降级为词法单路，
+ * {@code degraded=true} 由调用方在给模型的话里说明；两路都空则返回空并附 {@code note}，
+ * 让模型如实回答「没有收录」，而不是用自己的参数知识编一段。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class KbRetrieverImpl implements KbRetriever {
+
+    /** 词法召回条数：只用于排序，不进模型上下文。 */
+    static final int LEXICAL_LIMIT = 20;
+
+    /** 向量召回条数。 */
+    static final int VECTOR_LIMIT = 20;
+
+    /** RRF 的平滑常数（业界常用 60）：越大越削弱"第一名"的优势。 */
+    static final int RRF_K = 60;
+
+    /** 同一篇文档最多贡献几块：防止一篇长文档把 5 条结果全占了。 */
+    static final int MAX_PER_DOC = 2;
+
+    /** 条数上限：再多模型读不完，还会挤掉当前话题。 */
+    static final int MAX_TOP_K = 5;
+
+    /** 单块正文截断：工具返回控制在几百字，细节让模型决定是否追问。 */
+    static final int PASSAGE_MAX_CHARS = 400;
+
+    private final KbChunkMapper chunkMapper;
+
+    private final KbDocVersionMapper versionMapper;
+
+    private final ObjectProvider<KbVectorStore> vectorStoreProvider;
+
+    private final ObjectProvider<KbEmbeddingClient> embeddingClientProvider;
+
+    @Override
+    public KbRetrieveResult retrieve(KbRetrieveQuery query) {
+        String keyword = normalize(query == null ? null : query.query());
+        if (keyword == null) {
+            return new KbRetrieveResult(List.of(), 0, 0, false, "检索词为空，请给出要查的主题或问题");
+        }
+        int topK = clampTopK(query.topK());
+        List<String> categories = categoriesOf(query);
+
+        List<KbChunkLexicalRow> lexical = lexicalHits(keyword);
+        List<KbVectorHit> vector = List.of();
+        boolean degraded = false;
+        KbEmbeddingClient client = embeddingClientProvider.getIfAvailable();
+        KbVectorStore store = vectorStoreProvider.getIfAvailable();
+        if (client == null || store == null || !client.available() || !store.available()) {
+            degraded = true;
+        } else {
+            try {
+                float[] embedding = client.embed(keyword);
+                List<KbVectorHit> hits = store.search(
+                        new KbVectorQuery(embedding, client.model(), categories, VECTOR_LIMIT));
+                vector = hits == null ? List.of() : hits;
+            } catch (RuntimeException e) {
+                degraded = true;
+                log.warn("知识库向量召回降级，改用词法单路 query={} 原因={}", keyword, e.getMessage());
+            }
+        }
+
+        Map<Long, Candidate> fused = fuse(lexical, vector);
+        if (fused.isEmpty()) {
+            return new KbRetrieveResult(List.of(), lexical.size(), vector.size(), degraded,
+                    "知识库里没有检索到相关资料；请如实告诉用户「知识库暂时没有收录这个问题」，不要凭印象编造。");
+        }
+
+        Map<String, KbVisibleVersionRow> visible = visibleVersions(fused.values());
+        List<Candidate> ordered = new ArrayList<>(fused.values());
+        ordered.sort(Comparator.comparingDouble((Candidate c) -> c.score).reversed());
+
+        Map<Long, KbChunk> contents = contentsOf(pick(ordered, visible, categories, topK));
+        List<KbPassage> passages = new ArrayList<>(topK);
+        for (Candidate candidate : ordered) {
+            if (!visible.containsKey(key(candidate.docId, candidate.docVersion))) {
+                continue;
+            }
+            KbChunk chunk = contents.get(candidate.chunkId);
+            if (chunk == null) {
+                continue;
+            }
+            KbVisibleVersionRow row = visible.get(key(candidate.docId, candidate.docVersion));
+            passages.add(toPassage(row, chunk, candidate.score));
+        }
+
+        String note = passages.isEmpty()
+                ? "命中的内容都已下架或不在有效期内，请告诉用户知识库暂时查不到。"
+                : (degraded
+                        ? "检索为词法单路（向量通道暂不可用），结果可能不全；引用时以原文为准。"
+                        : "以下内容来自知识库原文，引用时请指明出自哪篇文档；没检索到的不要补写。");
+        log.info("知识库检索 query={} 词法={} 向量={} 命中={} 降级={}",
+                keyword, lexical.size(), vector.size(), passages.size(), degraded);
+        return new KbRetrieveResult(passages, lexical.size(), vector.size(), degraded, note);
+    }
+
+    private List<KbChunkLexicalRow> lexicalHits(String keyword) {
+        try {
+            List<KbChunkLexicalRow> rows = chunkMapper.searchLexical(keyword, LEXICAL_LIMIT);
+            return rows == null ? List.of() : rows;
+        } catch (RuntimeException e) {
+            log.warn("知识库词法召回失败 query={} 原因={}", keyword, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static Map<Long, Candidate> fuse(List<KbChunkLexicalRow> lexical, List<KbVectorHit> vector) {
+        Map<Long, Candidate> fused = new LinkedHashMap<>();
+        int rank = 0;
+        for (KbChunkLexicalRow row : lexical) {
+            if (row == null || row.getChunkId() == null) {
+                continue;
+            }
+            rank++;
+            fused.computeIfAbsent(row.getChunkId(),
+                            id -> new Candidate(id, row.getDocId(), row.getDocVersion()))
+                    .score += 1.0 / (RRF_K + rank);
+        }
+        rank = 0;
+        for (KbVectorHit hit : vector) {
+            if (hit == null) {
+                continue;
+            }
+            rank++;
+            fused.computeIfAbsent(hit.chunkId(),
+                            id -> new Candidate(id, hit.docId(), hit.docVersion()))
+                    .score += 1.0 / (RRF_K + rank);
+        }
+        return fused;
+    }
+
+    private Map<String, KbVisibleVersionRow> visibleVersions(Iterable<Candidate> candidates) {
+        Set<Long> docIds = new LinkedHashSet<>();
+        for (Candidate candidate : candidates) {
+            docIds.add(candidate.docId);
+        }
+        Map<String, KbVisibleVersionRow> visible = new HashMap<>();
+        if (docIds.isEmpty()) {
+            return visible;
+        }
+        List<KbVisibleVersionRow> rows;
+        try {
+            rows = versionMapper.selectVisible(docIds, LocalDateTime.now());
+        } catch (RuntimeException e) {
+            log.error("知识库回源校验失败，本次检索按「不可检索」处理 docIds={}", docIds, e);
+            return visible;
+        }
+        for (KbVisibleVersionRow row : rows) {
+            visible.put(key(row.getDocId(), row.getDocVersion()), row);
+        }
+        return visible;
+    }
+
+    /** 按融合分顺序挑出最终要取的块：同文档最多 {@link #MAX_PER_DOC} 块，凑满 {@code topK} 为止。 */
+    private static List<Long> pick(List<Candidate> ordered,
+                                   Map<String, KbVisibleVersionRow> visible,
+                                   List<String> categories,
+                                   int topK) {
+        List<Long> ids = new ArrayList<>(topK);
+        Map<Long, Integer> perDoc = new HashMap<>();
+        for (Candidate candidate : ordered) {
+            if (ids.size() >= topK) {
+                break;
+            }
+            KbVisibleVersionRow row = visible.get(key(candidate.docId, candidate.docVersion));
+            if (row == null) {
+                continue;
+            }
+            if (!categories.isEmpty() && !categories.contains(upper(row.getCategory()))) {
+                continue;
+            }
+            int used = perDoc.getOrDefault(candidate.docId, 0);
+            if (used >= MAX_PER_DOC) {
+                continue;
+            }
+            perDoc.put(candidate.docId, used + 1);
+            ids.add(candidate.chunkId);
+        }
+        return ids;
+    }
+
+    private Map<Long, KbChunk> contentsOf(List<Long> ids) {
+        Map<Long, KbChunk> map = new HashMap<>();
+        if (ids.isEmpty()) {
+            return map;
+        }
+        List<KbChunk> rows = chunkMapper.selectContentsByIds(ids);
+        for (KbChunk row : rows) {
+            map.put(row.getId(), row);
+        }
+        return map;
+    }
+
+    private static KbPassage toPassage(KbVisibleVersionRow version, KbChunk chunk, double score) {
+        String content = chunk.getContent() == null ? "" : chunk.getContent();
+        boolean truncated = content.length() > PASSAGE_MAX_CHARS;
+        String text = truncated ? content.substring(0, PASSAGE_MAX_CHARS) + "…" : content;
+        return new KbPassage(
+                version.getDocId(),
+                version.getDocVersion(),
+                chunk.getId(),
+                version.getTitle(),
+                version.getCategory(),
+                chunk.getHeadingPath(),
+                text,
+                score,
+                truncated);
+    }
+
+    private static List<String> categoriesOf(KbRetrieveQuery query) {
+        if (query == null || !query.filtersByCategory()) {
+            return List.of();
+        }
+        String raw = query.category().trim().toUpperCase(Locale.ROOT);
+        return raw.isEmpty() ? List.of() : List.of(raw);
+    }
+
+    private static int clampTopK(int topK) {
+        if (topK <= 0) {
+            return 3;
+        }
+        return Math.min(topK, MAX_TOP_K);
+    }
+
+    private static String normalize(String text) {
+        if (text == null) {
+            return null;
+        }
+        String flat = text.replaceAll("\\s+", " ").trim();
+        return flat.isEmpty() ? null : flat;
+    }
+
+    private static String upper(String text) {
+        return text == null ? "" : text.toUpperCase(Locale.ROOT);
+    }
+
+    private static String key(Long docId, Integer docVersion) {
+        return docId + ":" + docVersion;
+    }
+
+    private static final class Candidate {
+
+        private final long chunkId;
+
+        private final long docId;
+
+        private final Integer docVersion;
+
+        private double score;
+
+        private Candidate(long chunkId, long docId, Integer docVersion) {
+            this.chunkId = chunkId;
+            this.docId = docId;
+            this.docVersion = docVersion;
+        }
+    }
+}

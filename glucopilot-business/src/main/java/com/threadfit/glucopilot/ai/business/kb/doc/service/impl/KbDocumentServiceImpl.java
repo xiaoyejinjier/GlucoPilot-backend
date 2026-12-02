@@ -13,10 +13,12 @@ import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbIndexTaskMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbMedicalTermMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbPendingReviewRow;
 import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
 import com.threadfit.glucopilot.ai.business.kb.doc.service.KbDocumentService;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.BlockEditValidator;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.KbBlockCodec;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.KbReviewerGuard;
 import com.threadfit.glucopilot.ai.business.kb.index.mq.KbIndexJobs;
 import com.threadfit.glucopilot.ai.business.kb.index.support.KbDocumentSource;
 import com.threadfit.glucopilot.ai.business.kb.parse.Block;
@@ -118,6 +120,21 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     private final KbIndexJobs indexJobs;
 
     private final OpsAuditRecorder audit;
+
+    private final KbReviewerGuard reviewerGuard;
+
+    @Override
+    public ReviewQueue pendingReviews(Long operatorId, int pageNum, int pageSize) {
+        int safePageNum = Math.max(pageNum, 1);
+        int safePageSize = Math.min(Math.max(pageSize, 1), 100);
+        long total = versionMapper.countPendingReviews(operatorId);
+        if (total == 0) {
+            return new ReviewQueue(safePageNum, safePageSize, 0L, List.of());
+        }
+        long offset = (long) (safePageNum - 1) * safePageSize;
+        List<KbPendingReviewRow> rows = versionMapper.listPendingReviews(operatorId, safePageSize, offset);
+        return new ReviewQueue(safePageNum, safePageSize, total, rows);
+    }
 
     @Override
     public KbDocPage list(String category, String riskLevel, String reviewState, String keyword, int pageNum,
@@ -418,6 +435,12 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         if (operatorId != null && operatorId.equals(version.getSubmittedBy())) {
             // 自己写、自己批等于没有审阅；这条约束在服务层，权限点管不了
             throw new BizException(ErrorCode.FORBIDDEN, "不能审阅自己提交的文档，请换一个人复核");
+        }
+        if (!reviewerGuard.approvedDoctor(operatorId)) {
+            // 权限点只说明"被允许做审核动作"，不说明"有资格判断医学内容"：
+            // 通过/驳回都要留下一个有执照的人，否则审计链断在这里
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "审阅知识库内容需要已通过认证的医生账号（当前账号不是 APPROVED 医生）");
         }
         boolean approve = form != null && Boolean.TRUE.equals(form.approve());
         LocalDateTime now = LocalDateTime.now();

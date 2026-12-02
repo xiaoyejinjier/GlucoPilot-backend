@@ -1,5 +1,6 @@
 package com.threadfit.glucopilot.ai.business.kb.doc.service;
 
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbPendingReviewRow;
 import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
 
 import java.util.List;
@@ -62,10 +63,22 @@ public interface KbDocumentService {
     /** 审阅：approve=true 发布并投递索引任务；false 驳回。 */
     KbDocDtos.VersionRow review(long docId, int docVersion, KbDocDtos.ReviewForm form, Long operatorId);
 
+    /**
+     * 待我审：所有 {@code IN_REVIEW} 的版本，按提交时间正序，<b>排除自己提交的</b>。
+     *
+     * <p>「排除自己」放在 SQL 而不是取回内存再过滤——队列要分页，
+     * 内存过滤会让同一页码在不同提交人之间漂移。
+     */
+    ReviewQueue pendingReviews(Long operatorId, int pageNum, int pageSize);
+
     /** 下架：PUBLISHED → ARCHIVED 并清理向量。 */
     KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId);
 
     /** 列表结果（本模块自带一个最小分页壳，避免把 IPage 依赖漏到 Controller 之外）。 */
     record KbDocPage(int pageNum, int pageSize, long total, List<KbDocDtos.DocRow> records) {
+    }
+
+    /** 待审队列（同上，最小分页壳）。 */
+    record ReviewQueue(int pageNum, int pageSize, long total, List<KbPendingReviewRow> records) {
     }
 }

@@ -154,4 +154,58 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      */
     @Select("SELECT category FROM kb_doc WHERE id = #{docId}")
     String selectCategory(@Param("docId") long docId);
+
+    /**
+     * 回源校验：这批（文档, 版本）里现在还有哪些是"可检索"的。
+     *
+     * <p>这是「治理在 MySQL、检索在 PG」这套方案里替代分布式事务的那一手：PG 里的向量是派生副本，
+     * 可能比 MySQL 的状态慢一拍（发布补索引失败、下架清场失败）。所以检索拿到候选 id 后，
+     * <b>必须</b>回 MySQL 问一次"这个版本现在还能不能被检索"，只认这里的答案：
+     * <ul>
+     *   <li>{@code review_state = 'PUBLISHED'}——草稿、待审、已归档一律不可检索；</li>
+     *   <li>在有效期内（{@code effective_from <= now < effective_to}，空表示不限）；</li>
+     *   <li>文档本身没被逻辑删除。</li>
+     * </ul>
+     *
+     * <p>一次 {@code IN} 查询（候选 ≤20 个文档，主键级），代价 &lt;1ms，换来"下架必定生效"。
+     */
+    @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, "
+            + "d.title AS title FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+            + "WHERE v.doc_id IN "
+            + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
+            + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "
+            + "AND (v.effective_from IS NULL OR v.effective_from &lt;= #{now}) "
+            + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now})</script>")
+    List<KbVisibleVersionRow> selectVisible(@Param("docIds") java.util.Collection<Long> docIds,
+                                            @Param("now") LocalDateTime now);
+
+    /**
+     * 待审队列：所有 {@code IN_REVIEW} 的版本，按提交时间正序（先交的先审）。
+     *
+     * <p>{@code excludeSubmitter} 用来把「我自己提交的」挡在外面——同一个人既提交又通过，
+     * 审计上等于没有复核。这个条件放在 SQL 而不是内存里过滤，是因为队列要分页：
+     * 内存过滤会让"第 2 页"的内容随提交人变化而漂移。
+     *
+     * <p>一次 JOIN 取回文档编码与标题：队列页要给医生看"这是哪篇文档"，
+     * 逐行再查一次就是 N+1。
+     */
+    @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, v.submitted_by AS submittedBy, "
+            + "v.submitted_at AS submittedAt, v.file_type AS fileType, v.chunk_count AS chunkCount, "
+            + "d.doc_code AS docCode, d.title AS title, d.risk_level AS riskLevel, "
+            + "u.nick_name AS submittedByName "
+            + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+            + "LEFT JOIN sys_user u ON u.user_id = v.submitted_by "
+            + "WHERE v.review_state = 'IN_REVIEW' AND d.is_deleted = 0 "
+            + "<if test='excludeSubmitter != null'>AND (v.submitted_by IS NULL OR v.submitted_by &lt;&gt; #{excludeSubmitter}) </if>"
+            + "ORDER BY v.submitted_at ASC, v.id ASC LIMIT #{limit} OFFSET #{offset}</script>")
+    List<KbPendingReviewRow> listPendingReviews(@Param("excludeSubmitter") Long excludeSubmitter,
+                                                @Param("limit") int limit,
+                                                @Param("offset") long offset);
+
+    /** 待审队列总数（与 {@link #listPendingReviews} 同一套条件，否则分页会算出负页码）。 */
+    @Select("<script>SELECT COUNT(*) FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+            + "WHERE v.review_state = 'IN_REVIEW' AND d.is_deleted = 0 "
+            + "<if test='excludeSubmitter != null'>AND (v.submitted_by IS NULL OR v.submitted_by &lt;&gt; #{excludeSubmitter}) </if>"
+            + "</script>")
+    long countPendingReviews(@Param("excludeSubmitter") Long excludeSubmitter);
 }

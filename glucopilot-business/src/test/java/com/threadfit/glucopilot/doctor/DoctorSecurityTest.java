@@ -57,6 +57,15 @@ class DoctorSecurityTest {
         assertTrue(realm.allowed("GET", "/admin/v1/doctor/income"));
         assertTrue(realm.allowed("GET", "/admin/v1/system/user-info"));
         assertTrue(realm.allowed("DELETE", "/admin/v1/auth/sessions/current"));
+        // 知识库审阅：读与审可以，写作类动作不行
+        assertTrue(realm.allowed("GET", "/admin/v1/ai/kb/docs?pageNum=1"));
+        assertTrue(realm.allowed("GET", "/admin/v1/ai/kb/docs/reviews/pending"));
+        assertTrue(realm.allowed("POST", "/admin/v1/ai/kb/docs/6/versions/1/review"));
+        assertTrue(realm.allowed("POST", "/admin/v1/ai/kb/docs/6/versions/1/archive"));
+        assertFalse(realm.allowed("POST", "/admin/v1/ai/kb/docs"));
+        assertFalse(realm.allowed("POST", "/admin/v1/ai/kb/docs/6/versions"));
+        assertFalse(realm.allowed("PUT", "/admin/v1/ai/kb/docs/6/versions/1/block-edits"));
+        assertFalse(realm.allowed("POST", "/admin/v1/ai/kb/docs/6/versions/1/submit"));
     }
 
     @Test

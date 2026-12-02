@@ -9,6 +9,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
+import com.threadfit.glucopilot.ai.tool.builtin.KnowledgeSearchTools;
 import com.threadfit.glucopilot.ai.config.AiToolConfig;
 import com.threadfit.glucopilot.ai.config.properties.AIProperties;
 import com.threadfit.glucopilot.ai.tool.builtin.ArticleSearchTools;
@@ -129,7 +131,7 @@ class AiToolCallingWiringTest {
     }
 
     /**
-     * 起一个只含"工具装配 + ChatClient 自动装配"的切片。 五个工具类都提供（{@code AiToolConfig} 会为它们各建一个 Provider），
+     * 起一个只含"工具装配 + ChatClient 自动装配"的切片。 所有工具类都提供（{@code AiToolConfig} 会为它们各建一个 Provider），
      * 这样顺带验证"所有工具都能被装配出来"，而不是只验一个。
      */
     private ApplicationContextRunner runner(GlucoseQueryTools glucoseTools, ToolCallingStub model) {
@@ -211,6 +213,10 @@ class AiToolCallingWiringTest {
                                 new MemoryQueryTools(
                                         mock(com.threadfit.glucopilot.ai.memory.service.UserChatMemoryService.class),
                                         jsonUtils))
+                // 知识库检索工具：AiToolConfig 会为它建 Provider，缺这个 Bean 上下文直接起不来
+                .withBean(
+                        KnowledgeSearchTools.class,
+                        () -> new KnowledgeSearchTools(mock(KbRetriever.class), jsonUtils))
                 .withUserConfiguration(AiToolConfig.class);
     }
 

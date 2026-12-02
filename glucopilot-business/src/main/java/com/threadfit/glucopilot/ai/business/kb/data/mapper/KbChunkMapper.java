@@ -90,4 +90,32 @@ public interface KbChunkMapper extends BaseMapper<KbChunk> {
     @Select("SELECT COUNT(*) FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
             + "AND chunk_state = 'ACTIVE' AND vector_state = 'READY'")
     int countReady(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /**
+     * 词法召回（{@code ngram} 全文索引）。
+     *
+     * <p>只返回分数与定位，不返回正文：融合排序只需要 id 与名次，正文按最终选中的几条再取一次，
+     * 免得把 20 条候选的几百字都拉进堆内存。
+     *
+     * <p>{@code MATCH ... AGAINST} 走的是 {@code ft_kbc_content}（`WITH PARSER ngram`），所以中文
+     * 不需要分词服务；但分数会随语料规模整体缩放（实测 2 块语料时分数是 5.7e-9），
+     * 因此调用方<b>只能用名次，不能拿分数当阈值</b>。
+     */
+    @Select("SELECT id AS chunkId, doc_id AS docId, doc_version AS docVersion, "
+            + "MATCH(content) AGAINST(#{query}) AS score FROM kb_chunk "
+            + "WHERE chunk_state = 'ACTIVE' AND MATCH(content) AGAINST(#{query}) "
+            + "ORDER BY score DESC, id ASC LIMIT #{limit}")
+    List<KbChunkLexicalRow> searchLexical(@Param("query") String query, @Param("limit") int limit);
+
+    /**
+     * 按 id 批量取正文（融合后的最终候选）。
+     *
+     * <p>没有 {@code is_deleted}：这张表的下线语义是 {@code chunk_state=SUPERSEDED}，
+     * 由重切与下架维护，不是逻辑删除。
+     */
+    @Select("<script>SELECT id, doc_id, doc_version, chunk_index, heading_path, content, token_estimate, "
+            + "char_count, strategy, chunk_state, vector_state, embed_model FROM kb_chunk WHERE id IN "
+            + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + "</script>")
+    List<KbChunk> selectContentsByIds(@Param("ids") Collection<Long> ids);
 }

@@ -132,4 +132,19 @@ public class AdminKbController {
     public ApiResponse<KbDocDtos.VersionRow> archive(@PathVariable long docId, @PathVariable int docVersion) {
         return ApiResponse.ok(service.archive(docId, docVersion, SecurityUtils.getUserId()));
     }
+
+    /**
+     * 待我审：只返回 {@code IN_REVIEW} 且不是自己提交的版本。
+     *
+     * <p>单独挂在 {@code /reviews/pending} 而不是 {@code /docs?reviewState=IN_REVIEW}：
+     * 前者是"审阅者的工作队列"（跨文档、按提交时间排、排除自己），后者是"文档列表的一个筛选"。
+     * 两者排序与语义都不同，混在一个接口里会让前端只能拿全量再自己过滤。
+     */
+    @GetMapping("/reviews/pending")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    public ApiResponse<KbDocumentService.ReviewQueue> pendingReviews(
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        return ApiResponse.ok(service.pendingReviews(SecurityUtils.getUserId(), pageNum, pageSize));
+    }
 }

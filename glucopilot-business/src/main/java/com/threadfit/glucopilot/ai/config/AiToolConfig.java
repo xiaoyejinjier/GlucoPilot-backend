@@ -7,6 +7,7 @@ import com.threadfit.glucopilot.ai.tool.builtin.FoodNutritionTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseQueryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseStatsTools;
 import com.threadfit.glucopilot.ai.tool.builtin.HealthProfileTools;
+import com.threadfit.glucopilot.ai.tool.builtin.KnowledgeSearchTools;
 import com.threadfit.glucopilot.ai.tool.builtin.MealRecordTools;
 import com.threadfit.glucopilot.ai.tool.builtin.MemoryQueryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.MemoryTools;
@@ -34,7 +35,7 @@ import org.springframework.context.annotation.Configuration;
  * <b>新增工具类的步骤</b>：写带 {@code @Tool} 的组件 → 在这里加一个 {@code ToolCallbackProvider} Bean
  * → 在 {@code ai.tools.allow-list} 登记方法名（必须与 {@code @Tool(name=...)} 完全一致，否则启动时 WARN）。
  * <p>
- * <b>工具数量纪律</b>：本类目前注册 13 个工具。工具越多，模型选择越容易出错，因此
+ * <b>工具数量纪律</b>：本类目前注册 14 个工具。工具越多，模型选择越容易出错，因此
  * <b>能靠"返回里多带一段信息"解决的，就不要新增工具</b>——例如血糖的聚合摘要并入
  * {@code query_glucose_stats}，而不是再拆一个"达标率"工具。
  * 新增的五个（{@code search_chat_history} / {@code get_session_state} / {@code query_glucose_stats} /
@@ -149,6 +150,23 @@ public class AiToolConfig {
     public ToolCallbackProvider articleSearchToolProvider(ArticleSearchTools articleSearchTools) {
         return MethodToolCallbackProvider.builder()
                 .toolObjects(articleSearchTools)
+                .build();
+    }
+
+    /**
+     * 官方知识库检索：{@code search_knowledge}。
+     *
+     * <p>它读的是「人审过、有版本」的资料，和社区检索是两种可信度：
+     * {@code search_community_articles} 是用户观点（回答时要说明来自社区帖子），
+     * 而这里返回的每一段都有文档标题与版本，模型可以直接说"说明书里写的是…"。
+     *
+     * <p>单独一个 provider 与白名单：知识库还没上线文档时，删掉 yaml 那一行就能整条关掉，
+     * 不必改代码、也不会让模型在没有语料的情况下乱调。
+     */
+    @Bean
+    public ToolCallbackProvider knowledgeSearchToolProvider(KnowledgeSearchTools knowledgeSearchTools) {
+        return MethodToolCallbackProvider.builder()
+                .toolObjects(knowledgeSearchTools)
                 .build();
     }
 }

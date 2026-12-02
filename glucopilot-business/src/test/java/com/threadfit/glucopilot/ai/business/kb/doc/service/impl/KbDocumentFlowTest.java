@@ -7,8 +7,10 @@ import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbIndexTaskMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbMedicalTermMapper;
 import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
+import com.threadfit.glucopilot.ai.business.kb.doc.service.KbDocumentService;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.BlockEditValidator;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.KbBlockCodec;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.KbReviewerGuard;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.MedicalTextGuard;
 import com.threadfit.glucopilot.ai.business.kb.index.mq.KbIndexJobs;
 import com.threadfit.glucopilot.ai.business.kb.index.support.KbDocumentSource;
@@ -112,7 +114,8 @@ class KbDocumentFlowTest {
         service = new KbDocumentServiceImpl(docMapper, versionMapper, taskMapper, termMapper,
                 new ParserRegistry(parsers), new KbBlockCodec(),
                 new BlockEditValidator(new MedicalTextGuard()), new SectionChunker(),
-                new FakeDocumentSource(bytes), storage, new InMemoryVectorStore(), indexJobs, audit);
+                new FakeDocumentSource(bytes), storage, new InMemoryVectorStore(), indexJobs, audit,
+                new KbReviewerGuard(jdbc));
     }
 
     @Test
@@ -170,6 +173,35 @@ class KbDocumentFlowTest {
                 () -> service.review(docId, 1, new KbDocDtos.ReviewForm(true, null), OPS_ID));
         assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
         verify(indexJobs, never()).publish(anyLong(), any(), any(), anyString());
+    }
+
+    @Test
+    void reviewerMustBeApprovedDoctor() {
+        long docId = draftWithParsedVersion();
+        service.submit(docId, 1, OPS_ID);
+
+        // 换一个"不是提交人、但也不是医生"的账号：权限点可能有，资格没有
+        BizException error = assertThrows(BizException.class, () -> service.review(docId, 1,
+                new KbDocDtos.ReviewForm(true, null), 4999L));
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        assertTrue(error.getMessage().contains("医生"), "报错要说清是「不是医生」而不是「没权限」");
+        verify(indexJobs, never()).publish(anyLong(), any(), any(), anyString());
+    }
+
+    @Test
+    void pendingQueueExcludesOwnSubmissions() {
+        long docId = draftWithParsedVersion();
+        service.submit(docId, 1, OPS_ID);
+
+        // 运营自己看队列：看不见自己提交的
+        assertTrue(service.pendingReviews(OPS_ID, 1, 20).records().isEmpty());
+        // 医生看队列：看得见，且带上文档编码与提交人昵称
+        KbDocumentService.ReviewQueue queue = service.pendingReviews(DOCTOR_ID, 1, 20);
+        assertEquals(1L, queue.total());
+        assertEquals(OPS_ID, queue.records().get(0).getSubmittedBy());
+        assertEquals("运营小李", queue.records().get(0).getSubmittedByName());
+        assertNotNull(queue.records().get(0).getDocCode());
+        assertFalse(queue.records().get(0).getDocCode().isBlank());
     }
 
     @Test
@@ -349,10 +381,20 @@ class KbDocumentFlowTest {
                         + "gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
                 "CREATE TABLE kb_medical_terms (id BIGINT PRIMARY KEY, term VARCHAR(64), term_type VARCHAR(16), "
                         + "note VARCHAR(255), is_enabled INT DEFAULT 1, "
-                        + "gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+                        + "gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+                // 审阅人资格来自医生域：只建守卫要用的两列，避免把整张表搬进测试
+                "CREATE TABLE consultation_doctor (user_id BIGINT PRIMARY KEY, real_name VARCHAR(50), "
+                        + "status VARCHAR(16) DEFAULT 'PENDING')",
+                // 待审队列会 LEFT JOIN sys_user 取提交人昵称，这里给最小表
+                "CREATE TABLE sys_user (user_id BIGINT PRIMARY KEY, nick_name VARCHAR(50))");
         for (String statement : ddl) {
             jdbc.execute(statement);
         }
+        // DOCTOR_ID 是已认证医生；OPS_ID 故意不建行，用来验证"有权限点但不是医生"会被拦
+        jdbc.update("INSERT INTO consultation_doctor (user_id, real_name, status) VALUES (?, ?, 'APPROVED')",
+                DOCTOR_ID, "张医生");
+        jdbc.update("INSERT INTO sys_user (user_id, nick_name) VALUES (?, ?)", OPS_ID, "运营小李");
+        jdbc.update("INSERT INTO sys_user (user_id, nick_name) VALUES (?, ?)", DOCTOR_ID, "张医生");
     }
 
     /** 假的原文来源：直接把固定字节交回去，省掉对象存储。 */

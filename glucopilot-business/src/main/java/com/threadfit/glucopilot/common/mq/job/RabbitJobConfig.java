@@ -70,6 +70,12 @@ public class RabbitJobConfig {
         return jobQueue(properties.getOcrQueue(), "job.ocr");
     }
 
+    /** 知识库索引队列：长任务，单独一条。 */
+    @Bean
+    public Queue kbJobQueue() {
+        return jobQueue(properties.getKbQueue(), "job.kb");
+    }
+
     @Bean
     public Queue moderationDlq() {
         return deadLetterQueue(properties.getModerationQueue());
@@ -83,6 +89,11 @@ public class RabbitJobConfig {
     @Bean
     public Queue ocrDlq() {
         return deadLetterQueue(properties.getOcrQueue());
+    }
+
+    @Bean
+    public Queue kbDlq() {
+        return deadLetterQueue(properties.getKbQueue());
     }
 
     @Bean
@@ -100,6 +111,11 @@ public class RabbitJobConfig {
         return BindingBuilder.bind(ocrJobQueue()).to(jobExchange()).with("job.ocr.#");
     }
 
+    @Bean
+    public Binding kbBinding() {
+        return BindingBuilder.bind(kbJobQueue()).to(jobExchange()).with("job.kb.#");
+    }
+
     // 死信队列绑 # ：业务队列的 x-dead-letter-routing-key 已经决定了它会落到哪个 dlx 键上，
     // 这里只要保证"进了这个 dlx 的消息都能被对应域的 dlq 接住"
     @Bean
@@ -115,6 +131,11 @@ public class RabbitJobConfig {
     @Bean
     public Binding ocrDlqBinding() {
         return BindingBuilder.bind(ocrDlq()).to(jobDeadLetterExchange()).with("#");
+    }
+
+    @Bean
+    public Binding kbDlqBinding() {
+        return BindingBuilder.bind(kbDlq()).to(jobDeadLetterExchange()).with("#");
     }
 
     /**

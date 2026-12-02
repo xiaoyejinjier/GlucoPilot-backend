@@ -32,6 +32,8 @@ public class AiKbProperties {
 
     private Vector vector = new Vector();
 
+    private Index index = new Index();
+
     /** 向量化参数。 */
     @Data
     public static class Embed {
@@ -92,5 +94,27 @@ public class AiKbProperties {
 
         /** 取连接的超时。检索路径档在用户问题前面，快失败好过长时间挂住。 */
         private int connectionTimeoutMs = 3000;
+    }
+
+    /** 离线索引管道。 */
+    @Data
+    public static class Index {
+
+        /**
+         * 一轮处理多少块：既是 embedding 的批大小，也是 PG upsert 与置 READY 的批大小。
+         * <p>取 50：一批 50 块 × 512 汉字 ≈ 1.8 万 token，正好是 embedding 接口一次舒服的量；
+         * 批越大，崩溃时重做的量越大（只重做当前批），批太小则往返次数上来。</p>
+         */
+        private int batchSize = 50;
+
+        /**
+         * 任务租约（秒）。
+         * <p>要覆盖"最慢的一份文档"：解析 30MB PDF + 切块 + 几十批向量化。
+         * 900 秒是给足余量又不至于让崩溃的任务卡住一小时。</p>
+         */
+        private int leaseSeconds = 900;
+
+        /** 单任务最多尝试次数，与 {@code kb_index_task.max_attempt} 的默认值保持一致。 */
+        private int maxAttempt = 3;
     }
 }

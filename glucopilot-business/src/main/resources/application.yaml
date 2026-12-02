@@ -314,6 +314,16 @@ ai:
         schema: vector_store
         pool-size: 5
         connection-timeout-ms: 3000
+    # 离线索引管道（解析 → 切分 → 向量化 → 写 PG）。
+    index:
+      # 一轮处理多少块：同时是 embedding 批大小、PG upsert 批大小、置 READY 批大小。
+      # 50 块 × 512 汉字 ≈ 1.8 万 token，一次请求舒服；批越大崩溃时重做的量越大。
+      batch-size: ${AI_KB_INDEX_BATCH_SIZE:50}
+      # 任务租约（秒）：要覆盖"最慢的一份文档"（30MB PDF 解析 + 几十批向量化），
+      # 崩溃时靠它把卡住的任务收回来。
+      lease-seconds: ${AI_KB_INDEX_LEASE_SECONDS:900}
+      # 与 kb_index_task.max_attempt 的默认值保持一致。
+      max-attempt: ${AI_KB_INDEX_MAX_ATTEMPT:3}
   # 医疗安全硬拦截：命中敏感词的请求不会发给模型，直接返回固定话术。
   # 提示词里的合规约束是软约束（模型可能不遵守），这里是硬约束。
   # 词表保持聚焦：不要放单字「药」，否则「二甲双胍能吃吗」这类正常科普问题也会被拦掉。
@@ -564,6 +574,9 @@ glucopilot:
       moderation-concurrency: ${MQ_JOBS_MODERATION_CONCURRENCY:4}
       memory-concurrency: ${MQ_JOBS_MEMORY_CONCURRENCY:2}
       ocr-concurrency: ${MQ_JOBS_OCR_CONCURRENCY:2}
+      # 知识库索引吃 CPU（PDF 解析）+ 内存（30MB 原文）+ embedding 配额，单独一条队列、2 路并发。
+      # 高并发不会让单份文档更快，只会互相抢 CPU 与撞限流。
+      kb-concurrency: ${MQ_JOBS_KB_CONCURRENCY:2}
       # 预取 2 而不是 10：任务耗时长，预取太多会让其它实例空等
       prefetch: ${MQ_JOBS_PREFETCH:2}
 

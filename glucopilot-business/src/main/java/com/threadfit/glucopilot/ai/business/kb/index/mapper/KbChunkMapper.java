@@ -1,0 +1,93 @@
+package com.threadfit.glucopilot.ai.business.kb.index.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.index.entity.KbChunk;
+
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * 分块表（{@code kb_chunk}）的写入与向量状态推进。
+ *
+ * <h2>{@code content_hash} 是增量复用的键</h2>
+ * 重解析同一份文档时，{@code chunk_index} 相同且 {@code content_hash} 相同的块<b>原地保留</b>
+ * （id 不变、{@code vector_state=READY} 不变），所以向量不用重算、已有引用也不会断。
+ * 只有 hash 变了的块才回落 {@code PENDING} 重算——1e3 块里改一段，实际只重算 1~2 块。
+ *
+ * <h2>为什么 update 时要把 {@code embed_model} 清空</h2>
+ * 正文变了，旧模型产出的向量就作废。留着 {@code embed_model} 会让排查时误以为"这块已经按
+ * text-embedding-v3 算过"，而实际上它对应的是上一版正文。
+ */
+@Mapper
+public interface KbChunkMapper extends BaseMapper<KbChunk> {
+
+    /** 某文档某版本的全部分块（含 SUPERSEDED，重切时按 index 对齐用）。 */
+    @Select("SELECT id, doc_id, doc_version, chunk_index, heading_path, content, content_hash, token_estimate, "
+            + "edited, char_count, strategy, block_from, block_to, page_from, page_to, chunk_state, vector_state, "
+            + "embed_model, gmt_create, gmt_modified FROM kb_chunk "
+            + "WHERE doc_id = #{docId} AND doc_version = #{docVersion} ORDER BY chunk_index ASC")
+    List<KbChunk> selectByDocVersion(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /** 正文变了：覆盖内容并回落 {@code PENDING}（id 不变，引用与面包屑都不破）。 */
+    @Update("UPDATE kb_chunk SET chunk_index = #{chunk.chunkIndex}, heading_path = #{chunk.headingPath}, "
+            + "content = #{chunk.content}, content_hash = #{chunk.contentHash}, token_estimate = #{chunk.tokenEstimate}, "
+            + "char_count = #{chunk.charCount}, strategy = #{chunk.strategy}, block_from = #{chunk.blockFrom}, "
+            + "block_to = #{chunk.blockTo}, page_from = #{chunk.pageFrom}, page_to = #{chunk.pageTo}, "
+            + "chunk_state = 'ACTIVE', vector_state = 'PENDING', embed_model = NULL, edited = 0 "
+            + "WHERE id = #{chunk.id}")
+    int updateContent(@Param("chunk") KbChunk chunk);
+
+    /** 重切后变短的尾部块：同一版本内已不存在，物理删除（新正文里没有它们了）。 */
+    @Delete("DELETE FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
+            + "AND chunk_index >= #{fromIndex}")
+    int deleteFromIndex(@Param("docId") long docId,
+                        @Param("docVersion") int docVersion,
+                        @Param("fromIndex") int fromIndex);
+
+    /** 待算向量的块（按批取）；{@code FAILED} 不参与——它们要人看，不该被重试反复烧钱。 */
+    @Select("SELECT id, doc_id, doc_version, chunk_index, heading_path, content, content_hash, token_estimate, "
+            + "edited, char_count, strategy, block_from, block_to, page_from, page_to, chunk_state, vector_state, "
+            + "embed_model FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
+            + "AND chunk_state = 'ACTIVE' AND vector_state = 'PENDING' ORDER BY chunk_index ASC LIMIT #{limit}")
+    List<KbChunk> selectPendingVectors(@Param("docId") long docId,
+                                       @Param("docVersion") int docVersion,
+                                       @Param("limit") int limit);
+
+    /**
+     * 标记向量已进 PG。
+     *
+     * <p>{@code AND vector_state = 'PENDING'} 让这条语句幂等，也顺带成了一个断言：
+     * 影响行数比预期少，说明"MySQL 说 PENDING 但 PG 早有"或"这一块被别的实例抢先标了"，
+     * 两种情况都值得在日志里留一笔。
+     */
+    @Update("<script>UPDATE kb_chunk SET vector_state = 'READY', embed_model = #{embedModel} "
+            + "WHERE vector_state = 'PENDING' AND id IN "
+            + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + "</script>")
+    int markReady(@Param("ids") Collection<Long> ids, @Param("embedModel") String embedModel);
+
+    /** 单块永久失败（典型：超模型上下文长度）。留痕供人看，不参与重试。 */
+    @Update("UPDATE kb_chunk SET vector_state = 'FAILED', embed_model = NULL WHERE id = #{id}")
+    int markFailed(@Param("id") long id);
+
+    /** 某文档某版本的块数（回写 {@code kb_doc_version.chunk_count} 的真相来源）。 */
+    @Select("SELECT COUNT(*) FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
+            + "AND chunk_state = 'ACTIVE'")
+    int countActive(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /** 待办块数（补扫/后台"索引缺失"列用）：只数 PENDING，FAILED 单独看。 */
+    @Select("SELECT COUNT(*) FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
+            + "AND chunk_state = 'ACTIVE' AND vector_state = 'PENDING'")
+    int countPendingVectors(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /** 已就绪块数（后台列表「已索引块数」）。 */
+    @Select("SELECT COUNT(*) FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
+            + "AND chunk_state = 'ACTIVE' AND vector_state = 'READY'")
+    int countReady(@Param("docId") long docId, @Param("docVersion") int docVersion);
+}

@@ -52,6 +52,14 @@ public class JobProperties {
     /** OCR 并发（第三方识别接口有配额，2 路保守）。 */
     private int ocrConcurrency = 2;
 
+    /**
+     * 知识库索引并发。
+     *
+     * <p>取 2：一个任务会同时吃 CPU（解析 PDF）、内存（30MB 原文 + 块）和 embedding 配额；
+     * 并发再高，单份文档反而更慢（互相抢 CPU），也更容易撞厂商限流。</p>
+     */
+    private int kbConcurrency = 2;
+
     /** 每个消费者的预取条数。2 而不是 10：任务耗时长（模型/识别），预取太多会让其它实例空等。 */
     private int prefetch = 2;
 
@@ -69,6 +77,9 @@ public class JobProperties {
 
     /** OCR 队列。 */
     private String ocrQueue = "glucopilot.job.ocr";
+
+    /** 知识库索引队列（长任务单独一条，不与其它域抢消费者）。 */
+    private String kbQueue = "glucopilot.job.kb";
 
     /** 死信队列名约定：业务队列名 + {@code .dlq}。 */
     public static String dlqOf(String queue) {

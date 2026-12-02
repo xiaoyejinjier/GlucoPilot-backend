@@ -29,11 +29,20 @@ public final class JobTypes {
     /** 图片 OCR 识别（血糖仪读数等）。 */
     public static final String OCR_RECOGNIZE = "OCR_RECOGNIZE";
 
+    /**
+     * 知识库文档索引（解析 → 切分 → 向量化 → 写 PG）。
+     *
+     * <p>与另外四种不同：它一次可能跑几分钟（一份 30MB 的 PDF），所以走自己的队列，
+     * 不与审核/记忆争消费者槽位——否则一份大文档能把评论审核堵在后面。</p>
+     */
+    public static final String KB_INDEX = "KB_INDEX";
+
     private static final Map<String, String> ROUTING_KEYS = Map.of(
             MODERATION_ARTICLE, "job.moderation.article",
             MODERATION_COMMENT, "job.moderation.comment",
             MEMORY_EXTRACT, "job.memory.extract",
-            OCR_RECOGNIZE, "job.ocr.recognize");
+            OCR_RECOGNIZE, "job.ocr.recognize",
+            KB_INDEX, "job.kb.index");
 
     private JobTypes() {
     }

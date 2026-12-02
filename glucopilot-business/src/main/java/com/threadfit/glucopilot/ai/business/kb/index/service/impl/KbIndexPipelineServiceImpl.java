@@ -1,0 +1,316 @@
+package com.threadfit.glucopilot.ai.business.kb.index.service.impl;
+
+import com.threadfit.glucopilot.ai.business.kb.chunk.DraftChunk;
+import com.threadfit.glucopilot.ai.business.kb.embed.EmbeddingFailure;
+import com.threadfit.glucopilot.ai.business.kb.embed.KbEmbeddingClient;
+import com.threadfit.glucopilot.ai.business.kb.embed.KbEmbeddingException;
+import com.threadfit.glucopilot.ai.business.kb.index.dto.KbIndexResult;
+import com.threadfit.glucopilot.ai.business.kb.index.entity.KbChunk;
+import com.threadfit.glucopilot.ai.business.kb.index.entity.KbDocVersion;
+import com.threadfit.glucopilot.ai.business.kb.index.entity.KbIndexTask;
+import com.threadfit.glucopilot.ai.business.kb.index.mapper.KbChunkMapper;
+import com.threadfit.glucopilot.ai.business.kb.index.mapper.KbDocVersionMapper;
+import com.threadfit.glucopilot.ai.business.kb.index.mapper.KbIndexTaskMapper;
+import com.threadfit.glucopilot.ai.business.kb.index.service.KbIndexPipelineService;
+import com.threadfit.glucopilot.ai.business.kb.index.support.KbDocumentSource;
+import com.threadfit.glucopilot.ai.business.kb.index.support.KbIndexException;
+import com.threadfit.glucopilot.ai.business.kb.index.support.KbIndexFailure;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParseSource;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParsedDocument;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParserException;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParserRegistry;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVector;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorStore;
+import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import lombok.RequiredArgsConstructor;
+
+/**
+ * 离线索引管道实现：**解析 → 切分 → 落块 → 向量化 → 写 PG → 置 READY**。
+ *
+ * <h2>事务边界（这是整个类最要紧的约束）</h2>
+ * <ol>
+ *   <li>领任务：一条条件 UPDATE（不显式开事务，语句本身就是原子的）</li>
+ *   <li>解析 + 切分：<b>无事务</b>，可能要几十秒，不能占着连接</li>
+ *   <li>落块：短事务（{@link KbIndexWriter#persistChunks}）</li>
+ *   <li>向量化：<b>无事务</b>，一次 HTTP 几百毫秒到几秒</li>
+ *   <li>写 PG + 置 READY：PG 写入非事务（外部系统），置 READY 是短事务（{@link KbIndexWriter#markReady}）</li>
+ * </ol>
+ * 反过来说：任何"在事务里调模型"的写法都会把数据库连接按秒占住，池子一满全站就排队。
+ *
+ * <h2>为什么第 ③ 步必须先于第 ⑤ 步</h2>
+ * 先落块的好处是：向量化中途崩溃，块已经在库里、{@code vector_state=PENDING}，
+ * 下次重跑直接从未就绪的块继续（<b>断点续算</b>），不用重新解析、也不重复算已就绪的向量。
+ *
+ * <h2>下架竞态（{@code §4.4}）</h2>
+ * 运营在"我们正在向量化"的窗口里把文档下架，会出现：下架动作删了 PG 里的向量 → 我们随后又把
+ * 这一批塞回去 → 已下架的内容重新变得可检索。修法是每批写 PG 前<b>回查一次版本状态</b>，
+ * 不再可见就清场并放弃（{@code CANCELLED}）。这一次查询很便宜，换掉的是一整类越权检索。
+ */
+@Service
+@RequiredArgsConstructor
+public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(KbIndexPipelineServiceImpl.class);
+
+    /** 任务类型：全量索引 / 重建 / 下线清场（本轮只实现 INDEX 与 REINDEX，两者走同一条路）。 */
+    private static final String REVIEW_PUBLISHED = "PUBLISHED";
+
+    private final KbIndexTaskMapper taskMapper;
+
+    private final KbDocVersionMapper versionMapper;
+
+    private final KbChunkMapper chunkMapper;
+
+    private final KbIndexWriter writer;
+
+    private final KbDocumentSource documentSource;
+
+    private final ParserRegistry parserRegistry;
+
+    private final com.threadfit.glucopilot.ai.business.kb.chunk.Chunker chunker;
+
+    private final KbEmbeddingClient embeddingClient;
+
+    private final KbVectorStore vectorStore;
+
+    private final AiKbProperties properties;
+
+    @Override
+    public KbIndexResult run(long taskId, String trigger) {
+        long start = System.currentTimeMillis();
+        KbIndexTask task = taskMapper.selectById(taskId);
+        if (task == null) {
+            LOG.warn("索引任务不存在 taskId={} trigger={}", taskId, trigger);
+            return KbIndexResult.notFound(taskId);
+        }
+        LocalDateTime leaseUntil = taskMapper.selectDbNow().plusSeconds(properties.getIndex().getLeaseSeconds());
+        int claimed = taskMapper.claim(taskId, leaseOwner(), leaseUntil);
+        if (claimed == 0) {
+            LOG.info("索引任务已被领取或已完成 taskId={} status={} attempt={} trigger={}",
+                    taskId, task.getStatus(), task.getAttempt(), trigger);
+            return KbIndexResult.skipped(taskId, task.getDocId(), task.getDocVersion(), "任务不在可领取状态");
+        }
+        LOG.info("索引任务开始 taskId={} docId={} version={} attempt={} trigger={}",
+                taskId, task.getDocId(), task.getDocVersion(), task.getAttempt() + 1, trigger);
+        try {
+            return execute(task, start);
+        } catch (KbIndexException e) {
+            return fail(task, e.failure(), e.getMessage(), start);
+        } catch (RuntimeException e) {
+            LOG.error("索引任务异常 taskId={}", taskId, e);
+            return fail(task, KbIndexFailure.INTERNAL, rootMessage(e), start);
+        }
+    }
+
+    private KbIndexResult execute(KbIndexTask task, long start) {
+        long docId = task.getDocId();
+        int docVersion = task.getDocVersion();
+
+        KbDocVersion version = versionMapper.selectByDocAndVersion(docId, docVersion);
+        if (version == null) {
+            return fail(task, KbIndexFailure.DOC_NOT_FOUND,
+                    "版本行不存在 docId=" + docId + " version=" + docVersion, start);
+        }
+        String stale = staleReason(task, version);
+        if (stale != null) {
+            return cancel(task, stale, start);
+        }
+
+        // ② 解析 + 切分：无事务、无数据库连接占用
+        ParsedDocument parsed = parse(version);
+        LOG.info("知识库解析完成 docId={} version={} format={} blocks={} chars={} warnings={}",
+                docId, docVersion, parsed.format(), parsed.blocks().size(), parsed.stats().chars(),
+                parsed.warnings().size());
+
+        List<DraftChunk> drafts;
+        try {
+            drafts = chunker.chunk(parsed.blocks());
+        } catch (RuntimeException e) {
+            LOG.error("知识库切分失败 docId={} version={}", docId, docVersion, e);
+            return fail(task, KbIndexFailure.INTERNAL, "切分失败：" + rootMessage(e), start);
+        }
+        if (drafts.isEmpty()) {
+            return fail(task, KbIndexFailure.CHUNK_EMPTY, "切分后没有任何内容（原文可能全是噪声）", start);
+        }
+
+        // 解析可能花掉几分钟，落块前再确认一次版本没变
+        KbDocVersion fresh = versionMapper.selectByDocAndVersion(docId, docVersion);
+        stale = fresh == null ? "版本行在解析期间被删除" : staleReason(task, fresh);
+        if (stale != null) {
+            return cancel(task, stale, start);
+        }
+        version = fresh;
+
+        // ③ 短事务落块（返回本版本全部分块，含 hash 相同而复用的旧块）
+        List<KbChunk> chunks = writer.persistChunks(version, drafts);
+
+        // ④⑤ 分批：算向量 → 回查状态 → 写 PG → 置 READY
+        String category = versionMapper.selectCategory(docId);
+        int batchSize = Math.max(properties.getIndex().getBatchSize(), 1);
+        AtomicInteger ready = new AtomicInteger();
+        while (true) {
+            List<KbChunk> pending = chunkMapper.selectPendingVectors(docId, docVersion, batchSize);
+            if (pending.isEmpty()) {
+                break;
+            }
+            List<String> texts = new ArrayList<>(pending.size());
+            for (KbChunk chunk : pending) {
+                texts.add(chunk.getContent());
+            }
+            List<float[]> vectors;
+            try {
+                vectors = embeddingClient.embedAll(texts);
+            } catch (KbEmbeddingException e) {
+                return fail(task, embeddingFailure(e.failure()), e.getMessage(), start);
+            }
+
+            List<KbVector> rows = new ArrayList<>(pending.size());
+            List<Long> ids = new ArrayList<>(pending.size());
+            for (int i = 0; i < pending.size(); i++) {
+                KbChunk chunk = pending.get(i);
+                rows.add(new KbVector(chunk.getId(), docId, docVersion, category, vectors.get(i)));
+                ids.add(chunk.getId());
+            }
+
+            // ⑤a 回查：这一批的向量写进去之前，版本是否仍然可见（§4.4 下架竞态）
+            KbDocVersion beforeWrite = versionMapper.selectByDocAndVersion(docId, docVersion);
+            String gone = beforeWrite == null ? "版本行在向量化期间被删除" : staleReason(task, beforeWrite);
+            if (gone != null) {
+                safeDelete(docId, docVersion);
+                return cancel(task, gone + "；已清空该版本的向量", start);
+            }
+
+            try {
+                vectorStore.upsertAll(embeddingClient.model(), rows);
+            } catch (RuntimeException e) {
+                LOG.error("向量写入 PG 失败 docId={} version={} 本批={}", docId, docVersion, rows.size(), e);
+                return fail(task, KbIndexFailure.PG_WRITE_FAILED, "向量写入失败：" + rootMessage(e), start);
+            }
+            ready.addAndGet(writer.markReady(ids, embeddingClient.model()));
+        }
+
+        taskMapper.finishSuccess(task.getId());
+        int chunkCount = chunkMapper.countActive(docId, docVersion);
+        LOG.info("索引任务完成 taskId={} docId={} version={} 块={} 就绪={} 耗时={}ms",
+                task.getId(), docId, docVersion, chunkCount, ready.get(), elapsed(start));
+        return KbIndexResult.success(task.getId(), docId, docVersion, chunkCount, ready.get(), elapsed(start));
+    }
+
+    private ParsedDocument parse(KbDocVersion version) {
+        byte[] bytes = documentSource.load(version);
+        String fileName = "doc-" + version.getDocId() + "-v" + version.getDocVersion()
+                + "." + (version.getFileType() == null ? "bin" : version.getFileType());
+        try {
+            return parserRegistry.parse(new ParseSource(bytes, fileName, null));
+        } catch (ParserException e) {
+            KbIndexFailure failure = KbIndexFailure.fromParse(e.code());
+            if (failure == KbIndexFailure.PARSE_NEEDS_OCR) {
+                // 扫描件不是故障：给它一句人能执行的话，别让运营以为是系统坏了
+                throw new KbIndexException(failure, "原文是扫描件或纯图片，需要先走 OCR 再索引");
+            }
+            throw new KbIndexException(failure, e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 任务与版本是否还对得上；返回非 null 即应当取消。
+     *
+     * <p>三项都比：<b>版本号</b>（任务是不是这一版）、<b>审核状态</b>（还该不该上线）、
+     * <b>解析修订号</b>（期间有没有被重新解析/人工改块）。任何一项不等都说明
+     * "我们现在算出来的东西已经不是要索引的东西"，继续做只会把过期内容写进检索面。</p>
+     */
+    private String staleReason(KbIndexTask task, KbDocVersion version) {
+        if (!REVIEW_PUBLISHED.equals(version.getReviewState())) {
+            return "版本状态为 " + version.getReviewState() + "，只有 PUBLISHED 才建索引";
+        }
+        if (task.getParsedRevision() != null && version.getParsedRevision() != null
+                && !task.getParsedRevision().equals(version.getParsedRevision())) {
+            return "解析修订号已变（任务 " + task.getParsedRevision()
+                    + " → 版本 " + version.getParsedRevision() + "）";
+        }
+        LocalDateTime now = taskMapper.selectDbNow();
+        if (version.getEffectiveFrom() != null && version.getEffectiveFrom().isAfter(now)) {
+            return "版本尚未到生效时间 " + version.getEffectiveFrom();
+        }
+        if (version.getEffectiveTo() != null && !version.getEffectiveTo().isAfter(now)) {
+            return "版本已过有效期 " + version.getEffectiveTo();
+        }
+        return null;
+    }
+
+    private void safeDelete(long docId, int docVersion) {
+        try {
+            vectorStore.deleteByDoc(docId);
+            chunkMapper.deleteFromIndex(docId, docVersion, 0);
+            LOG.warn("已清空过期版本的向量与分块 docId={} version={}", docId, docVersion);
+        } catch (RuntimeException e) {
+            LOG.error("清场失败 docId={} version={}（下次补扫会再试）", docId, docVersion, e);
+        }
+    }
+
+    private KbIndexResult fail(KbIndexTask task, KbIndexFailure failure, String message, long start) {
+        String msg = message == null ? failure.code() : message;
+        if (failure.retryable()) {
+            taskMapper.requeueOrFail(task.getId(), failure.code(), truncate(msg));
+        } else {
+            taskMapper.finishFailed(task.getId(), failure.code(), truncate(msg));
+        }
+        LOG.warn("索引任务失败 taskId={} docId={} version={} code={} retryable={} 耗时={}ms msg={}",
+                task.getId(), task.getDocId(), task.getDocVersion(), failure.code(),
+                failure.retryable(), elapsed(start), msg);
+        return KbIndexResult.failed(task.getId(), task.getDocId(), task.getDocVersion(),
+                failure, msg, elapsed(start));
+    }
+
+    private KbIndexResult cancel(KbIndexTask task, String reason, long start) {
+        taskMapper.cancel(task.getId(), KbIndexFailure.STATE_CHANGED.code(), truncate(reason));
+        LOG.info("索引任务取消 taskId={} docId={} version={} 原因={}",
+                task.getId(), task.getDocId(), task.getDocVersion(), reason);
+        return KbIndexResult.cancelled(task.getId(), task.getDocId(), task.getDocVersion(),
+                reason, elapsed(start));
+    }
+
+    /** embedding 的分类已经带 {@code EMBED_} 前缀与可重试性，这里翻译成管道枚举只为统一日志口径。 */
+    private KbIndexFailure embeddingFailure(EmbeddingFailure failure) {
+        return switch (failure) {
+            case TIMEOUT, NETWORK, RATE_LIMIT -> KbIndexFailure.PG_DOWN;
+            case DIMENSION -> KbIndexFailure.PG_WRITE_FAILED;
+            default -> KbIndexFailure.INTERNAL;
+        };
+    }
+
+    private String leaseOwner() {
+        return "kb-index-" + ProcessHandle.current().pid();
+    }
+
+    private static long elapsed(long start) {
+        return System.currentTimeMillis() - start;
+    }
+
+    private static String truncate(String text) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= 500 ? text : text.substring(0, 497) + "...";
+    }
+
+    private static String rootMessage(Throwable e) {
+        Throwable cursor = e;
+        while (cursor.getCause() != null && cursor.getCause() != cursor) {
+            cursor = cursor.getCause();
+        }
+        String message = cursor.getMessage();
+        return message == null || message.isBlank() ? cursor.getClass().getSimpleName() : message;
+    }
+}

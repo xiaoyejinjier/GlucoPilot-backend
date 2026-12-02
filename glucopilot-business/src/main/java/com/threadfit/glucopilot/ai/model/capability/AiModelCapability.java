@@ -46,14 +46,26 @@ public final class AiModelCapability {
     /** 支持流式输出。 */
     public static final String STREAM = "stream";
 
+    /**
+     * 向量化（embedding）模型。
+     * <p>
+     * 它与前四个 token 不是一类东西：text/vision/tool/stream 回答"这个对话模型能干什么"，
+     * embed 回答"这个模型能不能把文本变成向量"。放在同一个能力集合里，是因为运维的视角是
+     * 一样的——"后台这一行是什么模型、能用来做什么"；但它必须是<b>互斥</b>的：
+     * 向量化模型不能拿来对话，对话模型也不该被选进向量化池。这一点由 {@link #pool()} 保证。
+     */
+    public static final String EMBED = "embed";
+
     /** 规范顺序：顺序固定才能让 {@link #value()} 稳定（指纹、日志、回显都依赖它）。 */
-    private static final List<String> KNOWN = List.of(TEXT, VISION, TOOL, STREAM);
+    private static final List<String> KNOWN = List.of(TEXT, VISION, TOOL, STREAM, EMBED);
 
     private static final Set<String> KNOWN_SET = Set.copyOf(KNOWN);
 
     private static final AiModelCapability TEXT_ONLY = new AiModelCapability(List.of(TEXT));
 
     private static final AiModelCapability VISION_DEFAULT = new AiModelCapability(List.of(VISION, STREAM));
+
+    private static final AiModelCapability EMBED_ONLY = new AiModelCapability(List.of(EMBED));
 
     private final List<String> tokens;
 
@@ -69,6 +81,11 @@ public final class AiModelCapability {
     /** 视觉模型的最小能力集：能看图、能流式。 */
     public static AiModelCapability visionDefaults() {
         return VISION_DEFAULT;
+    }
+
+    /** 向量化模型的能力集：只有一个 {@code embed}，刻意不附带 text——它不能被拿来对话。 */
+    public static AiModelCapability embedDefaults() {
+        return EMBED_ONLY;
     }
 
     /**
@@ -133,18 +150,28 @@ public final class AiModelCapability {
         return tokens.contains(VISION);
     }
 
+    /** 是否为向量化模型。 */
+    public boolean embedding() {
+        return tokens.contains(EMBED);
+    }
+
     /** 该模型能否满足 `required` 的全部要求（本集合 ⊇ required）。 */
     public boolean matches(AiModelCapability required) {
         return required == null || tokens.containsAll(required.tokens);
     }
 
     /**
-     * 默认标记的「池」：文本池 / 视觉池。
+     * 默认标记的「池」：向量化池 / 视觉池 / 文本池。
      * <p>
-     * 一个模型同一时刻只能有一个 {@code is_default}，所以它必须只属于一个池；
-     * 含 vision 就归视觉池——即使它同时具备 text 能力（文本场景仍可通过场景绑定显式选中它）。
+     * 一个模型同一时刻只能有一个 {@code is_default}，所以它必须只属于一个池。
+     * 判定顺序是<b>先看 embed</b>：向量化模型即使被误配成 {@code text,embed} 也绝不能被文本场景选中
+     * （它只会返回 400/404，而且错误信息与原因离得很远）；含 vision 归视觉池，其余归文本池——
+     * 视觉模型同时具备 text 能力时仍可通过场景绑定显式选中它。
      */
     public String pool() {
+        if (embedding()) {
+            return EMBED;
+        }
         return vision() ? VISION : TEXT;
     }
 
@@ -162,6 +189,7 @@ public final class AiModelCapability {
                 case VISION -> "视觉";
                 case TOOL -> "工具";
                 case STREAM -> "流式";
+                case EMBED -> "向量";
                 default -> token;
             });
         }

@@ -35,4 +35,14 @@ public final class ProfileHealthConstant {
     /** 血糖控制目标人群值域（0一般/1较严格/2较宽松/3妊娠期），与预测模块口径一致。 */
     public static final int GOAL_PROFILE_MIN = 0;
     public static final int GOAL_PROFILE_MAX = 3;
+
+    /** 血型文案，下标即血型编码（0未知/1A/2B/3AB/4O）；C 端档案与管理端档案共用。 */
+    private static final String[] BLOOD_TYPE_TEXT = {"未知", "A", "B", "AB", "O"};
+
+    /** 按血型编码取展示文案；null（未填写）与越界编码均返回 null，不伪装成「未知」。 */
+    public static String bloodTypeText(Integer code) {
+        return code == null || code < 0 || code >= BLOOD_TYPE_TEXT.length
+                ? null
+                : BLOOD_TYPE_TEXT[code];
+    }
 }

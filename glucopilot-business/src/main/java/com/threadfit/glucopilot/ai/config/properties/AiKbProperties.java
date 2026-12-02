@@ -1,0 +1,96 @@
+package com.threadfit.glucopilot.ai.config.properties;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+/**
+ * 知识库配置（前缀 {@code ai.kb}）。
+ *
+ * <p>与 {@link AIProperties}（{@code ai.*}）分开是本轮的有意选择：知识库是一块独立能力，
+ * 有自己的一套开关（是否启用、向量后端、embedding 模型）；塞进 {@code AIProperties}
+ * 会让那个类继续膨胀，也会让"知识库没上线"和"AI 主体没配置"两件事共用同一个开关。</p>
+ *
+ * <h2>为什么默认 {@code enabled=false}</h2>
+ * 知识库是渐进落地的：表、管道、工具逐批上线。默认关闭意味着<b>现有部署与全部单测不受影响</b>，
+ * 打开它的环境必须显式配 {@code ai.kb.enabled=true}，并且要能连上向量库——
+ * 这是一种"默认安全"的姿势，而不是让所有环境都去尝试连一个可能不存在的库。
+ *
+ * <h2>为什么 {@code vector.backend} 默认 {@code memory}</h2>
+ * 与 {@code AiLeaseGuard}（Redisson / 进程内）同一套思路：单测与本地无 PG 环境用进程内余弦，
+ * 生产用 pgvector。两个实现同接口、启动期二选一，消费方不感知。
+ */
+@Data
+@Component
+@ConfigurationProperties(prefix = "ai.kb")
+public class AiKbProperties {
+
+    /** 总开关：关闭时 {@code KbVectorStore} 等知识库 Bean 都不会创建。 */
+    private boolean enabled = false;
+
+    private Embed embed = new Embed();
+
+    private Vector vector = new Vector();
+
+    /** 向量化参数。 */
+    @Data
+    public static class Embed {
+
+        /**
+         * 模型标识，用作 {@code kb_chunk_vec.embed_model} 的取值。
+         * <p>换模型 = 全量重建，所以它与维度一起被写进每一行，检索时按它过滤——
+         * 不同模型产生的向量永不同场比较。</p>
+         */
+        private String model = "text-embedding-v3";
+
+        /** 维度，必须与 {@code kb_chunk_vec.embedding vector(1024)} 的声明一致。 */
+        private int dim = 1024;
+
+        /**
+         * 一次请求最多带多少段文本。
+         * <p>取 10：中文长段落后单条就可能吃掉几百 token，10 条一批既摊薄 RTT、又不撞厂商限流
+         * （百炼上限 25 条 / OpenAI 2048 条，我们不需要贴着上限走）。</p>
+         */
+        private int textsPerRequest = 10;
+    }
+
+    /** 向量存储。 */
+    @Data
+    public static class Vector {
+
+        /** {@code pg} = PostgreSQL + pgvector；{@code memory} = 进程内暴力余弦（单测/无 PG 环境）。 */
+        private String backend = "memory";
+
+        /**
+         * HNSW 查询期召回宽度（{@code hnsw.ef_search}）。
+         * <p>越大越准越慢：40 是 pgvector 默认值，在 1e4 量级下 recall 已经够用。</p>
+         */
+        private int efSearch = 40;
+
+        private Pg pg = new Pg();
+    }
+
+    /** PostgreSQL 连接参数。 */
+    @Data
+    public static class Pg {
+
+        /** 形如 {@code jdbc:postgresql://host:1188/glucopilot_vector}。 */
+        private String url;
+
+        private String username;
+
+        private String password;
+
+        /** schema 名，只允许小写字母/数字/下划线；会做格式校验后拼进 SQL。 */
+        private String schema = "vector_store";
+
+        /**
+         * 连接池上限。刻意很小（默认 5）：向量检索是低频路径，
+         * 而 PG 实例的 {@code max_connections} 只有 30，不值得为它开大池。
+         */
+        private int poolSize = 5;
+
+        /** 取连接的超时。检索路径档在用户问题前面，快失败好过长时间挂住。 */
+        private int connectionTimeoutMs = 3000;
+    }
+}

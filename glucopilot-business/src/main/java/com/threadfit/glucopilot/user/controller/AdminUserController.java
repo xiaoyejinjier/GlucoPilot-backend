@@ -29,13 +29,20 @@ public class AdminUserController {
 
     private final AdminUserService adminUserService;
 
+    /**
+     * 用户列表。
+     *
+     * <p>{@code cancelState} 只接受 {@code recoverable} / {@code expired}，用于把「注销中还能救」与
+     * 「注销中已过期」两类人分开筛；非法值 400。{@code accountStatus} 缺省时默认排除已注销(3)墓碑账号。
+     */
     @GetMapping
     @PreAuthorize("@ss.hasPermi('" + PermCodes.USER_MANAGE + "')")
     public ApiResponse<PageResult<AdminUserDtos.UserItem>> page(
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Integer accountStatus,
+            @RequestParam(required = false) String cancelState,
             @Valid PageQuery query) {
-        return ApiResponse.ok(adminUserService.page(keyword, accountStatus, query));
+        return ApiResponse.ok(adminUserService.page(keyword, accountStatus, cancelState, query));
     }
 
     @PutMapping("/{id}/status")
@@ -62,6 +69,13 @@ public class AdminUserController {
     @PreAuthorize("@ss.hasPermi('" + PermCodes.USER_MANAGE + "')")
     public ApiResponse<AdminUserDtos.UserItem> detail(@PathVariable Long id) {
         return ApiResponse.ok(adminUserService.detail(id));
+    }
+
+    /** 注销记录（只读）：当前活跃凭据 + 历史凭据 + 审计事件，供详情抽屉渲染时间线。 */
+    @GetMapping("/{id}/cancellation")
+    @PreAuthorize("@ss.hasPermi('" + PermCodes.USER_MANAGE + "')")
+    public ApiResponse<AdminUserDtos.CancellationTrace> cancellation(@PathVariable Long id) {
+        return ApiResponse.ok(adminUserService.cancellationTrace(id));
     }
 
     /** 健康档案详情：真实聚合用户资料/健康档案/血糖趋势/饮食汇总，供管理端档案页替换 Mock。 */

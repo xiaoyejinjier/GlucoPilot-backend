@@ -1,12 +1,15 @@
 package com.threadfit.glucopilot.user.admin.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,6 +30,8 @@ import com.threadfit.glucopilot.profile.health.entity.UserHealth;
 import com.threadfit.glucopilot.profile.health.mapper.UserHealthMapper;
 import com.threadfit.glucopilot.user.dto.AdminUserDtos;
 import com.threadfit.glucopilot.user.entity.UserAccount;
+import com.threadfit.glucopilot.user.entity.UserAccountCancellation;
+import com.threadfit.glucopilot.user.entity.UserCancelLogEntity;
 import com.threadfit.glucopilot.user.entity.UserProfile;
 import com.threadfit.glucopilot.user.cancellation.service.AccountCancellationRecovery;
 import com.threadfit.glucopilot.user.mapper.UserAccountCancellationMapper;
@@ -44,6 +49,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -120,7 +126,7 @@ class AdminUserServiceTest {
 
         when(mealRecordService.countActiveByUserIds(any())).thenReturn(Map.of(3L, 5L));
 
-        PageResult<AdminUserDtos.UserItem> result = service.page(null, null, new PageQuery());
+        PageResult<AdminUserDtos.UserItem> result = service.page(null, null, null, new PageQuery());
 
         assertEquals(1, result.getTotal());
         AdminUserDtos.UserItem item = result.getRecords().getFirst();
@@ -187,6 +193,7 @@ class AdminUserServiceTest {
                         .avgCal(new BigDecimal("528"))
                         .topFoods(List.of("米饭", "鸡胸肉"))
                         .build();
+        profile.setGender(1);
         stubArchiveDependencies(3L, profile, health, List.of(), List.of(), meal);
 
         AdminUserDtos.Archive archive = service.archive(3L);
@@ -210,6 +217,8 @@ class AdminUserServiceTest {
         assertEquals("测试用户", archive.getOwner().getNickname());
         assertEquals("138****5678", archive.getOwner().getPhoneMasked());
         assertEquals(36, archive.getOwner().getAge());
+        assertEquals(1, archive.getOwner().getGender());
+        assertEquals("男", archive.getOwner().getGenderText());
         assertEquals("2 型糖尿病", archive.getOwner().getDiabetesTypeText());
         assertEquals(LocalDateTime.of(2026, 9, 20, 10, 0), archive.getOwner().getRegisteredAt());
         assertEquals("二甲双胍 0.5g bid", archive.getProfile().getMedication());
@@ -269,6 +278,49 @@ class AdminUserServiceTest {
     }
 
     @Test
+    void archiveDerivesAgeFromBirthDateAndExposesProfileFields() {
+        UserHealth health = new UserHealth();
+        health.setUserId(3L);
+        // 库中 age 与生日矛盾：有生日时生日优先，忽略 age
+        health.setAge(99);
+        health.setBirthDate(LocalDate.now().minusYears(30).minusDays(1));
+        health.setBirthPrecision(1);
+        health.setBloodType(2);
+        health.setResidence("杭州");
+        health.setOccupation("教师");
+        stubArchiveDependencies(3L, null, health, List.of(), List.of(), emptyMealSummary());
+
+        AdminUserDtos.Archive archive = service.archive(3L);
+
+        assertEquals(30, archive.getOwner().getAge());
+        assertEquals(health.getBirthDate().toString(), archive.getProfile().getBirthDate());
+        assertEquals(1, archive.getProfile().getBirthPrecision());
+        assertEquals(2, archive.getProfile().getBloodType());
+        assertEquals("B", archive.getProfile().getBloodTypeText());
+        assertEquals("杭州", archive.getProfile().getResidence());
+        assertEquals("教师", archive.getProfile().getOccupation());
+    }
+
+    @Test
+    void archiveFallsBackToStoredAgeWhenBirthDateMissing() {
+        UserHealth health = new UserHealth();
+        health.setUserId(3L);
+        health.setAge(36);
+        stubArchiveDependencies(3L, null, health, List.of(), List.of(), emptyMealSummary());
+
+        AdminUserDtos.Archive archive = service.archive(3L);
+
+        assertEquals(36, archive.getOwner().getAge());
+        // 未填写的新字段保持 null，管理端展示为「未填写」
+        assertNull(archive.getProfile().getBirthDate());
+        assertNull(archive.getProfile().getBirthPrecision());
+        assertNull(archive.getProfile().getBloodType());
+        assertNull(archive.getProfile().getBloodTypeText());
+        assertNull(archive.getProfile().getResidence());
+        assertNull(archive.getProfile().getOccupation());
+    }
+
+    @Test
     void archiveFallsBackWhenProfileAndHealthMissing() {
         stubArchiveDependencies(7L, null, null, List.of(), List.of(), emptyMealSummary());
 
@@ -277,6 +329,10 @@ class AdminUserServiceTest {
         assertEquals("user_7", archive.getOwner().getNickname());
         assertEquals("未填写", archive.getOwner().getDiabetesTypeText());
         assertNull(archive.getOwner().getAge());
+        assertNull(archive.getProfile().getBirthDate());
+        assertNull(archive.getProfile().getBloodTypeText());
+        assertNull(archive.getProfile().getResidence());
+        assertNull(archive.getProfile().getOccupation());
         assertNull(archive.getProfile().getMedication());
         assertNull(archive.getProfile().getExerciseHabit());
         assertNull(archive.getProfile().getDiagnosedYm());
@@ -287,6 +343,239 @@ class AdminUserServiceTest {
         assertNull(archive.getMealSummary().getAvgCarbsG());
         assertNull(archive.getMealSummary().getAvgCal());
         assertTrue(archive.getMealSummary().getTopFoods().isEmpty());
+    }
+
+    @Test
+    void cancelStateOnlyAcceptsRecoverableOrExpired() {
+        assertNull(AdminUserService.normalizeCancelState(null));
+        assertNull(AdminUserService.normalizeCancelState("   "));
+        assertEquals("recoverable", AdminUserService.normalizeCancelState(" RECOVERABLE "));
+        assertEquals("expired", AdminUserService.normalizeCancelState("expired"));
+
+        BizException error =
+                assertThrows(
+                        BizException.class,
+                        () -> AdminUserService.normalizeCancelState("cancelled"));
+        assertEquals(ErrorCode.BAD_REQUEST, error.getErrorCode());
+    }
+
+    @Test
+    void pageExcludesCancelledTombstonesWhenNoStatusGiven() {
+        stubEmptyPage();
+
+        service.page(null, null, null, new PageQuery());
+
+        QueryWrapper<UserAccount> wrapper = capturedPageWrapper();
+        assertTrue(wrapper.getSqlSegment().contains("account_status <>"), wrapper.getSqlSegment());
+        assertTrue(wrapper.getParamNameValuePairs().containsValue(3), "默认应排除已注销(3)");
+    }
+
+    @Test
+    void pageSplitsRecoverableAndExpiredByIsolateUntil() {
+        stubEmptyPage();
+        service.page(null, null, "recoverable", new PageQuery());
+        service.page(null, null, "expired", new PageQuery());
+
+        ArgumentCaptor<QueryWrapper> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(userAccountMapper, times(2)).selectPage(any(), captor.capture());
+        String recoverableSql = captor.getAllValues().get(0).getSqlSegment();
+        String expiredSql = captor.getAllValues().get(1).getSqlSegment();
+
+        // 两侧都固定 account_status = 4，再用活跃凭据的 isolate_until 分辨「还能救 / 已过期」
+        assertTrue(recoverableSql.contains("account_status ="), recoverableSql);
+        assertTrue(
+                recoverableSql.contains(
+                        "EXISTS (SELECT 1 FROM user_account_cancellation c"),
+                recoverableSql);
+        assertTrue(recoverableSql.contains("c.isolate_until >"), recoverableSql);
+        assertTrue(expiredSql.contains("c.isolate_until <="), expiredSql);
+        assertFalse(expiredSql.contains("account_status <>"), expiredSql);
+    }
+
+    @Test
+    void detailFillsCancelExecutedAtForCancelledAccount() {
+        UserAccount account = new UserAccount();
+        account.setId(3L);
+        account.setUsername("gone_user");
+        account.setAccountStatus(3);
+        when(userAccountMapper.selectById(3L)).thenReturn(account);
+        when(userProfileMapper.selectOne(any())).thenReturn(null);
+        when(userHealthMapper.selectOne(any())).thenReturn(null);
+        when(glucoseRecordMapper.selectList(any())).thenReturn(List.of());
+        when(mealRecordService.countActiveByUserIds(List.of(3L))).thenReturn(Map.of());
+        UserAccountCancellation executed = new UserAccountCancellation();
+        executed.setId(9L);
+        executed.setStatus(2);
+        executed.setExecutedAt(LocalDateTime.of(2026, 11, 20, 10, 12));
+        when(cancellationMapper.selectList(any())).thenReturn(List.of(executed));
+
+        AdminUserDtos.UserItem detail = service.detail(3L);
+
+        assertEquals(LocalDateTime.of(2026, 11, 20, 10, 12), detail.getCancelExecutedAt());
+        // 已注销账号的注销原因要走 /cancellation 的 history，而不是列表/详情字段
+        assertNull(detail.getCancelReasonCode());
+        assertNull(detail.getCancelVerifyChannel());
+    }
+
+    @Test
+    void detailSkipsExecutionLookupForActiveAccount() {
+        UserAccount account = new UserAccount();
+        account.setId(3L);
+        account.setUsername("active_user");
+        account.setAccountStatus(1);
+        when(userAccountMapper.selectById(3L)).thenReturn(account);
+        when(userProfileMapper.selectOne(any())).thenReturn(null);
+        when(userHealthMapper.selectOne(any())).thenReturn(null);
+        when(glucoseRecordMapper.selectList(any())).thenReturn(List.of());
+        when(mealRecordService.countActiveByUserIds(List.of(3L))).thenReturn(Map.of());
+
+        AdminUserDtos.UserItem detail = service.detail(3L);
+
+        assertNull(detail.getCancelExecutedAt());
+        verify(cancellationMapper, never()).selectList(any());
+    }
+
+    @Test
+    void cancellationTraceReturnsCurrentHistoryAndLogs() {
+        UserAccount account = new UserAccount();
+        account.setId(3L);
+        account.setAccountStatus(4);
+        when(userAccountMapper.selectById(3L)).thenReturn(account);
+
+        LocalDateTime deadline = LocalDateTime.now().plusDays(5).withNano(0);
+        UserAccountCancellation active = new UserAccountCancellation();
+        active.setId(12L);
+        active.setStatus(0);
+        active.setMode(2);
+        active.setReasonCode(2);
+        active.setVerifyChannel(1);
+        active.setPreStatus(1);
+        active.setRequestedAt(deadline.minusDays(7));
+        active.setIsolateUntil(deadline);
+        when(cancellationRecovery.findActive(3L)).thenReturn(active);
+
+        UserAccountCancellation recovered = new UserAccountCancellation();
+        recovered.setId(8L);
+        recovered.setStatus(3);
+        recovered.setRequestedAt(LocalDateTime.of(2026, 1, 1, 0, 0));
+        recovered.setRecoveredAt(LocalDateTime.of(2026, 1, 2, 0, 0));
+        when(cancellationMapper.selectList(any())).thenReturn(List.of(active, recovered));
+        when(userCancelLogMapper.selectList(any()))
+                .thenReturn(
+                        List.of(
+                                UserCancelLogEntity.builder()
+                                        .actionType(UserCancelLogEntity.ACTION_ADMIN_RECOVER)
+                                        .fromStatus(4)
+                                        .toStatus(1)
+                                        .operatorType(UserCancelLogEntity.OPERATOR_ADMIN)
+                                        .operatorId(1001L)
+                                        .remark("用户来电核实本人，已恢复")
+                                        .createdAt(LocalDateTime.of(2026, 1, 2, 0, 0))
+                                        .build()));
+
+        AdminUserDtos.CancellationTrace trace = service.cancellationTrace(3L);
+
+        assertEquals(12L, trace.getCurrent().getCancellationId());
+        assertEquals(2, trace.getCurrent().getReasonCode());
+        assertEquals(1, trace.getCurrent().getVerifyChannel());
+        assertTrue(trace.getCurrent().getRecoverable());
+        assertEquals(
+                epochMillis(deadline.plusMinutes(5)), trace.getCurrent().getPurgeEligibleAt());
+        assertEquals(2, trace.getHistory().size());
+        assertEquals(epochMillis(LocalDateTime.of(2026, 1, 2, 0, 0)), trace.getHistory().get(1).getRecoveredAt());
+        assertEquals(1, trace.getLogs().size());
+        assertEquals("ADMIN", trace.getLogs().getFirst().getOperatorType());
+        assertEquals("用户来电核实本人，已恢复", trace.getLogs().getFirst().getRemark());
+    }
+
+    @Test
+    void cancellationTraceHasNoCurrentAfterPurge() {
+        UserAccount account = new UserAccount();
+        account.setId(3L);
+        account.setAccountStatus(3);
+        when(userAccountMapper.selectById(3L)).thenReturn(account);
+        UserAccountCancellation executed = new UserAccountCancellation();
+        executed.setId(9L);
+        executed.setStatus(2);
+        executed.setReasonCode(3);
+        executed.setExecutedAt(LocalDateTime.of(2026, 11, 20, 10, 12));
+        when(cancellationMapper.selectList(any())).thenReturn(List.of(executed));
+
+        AdminUserDtos.CancellationTrace trace = service.cancellationTrace(3L);
+
+        assertNull(trace.getCurrent());
+        assertEquals(1, trace.getHistory().size());
+        assertEquals(3, trace.getHistory().getFirst().getReasonCode());
+        assertTrue(trace.getLogs().isEmpty());
+    }
+
+    @Test
+    void adminRecoverRejectsRemarkOutsideEightToTwoHundred() {
+        BizException blank =
+                assertThrows(
+                        BizException.class, () -> service.recoverCancellation(3L, "        "));
+        assertEquals(ErrorCode.BAD_REQUEST, blank.getErrorCode());
+
+        BizException tooShort =
+                assertThrows(BizException.class, () -> service.recoverCancellation(3L, "太短"));
+        assertEquals(ErrorCode.BAD_REQUEST, tooShort.getErrorCode());
+
+        BizException tooLong =
+                assertThrows(
+                        BizException.class,
+                        () -> service.recoverCancellation(3L, "恢".repeat(201)));
+        assertEquals(ErrorCode.BAD_REQUEST, tooLong.getErrorCode());
+    }
+
+    @Test
+    void adminRecoverWritesTrimmedRemarkIntoAuditLog() {
+        UserAccount account = new UserAccount();
+        account.setId(3L);
+        account.setAccountStatus(4);
+        when(userAccountMapper.selectById(3L)).thenReturn(account);
+        UserAccountCancellation active = new UserAccountCancellation();
+        active.setId(12L);
+        active.setStatus(0);
+        active.setIsolateUntil(LocalDateTime.now().plusDays(3));
+        active.setPreStatus(1);
+        when(cancellationRecovery.findActive(3L)).thenReturn(active);
+        when(userAccountMapper.casRecoverFromCancellation(3L, 1)).thenReturn(1);
+        when(cancellationMapper.markRecovered(eq(12L), any())).thenReturn(1);
+
+        AdminUserDtos.RecoverResult result =
+                service.recoverCancellation(3L, "  用户来电核实本人，已恢复  ");
+
+        assertEquals(1, result.getAccountStatus());
+        ArgumentCaptor<UserCancelLogEntity> logCaptor =
+                ArgumentCaptor.forClass(UserCancelLogEntity.class);
+        verify(userCancelLogMapper).insertIgnore(logCaptor.capture());
+        assertEquals("用户来电核实本人，已恢复", logCaptor.getValue().getRemark());
+        assertEquals(
+                UserCancelLogEntity.ACTION_ADMIN_RECOVER, logCaptor.getValue().getActionType());
+    }
+
+    /** 空结果分页桩：只为拿到 service 构造的 wrapper，验证 SQL 片段。 */
+    private void stubEmptyPage() {
+        when(userAccountMapper.selectPage(any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            Page<UserAccount> page = invocation.getArgument(0);
+                            page.setRecords(List.of());
+                            page.setTotal(0);
+                            return page;
+                        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private QueryWrapper<UserAccount> capturedPageWrapper() {
+        ArgumentCaptor<QueryWrapper<UserAccount>> captor =
+                ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(userAccountMapper).selectPage(any(), captor.capture());
+        return captor.getValue();
+    }
+
+    private static long epochMillis(LocalDateTime time) {
+        return time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
     }
 
     /** 统一桩：档案聚合所依赖的 6 个读取入口，按用例给足返回值（避免 STRICT_STUBS 多余桩）。 */

@@ -54,8 +54,12 @@ class DynamicChatModelCallLogTest {
         AiModelSpec yamlVision = new AiModelSpec("qwen3-vl-plus", "视觉模型（yaml）", 2,
                 "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-vision", "qwen3-vl-plus",
                 0.2, null, 512, null, Duration.ofSeconds(60), "yaml", AiModelCapability.visionDefaults());
+        AiModelSpec yamlEmbed = new AiModelSpec("text-embedding-v3", "向量化模型（yaml）", 2,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-vision", "text-embedding-v3",
+                null, null, null, null, Duration.ofSeconds(30), "yaml", AiModelCapability.embedDefaults());
         return new AiRuntimeConfigService.Snapshot(1L, new HashMap<>(), new HashMap<>(),
-                yamlText, yamlVision, yamlText, "yaml 兜底", null, "yaml 兜底", 0);
+                yamlText, yamlVision, yamlText, "yaml 兜底", null, "yaml 兜底",
+                yamlEmbed, null, "yaml 兜底", 0);
     }
 
     @SuppressWarnings("unchecked")

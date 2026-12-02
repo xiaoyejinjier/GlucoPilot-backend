@@ -150,7 +150,8 @@ class AiRuntimeStatusServiceTest {
                 Map.of(text.modelCode(), text, vision.modelCode(), vision),
                 Map.of(text.modelEndpoint(), text, vision.modelEndpoint(), vision),
                 textSpec("deepseek-v4-flash", "yaml"), visionSpec("qwen3-vl-plus", "yaml"),
-                text, "默认标记", vision, "唯一启用的视觉模型", 0));
+                text, "默认标记", vision, "唯一启用的视觉模型",
+                visionSpec("text-embedding-v3", "yaml"), visionSpec("text-embedding-v3", "yaml"), "yaml", 0));
 
         AiRuntimeStatusDtos.Status status = service.status();
 
@@ -185,7 +186,8 @@ class AiRuntimeStatusServiceTest {
         }
         return new AiRuntimeConfigService.Snapshot(1L, byCode, byName,
                 textSpec("deepseek-v4-flash", "yaml"), visionSpec("qwen3-vl-plus", "yaml"),
-                textDefault, "默认标记", visionDefault, "默认标记", skipped);
+                textDefault, "默认标记", visionDefault, "默认标记",
+                visionSpec("text-embedding-v3", "yaml"), textDefault, "默认标记", skipped);
     }
 
     private static AiModelSpec textSpec(String code, String source) {

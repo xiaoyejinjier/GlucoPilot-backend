@@ -35,6 +35,15 @@ public interface AiRuntimeConfigService {
     /** 视觉通道的模型规格（视觉模型由通道统一解析，不按场景配置）。 */
     AiModelSpec visionSpec();
 
+    /**
+     * 向量化模型规格（知识库离线索引用）。
+     * <p>
+     * 与文本/视觉同构：后台能力含 {@code embed} 的默认行 → 唯一/最近启用的向量行 → yaml 的
+     * {@code ai.channels.embed}。它<b>不</b>回落到文本模型——对话模型没有 {@code /embeddings}
+     * 能力，回落只会把"没配向量模型"表现成 404。
+     */
+    AiModelSpec embedSpec();
+
     /** 按模型编码取规格；编码为空/未登记时回落 yaml 文本规格。 */
     AiModelSpec specByModelCode(String modelCode);
 
@@ -53,6 +62,9 @@ public interface AiRuntimeConfigService {
      * @param textDefaultReason   默认是怎么选出来的（排障用）
      * @param visionDefault       视觉通道的"默认"规格（后台 VISION 行）；null = 没有后台视觉默认
      * @param visionDefaultReason 视觉默认的判据（排障用）
+     * @param yamlEmbed           yaml 里的向量化通道规格（兜底，永不为 null）
+     * @param embedDefault        向量化通道的"默认"规格；null 时由 {@code yamlEmbed} 兜底
+     * @param embedDefaultReason  向量默认的判据（排障用）
      * @param skipped             读取时跳过的坏行数（解密失败/字段缺失）
      */
     record Snapshot(long version,
@@ -64,6 +76,9 @@ public interface AiRuntimeConfigService {
                     String textDefaultReason,
                     AiModelSpec visionDefault,
                     String visionDefaultReason,
+                    AiModelSpec yamlEmbed,
+                    AiModelSpec embedDefault,
+                    String embedDefaultReason,
                     int skipped) {
 
         /**
@@ -119,6 +134,23 @@ public interface AiRuntimeConfigService {
         /** 视觉默认是否来自后台（而不是 yaml 兜底）。 */
         public boolean visionDefaultFromDb() {
             return visionDefault != null && "db".equals(visionDefault.source());
+        }
+
+        /**
+         * 向量化通道解析：后台能力含 {@code embed} 的默认行 → 唯一/最近启用的向量行 → yaml 的
+         * {@code ai.channels.embed}。<b>永不回落文本/视觉模型</b>（它们没有 {@code /embeddings}）。
+         */
+        public AiModelSpec resolveEmbedDefault() {
+            return embedDefault == null ? yamlEmbed : embedDefault;
+        }
+
+        public String embedDefaultReason() {
+            return embedDefaultReason == null ? "yaml 兜底" : embedDefaultReason;
+        }
+
+        /** 向量默认是否来自后台（而不是 yaml 兜底）。 */
+        public boolean embedDefaultFromDb() {
+            return embedDefault != null && "db".equals(embedDefault.source());
         }
 
         public AiModelSpec resolveByName(String modelName) {

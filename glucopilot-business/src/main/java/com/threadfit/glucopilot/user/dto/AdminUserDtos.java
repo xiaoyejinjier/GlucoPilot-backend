@@ -2,6 +2,7 @@ package com.threadfit.glucopilot.user.dto;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Builder;
@@ -28,6 +29,7 @@ public final class AdminUserDtos {
         /** 仅user:manage接口返回绑定手机号，不进入公开社区资料。 */
         private String phone;
         private String phoneMasked;
+        /** 按 user_health.birth_date 实时派生；无生日回退库中 age，两者皆无为 null */
         private Integer age;
         private String diabetesTypeText;
         private Integer accountStatus;
@@ -51,6 +53,12 @@ public final class AdminUserDtos {
         private Boolean cancelPurgeOverdue;
         /** 恢复后的账号状态（凭据表 pre_status：0/1）。 */
         private Integer recoverToStatus;
+        /** 注销原因 1不再使用/2隐私/3体验/4其他；取自活跃凭据，无则 null。 */
+        private Integer cancelReasonCode;
+        /** 注销验证通道 1短信/2邮箱/3微信；取自活跃凭据，无则 null。 */
+        private Integer cancelVerifyChannel;
+        /** 注销执行完成时间；仅详情接口、已注销(3)账号有值，列表恒为 null。 */
+        private LocalDateTime cancelExecutedAt;
     }
 
     @Data
@@ -68,10 +76,11 @@ public final class AdminUserDtos {
         private Boolean updated;
     }
 
-    /** 管理端取消注销：备注选填，仅进审计，禁止放健康内容。 */
+    /** 管理端取消注销：备注必填 8–200 字，仅进审计，禁止放健康内容。 */
     @Data
     public static class RecoverRequest {
-        @Size(max = 200, message = "备注不能超过 200 字")
+        @NotBlank(message = "备注不能为空")
+        @Size(min = 8, max = 200, message = "备注需 8–200 字")
         private String remark;
     }
 
@@ -81,6 +90,62 @@ public final class AdminUserDtos {
         private Boolean recovered;
         private Integer accountStatus;
         private LocalDateTime recoveredAt;
+    }
+
+    /**
+     * 管理端注销记录（GET /admin/v1/users/{id}/cancellation）。
+     *
+     * <p>纯只读：current 为当前活跃凭据（无则 null），history / logs 各取最近 20 条按时间倒序。
+     * 时间戳统一 epoch 毫秒（与列表/详情的 ISO {@code LocalDateTime} 字段分开处理，不混用）。
+     */
+    @Data
+    @Builder
+    public static class CancellationTrace {
+        private CancellationCurrent current;
+        private List<CancellationHistory> history;
+        private List<CancellationLog> logs;
+    }
+
+    /** 当前活跃凭据：口径与列表 cancel* 字段一致，服务端判定可恢复与超期。 */
+    @Data
+    @Builder
+    public static class CancellationCurrent {
+        private Long cancellationId;
+        private Integer status;
+        private Integer mode;
+        private Integer reasonCode;
+        private Integer verifyChannel;
+        private Long requestedAt;
+        private Long isolateUntil;
+        private Boolean recoverable;
+        private Long purgeEligibleAt;
+        private Boolean purgeOverdue;
+        private Integer preStatus;
+    }
+
+    /** 历史凭据：含恢复/执行终态时间，供「已注销」账号回溯申请原因。 */
+    @Data
+    @Builder
+    public static class CancellationHistory {
+        private Long cancellationId;
+        private Integer status;
+        private Long requestedAt;
+        private Long recoveredAt;
+        private Long executedAt;
+        private Integer reasonCode;
+    }
+
+    /** 注销审计事件：actionType 见 UserCancelLogEntity 常量，operatorType 为字符串枚举。 */
+    @Data
+    @Builder
+    public static class CancellationLog {
+        private String actionType;
+        private Integer fromStatus;
+        private Integer toStatus;
+        private String operatorType;
+        private Long operatorId;
+        private String remark;
+        private Long createdAt;
     }
 
     /**
@@ -109,7 +174,12 @@ public final class AdminUserDtos {
         private String nickname;
         /** 仅返回脱敏手机号 */
         private String phoneMasked;
+        /** 按 user_health.birth_date 实时派生；无生日回退库中 age，两者皆无为 null */
         private Integer age;
+        /** 性别 0 未填写 / 1 男 / 2 女；取自 user_profile.gender，与 C 端同口径 */
+        private Integer gender;
+        /** 性别文案，由服务端派生；资料缺失/越界为 null */
+        private String genderText;
         private String diabetesTypeText;
         private LocalDateTime registeredAt;
     }
@@ -117,6 +187,18 @@ public final class AdminUserDtos {
     @Data
     @Builder
     public static class Profile {
+        /** 出生日期 ISO（YYYY-MM-DD，仅年月精度也补 -01）；与 C 端 HealthView.birthDate 同口径 */
+        private String birthDate;
+        /** 生日精度 0 仅年月 / 1 年月日；无生日为 null */
+        private Integer birthPrecision;
+        /** 血型 0 未知 / 1 A / 2 B / 3 AB / 4 O；未填写为 null */
+        private Integer bloodType;
+        /** 血型文案，由服务端按 bloodType 派生；未填写为 null */
+        private String bloodTypeText;
+        /** 居住地；未填写为 null */
+        private String residence;
+        /** 职业；未填写为 null */
+        private String occupation;
         /** 身高 cm；来自 user_health.height_cm，未填写为 null */
         private Integer height;
         /** 体重 kg（一位小数）；来自 user_health.weight_kg，未填写为 null */

@@ -1,6 +1,5 @@
 package com.threadfit.glucopilot.user.admin.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.threadfit.glucopilot.common.api.ErrorCode;
@@ -18,8 +17,10 @@ import com.threadfit.glucopilot.glucose.period.service.GlucosePeriodService;
 import com.threadfit.glucopilot.glucose.trend.service.GlucoseTrendService;
 import com.threadfit.glucopilot.meal.service.MealRecordService;
 import com.threadfit.glucopilot.meal.vo.MealVos;
+import com.threadfit.glucopilot.profile.health.constant.ProfileHealthConstant;
 import com.threadfit.glucopilot.profile.health.entity.UserHealth;
 import com.threadfit.glucopilot.profile.health.mapper.UserHealthMapper;
+import com.threadfit.glucopilot.profile.health.support.AgeCalculator;
 import com.threadfit.glucopilot.user.cancellation.service.AccountCancellationRecovery;
 import com.threadfit.glucopilot.user.dto.AdminUserDtos;
 import com.threadfit.glucopilot.user.entity.UserAccount;
@@ -46,6 +47,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -65,6 +67,20 @@ public class AdminUserService {
     /** 档案饮食汇总窗口（近 30 日）。 */
     private static final int MEAL_SUMMARY_DAYS = 30;
 
+    /** 注销筛选：冷静期内仍可恢复。 */
+    public static final String CANCEL_STATE_RECOVERABLE = "recoverable";
+
+    /** 注销筛选：冷静期已过、等待 Worker 清理。 */
+    public static final String CANCEL_STATE_EXPIRED = "expired";
+
+    /** 注销记录接口 history / logs 的返回条数上限（按时间倒序取最近）。 */
+    private static final int TRACE_HISTORY_LIMIT = 20;
+
+    /** 管理端恢复备注长度（与前端同口径，trim 后计数）。 */
+    private static final int REMARK_MIN_LENGTH = 8;
+
+    private static final int REMARK_MAX_LENGTH = 200;
+
     private final UserAccountMapper userAccountMapper;
     private final UserProfileMapper userProfileMapper;
     private final UserHealthMapper userHealthMapper;
@@ -81,10 +97,11 @@ public class AdminUserService {
     private Duration safetyMargin = Duration.ofMinutes(5);
 
     public PageResult<AdminUserDtos.UserItem> page(
-            String keyword, Integer accountStatus, PageQuery query) {
+            String keyword, Integer accountStatus, String cancelState, PageQuery query) {
         if (accountStatus != null) {
             CodeEnum.of(CodeEnum.AccountStatus.class, accountStatus);
         }
+        String normalizedCancelState = normalizeCancelState(cancelState);
 
         String normalizedKeyword = StringUtils.hasText(keyword) ? keyword.trim() : null;
         List<Long> nicknameUserIds =
@@ -100,20 +117,39 @@ public class AdminUserService {
                                 .distinct()
                                 .toList();
 
-        LambdaQueryWrapper<UserAccount> wrapper =
-                new LambdaQueryWrapper<UserAccount>()
-                        .eq(accountStatus != null, UserAccount::getAccountStatus, accountStatus)
-                        .orderByDesc(UserAccount::getGmtCreate)
-                        .orderByDesc(UserAccount::getId);
+        // 用字符串列名而非 LambdaQueryWrapper：本服务在单元测试里以纯 Mockito 构造，
+        // lambda 列名要求 MyBatis-Plus 的实体元数据缓存，会抛 "can not find lambda cache"。
+        QueryWrapper<UserAccount> wrapper =
+                new QueryWrapper<UserAccount>().orderByDesc("gmt_create").orderByDesc("id");
+        if (accountStatus != null) {
+            wrapper.eq("account_status", accountStatus);
+        } else if (normalizedCancelState == null) {
+            // 「全部」默认排除已注销(3)墓碑账号：业务数据已清理，留在列表里只是噪音。
+            // 只有显式 accountStatus=3（前端筛「已注销」）才返回，见方案 §13.5。
+            wrapper.ne("account_status", CodeEnum.AccountStatus.CANCELLED.getCode());
+        }
+        if (normalizedCancelState != null) {
+            wrapper.eq(
+                    "account_status",
+                    CodeEnum.AccountStatus.CANCELLED_RECOVERABLE.getCode());
+            // EXISTS 子查询而非 join：保证分页 total 与当前页记录同一口径
+            wrapper.apply(
+                    "EXISTS (SELECT 1 FROM user_account_cancellation c"
+                            + " WHERE c.user_id = user_account.id AND c.status IN (0, 1)"
+                            + " AND c.isolate_until "
+                            + (CANCEL_STATE_RECOVERABLE.equals(normalizedCancelState) ? ">" : "<=")
+                            + " {0})",
+                    LocalDateTime.now());
+        }
         if (normalizedKeyword != null) {
             wrapper.and(
                     condition -> {
                         condition
-                                .like(UserAccount::getUsername, normalizedKeyword)
+                                .like("username", normalizedKeyword)
                                 .or()
-                                .like(UserAccount::getPhone, normalizedKeyword);
+                                .like("phone", normalizedKeyword);
                         if (!nicknameUserIds.isEmpty()) {
-                            condition.or().in(UserAccount::getId, nicknameUserIds);
+                            condition.or().in("id", nicknameUserIds);
                         }
                     });
         }
@@ -206,6 +242,14 @@ public class AdminUserService {
      */
     @Transactional(rollbackFor = Exception.class)
     public AdminUserDtos.RecoverResult recoverCancellation(Long userId, String remark) {
+        // 备注是恢复动作的审计依据，必填 8–200 字；按 trim 后长度判定，避免全空格绕过 @NotBlank 之外的长度要求。
+        String normalizedRemark = trimToNull(remark);
+        if (normalizedRemark == null
+                || normalizedRemark.length() < REMARK_MIN_LENGTH
+                || normalizedRemark.length() > REMARK_MAX_LENGTH) {
+            throw new BizException(
+                    ErrorCode.BAD_REQUEST, "备注需 8–200 字，请说明恢复原因");
+        }
         UserAccount account = userAccountMapper.selectById(userId);
         if (account == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
@@ -250,7 +294,7 @@ public class AdminUserService {
                         .toStatus(preStatus)
                         .operatorType(UserCancelLogEntity.OPERATOR_ADMIN)
                         .operatorId(opsId == null ? 0L : opsId)
-                        .remark(trimToNull(remark))
+                        .remark(normalizedRemark)
                         .requestId(RequestContext.getRequestId())
                         .clientIp(RequestContext.getClientIp())
                         .build());
@@ -282,14 +326,129 @@ public class AdminUserService {
         List<GlucoseRecord> records =
                 glucoseRecordMapper.selectList(
                         new QueryWrapper<GlucoseRecord>().eq("user_id", userId));
-        return toItem(
-                account,
-                profile,
-                health,
-                records,
-                mealRecordService.countActiveByUserIds(List.of(userId)).getOrDefault(userId, 0L),
-                cancellationRecovery.findActive(userId),
-                LocalDateTime.now());
+        AdminUserDtos.UserItem item =
+                toItem(
+                        account,
+                        profile,
+                        health,
+                        records,
+                        mealRecordService
+                                .countActiveByUserIds(List.of(userId))
+                                .getOrDefault(userId, 0L),
+                        cancellationRecovery.findActive(userId),
+                        LocalDateTime.now());
+        // 已注销(3)：补最近一条 EXECUTED 凭据的执行时间，供抽屉展示「已注销于 X」。
+        // 列表不为此多背一列时间，故只在详情补，且只对已注销账号多查一次。
+        if (account.getAccountStatus() != null
+                && account.getAccountStatus() == CodeEnum.AccountStatus.CANCELLED.getCode()) {
+            List<UserAccountCancellation> executed =
+                    cancellationMapper.selectList(
+                            new QueryWrapper<UserAccountCancellation>()
+                                    .eq("user_id", userId)
+                                    .eq(
+                                            "status",
+                                            CodeEnum.CancellationStatus.EXECUTED.getCode())
+                                    .orderByDesc("id")
+                                    .last("LIMIT 1"));
+            if (!executed.isEmpty()) {
+                item.setCancelExecutedAt(executed.getFirst().getExecutedAt());
+            }
+        }
+        return item;
+    }
+
+    /**
+     * 管理端注销记录（只读）：当前活跃凭据 + 历史凭据 + 审计事件。
+     *
+     * <p>不复用列表 DTO：列表只要「够展示一行的字段」，时间线需要完整事件流与历史终态，
+     * 两者混在一起会让列表载荷无谓膨胀。
+     */
+    public AdminUserDtos.CancellationTrace cancellationTrace(Long userId) {
+        UserAccount account = userAccountMapper.selectById(userId);
+        if (account == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        UserAccountCancellation active = cancellationRecovery.findActive(userId);
+
+        AdminUserDtos.CancellationCurrent current = null;
+        if (active != null) {
+            LocalDateTime deadline = active.getIsolateUntil();
+            LocalDateTime purgeEligible = deadline == null ? null : deadline.plus(safetyMargin);
+            current =
+                    AdminUserDtos.CancellationCurrent.builder()
+                            .cancellationId(active.getId())
+                            .status(active.getStatus())
+                            .mode(active.getMode())
+                            .reasonCode(active.getReasonCode())
+                            .verifyChannel(active.getVerifyChannel())
+                            .requestedAt(toMillis(active.getRequestedAt()))
+                            .isolateUntil(toMillis(deadline))
+                            .recoverable(deadline != null && now.isBefore(deadline))
+                            .purgeEligibleAt(toMillis(purgeEligible))
+                            .purgeOverdue(purgeEligible != null && !now.isBefore(purgeEligible))
+                            .preStatus(active.getPreStatus())
+                            .build();
+        }
+
+        List<AdminUserDtos.CancellationHistory> history =
+                cancellationMapper
+                        .selectList(
+                                new QueryWrapper<UserAccountCancellation>()
+                                        .eq("user_id", userId)
+                                        .orderByDesc("id")
+                                        .last("LIMIT " + TRACE_HISTORY_LIMIT))
+                        .stream()
+                        .map(
+                                row ->
+                                        AdminUserDtos.CancellationHistory.builder()
+                                                .cancellationId(row.getId())
+                                                .status(row.getStatus())
+                                                .requestedAt(toMillis(row.getRequestedAt()))
+                                                .recoveredAt(toMillis(row.getRecoveredAt()))
+                                                .executedAt(toMillis(row.getExecutedAt()))
+                                                .reasonCode(row.getReasonCode())
+                                                .build())
+                        .toList();
+
+        List<AdminUserDtos.CancellationLog> logs =
+                userCancelLogMapper
+                        .selectList(
+                                new QueryWrapper<UserCancelLogEntity>()
+                                        .eq("user_id", userId)
+                                        .orderByDesc("id")
+                                        .last("LIMIT " + TRACE_HISTORY_LIMIT))
+                        .stream()
+                        .map(
+                                row ->
+                                        AdminUserDtos.CancellationLog.builder()
+                                                .actionType(row.getActionType())
+                                                .fromStatus(row.getFromStatus())
+                                                .toStatus(row.getToStatus())
+                                                .operatorType(row.getOperatorType())
+                                                .operatorId(row.getOperatorId())
+                                                .remark(row.getRemark())
+                                                .createdAt(toMillis(row.getCreatedAt()))
+                                                .build())
+                        .toList();
+
+        return AdminUserDtos.CancellationTrace.builder()
+                .current(current)
+                .history(history)
+                .logs(logs)
+                .build();
+    }
+
+    /** cancelState 仅接受 recoverable / expired（大小写不敏感），空值视为未筛选，其它值 400。 */
+    static String normalizeCancelState(String cancelState) {
+        if (!StringUtils.hasText(cancelState)) {
+            return null;
+        }
+        String normalized = cancelState.trim().toLowerCase(Locale.ROOT);
+        if (CANCEL_STATE_RECOVERABLE.equals(normalized) || CANCEL_STATE_EXPIRED.equals(normalized)) {
+            return normalized;
+        }
+        throw new BizException(ErrorCode.BAD_REQUEST, "cancelState 仅支持 recoverable 或 expired");
     }
 
     /**
@@ -327,12 +486,27 @@ public class AdminUserService {
                         AdminUserDtos.Owner.builder()
                                 .nickname(nicknameOf(account, profile))
                                 .phoneMasked(PhoneUtils.mask(account.getPhone()))
-                                .age(health == null ? null : health.getAge())
+                                .age(ageOf(health))
+                                .gender(profile == null ? null : profile.getGender())
+                                .genderText(genderTextOf(profile))
                                 .diabetesTypeText(diabetesTypeTextOf(health))
                                 .registeredAt(account.getGmtCreate())
                                 .build())
                 .profile(
                         AdminUserDtos.Profile.builder()
+                                .birthDate(
+                                        health == null || health.getBirthDate() == null
+                                                ? null
+                                                : health.getBirthDate().toString())
+                                .birthPrecision(health == null ? null : health.getBirthPrecision())
+                                .bloodType(health == null ? null : health.getBloodType())
+                                .bloodTypeText(
+                                        health == null
+                                                ? null
+                                                : ProfileHealthConstant.bloodTypeText(
+                                                        health.getBloodType()))
+                                .residence(health == null ? null : health.getResidence())
+                                .occupation(health == null ? null : health.getOccupation())
                                 .height(health == null ? null : health.getHeightCm())
                                 .weight(health == null ? null : health.getWeightKg())
                                 .medication(health == null ? null : health.getMedication())
@@ -420,6 +594,16 @@ public class AdminUserService {
         return validCount == 0 ? 0 : (int) Math.round(targetCount * 100.0 / validCount);
     }
 
+    /** 性别文案 0未填写/1男/2女；与 C 端 GENDER_TEXT 同口径，null/越界返回 null。 */
+    private static final String[] GENDER_TEXT = {"未填写", "男", "女"};
+
+    private static String genderTextOf(UserProfile profile) {
+        Integer gender = profile == null ? null : profile.getGender();
+        return gender == null || gender < 0 || gender >= GENDER_TEXT.length
+                ? null
+                : GENDER_TEXT[gender];
+    }
+
     /** 昵称兜底：资料昵称 → 账号名 → 用户#id。 */
     private static String nicknameOf(UserAccount account, UserProfile profile) {
         if (profile != null && StringUtils.hasText(profile.getNickname())) {
@@ -435,6 +619,13 @@ public class AdminUserService {
         return health == null || !StringUtils.hasText(health.getDiabetesTypeText())
                 ? "未填写"
                 : health.getDiabetesTypeText();
+    }
+
+    /** 年龄：出生日期派生为权威，无生日回退库中 age；健康档案缺失返回 null。 */
+    private static Integer ageOf(UserHealth health) {
+        return health == null
+                ? null
+                : AgeCalculator.resolveAge(health.getBirthDate(), health.getAge());
     }
 
     /** 一次 IN 查询取本页所有活跃凭据；同一用户多条时保留最新一条（与 findActive 口径一致）。 */
@@ -506,7 +697,7 @@ public class AdminUserService {
                         .avatarText(avatarText)
                         .phone(account.getPhone())
                         .phoneMasked(PhoneUtils.mask(account.getPhone()))
-                        .age(health == null ? null : health.getAge())
+                        .age(ageOf(health))
                         .diabetesTypeText(diabetesTypeTextOf(health))
                         .accountStatus(account.getAccountStatus())
                         .registeredAt(account.getGmtCreate())
@@ -530,6 +721,8 @@ public class AdminUserService {
             item.setCancelRecoverable(now.isBefore(deadline));
             item.setCancelPurgeOverdue(!now.isBefore(purgeEligible));
             item.setRecoverToStatus(cancellation.getPreStatus());
+            item.setCancelReasonCode(cancellation.getReasonCode());
+            item.setCancelVerifyChannel(cancellation.getVerifyChannel());
         }
         return item;
     }

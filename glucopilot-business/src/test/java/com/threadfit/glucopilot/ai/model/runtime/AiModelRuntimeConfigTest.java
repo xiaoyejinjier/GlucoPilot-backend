@@ -452,6 +452,11 @@ class AiModelRuntimeConfigTest {
         channels.getVision().setTemperature(0.2);
         channels.getVision().setMaxTokens(512);
         channels.getVision().setTimeoutSeconds(60);
+        // 向量通道：与 application.yaml 的 ai.channels.embed 同形（默认继承视觉的地址与密钥）
+        channels.getEmbed().setBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1");
+        channels.getEmbed().setApiKey("sk-yaml-vision");
+        channels.getEmbed().setModel("text-embedding-v3");
+        channels.getEmbed().setTimeoutSeconds(30);
         return channels;
     }
 
@@ -500,6 +505,12 @@ class AiModelRuntimeConfigTest {
                 0.2, null, 512, null, Duration.ofSeconds(60), source, AiModelCapability.visionDefaults());
     }
 
+    private static AiModelSpec embedSpec(String code, String source) {
+        return new AiModelSpec(code, code, 2, "https://dashscope.aliyuncs.com/compatible-mode/v1", "sk-embed",
+                code, null, null, null, null, Duration.ofSeconds(30), source,
+                AiModelCapability.embedDefaults());
+    }
+
     private static AiRuntimeConfigService.Snapshot snapshotOf(AiModelSpec... specs) {
         Map<String, AiModelSpec> byCode = new LinkedHashMap<>();
         Map<String, AiModelSpec> byName = new HashMap<>();
@@ -538,8 +549,18 @@ class AiModelRuntimeConfigTest {
                 .filter(AiModelSpec::vision)
                 .findFirst()
                 .orElse(null);
+        AiModelSpec embedDefault = byCode.values().stream()
+                .filter(spec -> "db".equals(spec.source()))
+                .filter(spec -> spec.capability().embedding())
+                .findFirst()
+                .orElse(null);
+        AiModelSpec yamlEmbed = byCode.values().stream()
+                .filter(spec -> spec.capability().embedding())
+                .findFirst()
+                .orElse(embedSpec("text-embedding-v3", "yaml"));
         return new AiRuntimeConfigService.Snapshot(1L, byCode, byName, yamlText, yamlVision, textDefault,
-                "默认标记", visionDefault, visionDefault == null ? "yaml 兜底" : "默认标记", 0);
+                "默认标记", visionDefault, visionDefault == null ? "yaml 兜底" : "默认标记",
+                yamlEmbed, embedDefault, embedDefault == null ? "yaml 兜底" : "默认标记", 0);
     }
 
     /** 只为构造"带 model 的 options"用的小工具，避免测试里散落构造细节。 */

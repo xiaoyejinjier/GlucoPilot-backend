@@ -68,6 +68,9 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
     static final String VISION_ONLY_ENABLED = "唯一启用的视觉模型";
     static final String VISION_RECENT = "最近修改的视觉模型";
 
+    static final String EMBED_ONLY_ENABLED = "唯一启用的向量模型";
+    static final String EMBED_RECENT = "最近修改的向量模型";
+
     private final AiModelConfigMapper mapper;
     private final AiModelCipher cipher;
 
@@ -147,6 +150,18 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
     }
 
     /**
+     * 向量化模型规格（知识库离线索引）。
+     * <p>
+     * 与 {@link #textSpec}/{@link #visionSpec} 同一套判定，但池是 {@code embed}：
+     * <b>绝不回落对话模型</b>——对话模型没有 {@code /embeddings} 能力，
+     * 回落只会把"没配向量模型"表现成厂商侧 404，错误信息与原因离得很远。
+     */
+    @Override
+    public AiModelSpec embedSpec() {
+        return snapshot().resolveEmbedDefault();
+    }
+
+    /**
      * 按"模型编码"解析规格（场景绑定 {@code ai.scenes.<scene>.model-code} 走这里）。
      * <p>
      * 返回 null 表示这个编码既不是启用中的 DB 配置、也不是 yaml 里的那个模型名。
@@ -183,6 +198,7 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
         try {
             AiModelSpec yamlText = yamlSpec(AiChannel.TEXT);
             AiModelSpec yamlVision = yamlSpec(AiChannel.VISION);
+            AiModelSpec yamlEmbed = embedSpecOrFallback(yamlText);
 
             Map<String, AiModelSpec> byCode = new LinkedHashMap<>();
             Map<String, AiModelSpec> byName = new HashMap<>();
@@ -201,37 +217,45 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
             // yaml 侧也进索引，但优先级低于 DB：同名时以 DB 为准（这正是"后台能覆盖 yaml"的落点）
             byCode.putIfAbsent(yamlText.modelCode(), yamlText);
             byName.putIfAbsent(yamlText.modelEndpoint(), yamlText);
+            // 向量化通道的 yaml 规格同样进索引：否则后台按编码引用向量模型（embedding 通道、
+            // 知识库索引任务的回显）永远查不到，只能靠"恰好和默认行同名"生效。
+            byCode.putIfAbsent(yamlEmbed.modelCode(), yamlEmbed);
+            byName.putIfAbsent(yamlEmbed.modelEndpoint(), yamlEmbed);
             // 视觉的 yaml 规格同样进索引：不进的话 specByModelCode("视觉编码") 恒为 null，
             // 于是「按编码引用」的一切（场景绑定、后台回填 model_code）对视觉通道全是空转。
             // 视觉与文本在 byCode 里可能同名，putIfAbsent 保证 DB 优先、文本优先于视觉兜底。
             byCode.putIfAbsent(yamlVision.modelCode(), yamlVision);
             byName.putIfAbsent(yamlVision.modelEndpoint(), yamlVision);
 
-            // 文本与视觉各判一次默认：两者按能力池（capability 是否含 vision）分池，互不干扰
+            // 文本、视觉、向量化各判一次默认：三者按能力池分池，互不干扰
             DefaultPick textPick = pickDefault(candidates, yamlText, AiModelCapability.TEXT);
             DefaultPick visionPick = pickDefault(candidates, yamlVision, AiModelCapability.VISION);
+            DefaultPick embedPick = pickDefault(candidates, yamlEmbed, AiModelCapability.EMBED);
 
             // 版本号按"内容"而不是时间：TTL 到期但配置没变时不换版本，模型缓存因此不会被无谓清空
             // （否则每 60 秒重建一次 HTTP 客户端，白白抖动连接池）
-            String fingerprint = fingerprintOf(byCode, yamlVision);
+            String fingerprint = fingerprintOf(byCode, yamlVision, yamlEmbed);
             if (!fingerprint.equals(loadedFingerprint)) {
                 loadedFingerprint = fingerprint;
                 versionCounter++;
             }
             long version = versionCounter;
             Snapshot snapshot = new Snapshot(version, byCode, byName, yamlText, yamlVision,
-                    textPick.spec(), textPick.reason(), visionPick.spec(), visionPick.reason(), skipped);
+                    textPick.spec(), textPick.reason(), visionPick.spec(), visionPick.reason(),
+                    yamlEmbed, embedPick.spec(), embedPick.reason(), skipped);
             current.set(snapshot);
             loadedAtNanos = System.nanoTime();
 
             if (previous == null || previous.version() != version) {
                 AiModelSpec textDefault = snapshot.resolveTextDefault();
                 AiModelSpec visionDefault = snapshot.resolveVisionDefault();
+                AiModelSpec embedDefault = snapshot.resolveEmbedDefault();
                 log.info("AI 运行时配置已加载：DB 生效 {} 个模型（跳过 {}），文本默认={}[{}]（判据：{}），"
-                                + "视觉默认={}[{}]（判据：{}）",
+                                + "视觉默认={}[{}]（判据：{}），向量默认={}[{}]（判据：{}）",
                         snapshot.dbModelCount(), skipped,
                         textDefault.modelEndpoint(), textDefault.source(), snapshot.textDefaultReason(),
-                        visionDefault.modelEndpoint(), visionDefault.source(), snapshot.visionDefaultReason());
+                        visionDefault.modelEndpoint(), visionDefault.source(), snapshot.visionDefaultReason(),
+                        embedDefault.modelEndpoint(), embedDefault.source(), snapshot.embedDefaultReason());
                 if (DEFAULT_RECENT.equals(textPick.reason())) {
                     log.warn("文本通道没有「已启用且标为默认」的模型，已按最近修改时间选中 {}；"
                             + "请在后台把它显式设为默认，否则下次改动别的模型会让默认模型漂移",
@@ -247,6 +271,13 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
                     log.warn("视觉通道没有默认模型标记，已使用当前唯一启用的视觉模型 {}；建议在后台把它设为默认",
                             visionDefault.modelCode());
                 }
+                if (EMBED_RECENT.equals(embedPick.reason())) {
+                    log.warn("向量化通道没有「已启用且标为默认」的向量模型，已按最近修改时间选中 {}；"
+                            + "请在后台把它显式设为默认", embedDefault.modelCode());
+                } else if (EMBED_ONLY_ENABLED.equals(embedPick.reason())) {
+                    log.warn("向量化通道没有默认模型标记，已使用当前唯一启用的向量模型 {}；建议在后台把它设为默认",
+                            embedDefault.modelCode());
+                }
             }
         } catch (RuntimeException e) {
             // 关键：加载失败不改动 current，沿用上一份可用快照（后台误配/库抖动不能让 AI 全挂）
@@ -254,14 +285,17 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
                 log.error("AI 运行时配置首次加载失败，将完全按 yaml 运行", e);
                 AiModelSpec yamlText = yamlSpec(AiChannel.TEXT);
                 AiModelSpec yamlVision = yamlSpec(AiChannel.VISION);
+                AiModelSpec yamlEmbed = embedSpecOrFallback(yamlText);
                 Map<String, AiModelSpec> byCode = new LinkedHashMap<>();
                 byCode.put(yamlText.modelCode(), yamlText);
                 byCode.putIfAbsent(yamlVision.modelCode(), yamlVision);
+                byCode.putIfAbsent(yamlEmbed.modelCode(), yamlEmbed);
                 Map<String, AiModelSpec> byName = new HashMap<>();
                 byName.put(yamlText.modelEndpoint(), yamlText);
                 byName.putIfAbsent(yamlVision.modelEndpoint(), yamlVision);
+                byName.putIfAbsent(yamlEmbed.modelEndpoint(), yamlEmbed);
                 current.set(new Snapshot(System.nanoTime(), byCode, byName, yamlText, yamlVision,
-                        yamlText, DEFAULT_YAML, null, DEFAULT_YAML, 0));
+                        yamlText, DEFAULT_YAML, null, DEFAULT_YAML, yamlEmbed, yamlEmbed, DEFAULT_YAML, 0));
                 loadedAtNanos = System.nanoTime();
             } else {
                 log.error("AI 运行时配置加载失败，继续沿用上一份快照（版本 {}）", previous.version(), e);
@@ -295,15 +329,17 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
             }
         }
         boolean vision = AiModelCapability.VISION.equals(pool);
+        boolean embed = AiModelCapability.EMBED.equals(pool);
         if (sameType.size() == 1) {
-            return new DefaultPick(sameType.get(0).spec(), vision ? VISION_ONLY_ENABLED : DEFAULT_ONLY_ENABLED);
+            return new DefaultPick(sameType.get(0).spec(),
+                    embed ? EMBED_ONLY_ENABLED : vision ? VISION_ONLY_ENABLED : DEFAULT_ONLY_ENABLED);
         }
         if (!sameType.isEmpty()) {
             Candidate recent = sameType.stream()
                     .max(Comparator.comparing(Candidate::modifiedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
                             .thenComparing(Candidate::id, Comparator.nullsFirst(Comparator.naturalOrder())))
                     .orElseThrow();
-            return new DefaultPick(recent.spec(), vision ? VISION_RECENT : DEFAULT_RECENT);
+            return new DefaultPick(recent.spec(), embed ? EMBED_RECENT : vision ? VISION_RECENT : DEFAULT_RECENT);
         }
         return new DefaultPick(fallback, DEFAULT_YAML);
     }
@@ -326,13 +362,15 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
      * 刻意不含密钥明文（{@link AiModelSpec#buildFingerprint()} 里用的是 hashCode），也不含时间戳——
      * 它只回答一个问题："这次加载出来的可用配置，和上次是不是同一套"。
      */
-    private static String fingerprintOf(Map<String, AiModelSpec> byCode, AiModelSpec yamlVision) {
+    private static String fingerprintOf(Map<String, AiModelSpec> byCode, AiModelSpec yamlVision,
+                                        AiModelSpec yamlEmbed) {
         StringBuilder sb = new StringBuilder();
         byCode.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .forEach(entry -> sb.append(entry.getKey()).append('=')
                         .append(entry.getValue().buildFingerprint()).append(';'));
         sb.append("vision=").append(yamlVision.buildFingerprint());
+        sb.append(";embed=").append(yamlEmbed.buildFingerprint());
         return sb.toString();
     }
 
@@ -377,12 +415,32 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
      * 先前是两个方法各写一遍，结果字段各漏一处：文本漏掉 timeout（写死 60 秒、不读 yaml），
      * 视觉漏掉 thinking。合并之后新增字段只需要改一处，也不会再出现「一个通道有、另一个没有」。
      */
+    /**
+     * 向量通道的 yaml 兜底规格，取不到就退回文本规格。
+     *
+     * <p>为什么要这一层：向量化只是知识库的一条支线，而文本规格是聊天主链路的命门。
+     * 如果运维把 {@code ai.channels.embed.model} 清空（或忘了配），{@link #yamlSpec} 造规格时
+     * 会抛异常，而 {@code load()} 的异常分支会连带把文本默认也退回 yaml——
+     * 结果是一个「没配向量化」的小问题，把对话的模型选择打回了 yaml。
+     * 这里让向量侧的失败只影响向量侧。</p>
+     */
+    private AiModelSpec embedSpecOrFallback(AiModelSpec yamlText) {
+        try {
+            return yamlSpec(AiChannel.EMBED);
+        } catch (RuntimeException e) {
+            log.warn("向量通道的 yaml 配置不完整（ai.channels.embed），向量化将不可用；"
+                    + "文本/视觉通道不受影响：{}", e.getMessage());
+            return yamlText;
+        }
+    }
+
     private AiModelSpec yamlSpec(AiChannel channel) {
         AiChannelProperties.Channel config = channels.channel(channel);
         boolean text = channel == AiChannel.TEXT;
+        boolean embed = channel == AiChannel.EMBED;
         return new AiModelSpec(
                 config.getModel(),
-                text ? "DeepSeek 文本模型（yaml）" : "视觉模型（yaml）",
+                text ? "DeepSeek 文本模型（yaml）" : embed ? "向量化模型（yaml）" : "视觉模型（yaml）",
                 text ? 1 : 2,
                 config.getBaseUrl(),
                 config.getApiKey(),
@@ -393,7 +451,8 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
                 null,
                 config.timeout(),
                 "yaml",
-                text ? AiModelCapability.parse("text,tool,stream") : AiModelCapability.visionDefaults());
+                text ? AiModelCapability.parse("text,tool,stream")
+                        : embed ? AiModelCapability.embedDefaults() : AiModelCapability.visionDefaults());
     }
 
     /**
@@ -411,8 +470,11 @@ public class AiRuntimeConfigServiceImpl implements AiRuntimeConfigService {
         return channels.channel(channel).getBaseUrl();
     }
 
-    /** 能力 → 通道路由：含 vision 用视觉通道凭据，其余用文本通道凭据。 */
+    /** 能力 → 通道路由：向量化用向量通道凭据，含 vision 用视觉通道，其余用文本通道。 */
     private static AiChannel channelOf(AiModelCapability capability) {
+        if (capability.embedding()) {
+            return AiChannel.EMBED;
+        }
         return capability.vision() ? AiChannel.VISION : AiChannel.TEXT;
     }
 

@@ -23,6 +23,7 @@ import java.security.interfaces.RSAKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
@@ -329,8 +330,9 @@ public class AlipaySandboxGateway implements SandboxGateway {
     public boolean verify(Map<String, String> parameters) {
         if (!properties.ready() || !"RSA2".equals(parameters.get("sign_type"))) return false;
         try {
+            // SDK会移除sign和sign_type；只传可修改副本，保留统一通知的只读快照用于后续校验及重试。
             return AlipaySignature.rsaCheckV1(
-                    parameters, key(properties.getPublicKey()), "UTF-8", "RSA2");
+                    new HashMap<>(parameters), key(properties.getPublicKey()), "UTF-8", "RSA2");
         } catch (AlipayApiException ex) {
             return false;
         }

@@ -1,5 +1,12 @@
 # 拆仓工作记录
 
+## 2026-12-02 回调验签只读参数修复
+
+- 验证：先在修复前复现UnsupportedOperationException，再以修复后真实SDK跑通只读通知、重复验证与完整回调，篡改金额仍被拒绝；63项相关测试及9模块隔离打包全部通过。修复随本次后端提交上传，无数据库迁移，服务器需重新部署后核对真实NOTIFY成功及NOTIFY_ACK success。
+- 负责人：Codex（用户授权的支付联调）；服务器回调VERIFY阶段UnsupportedOperationException已在真实SDK回归中复现，堆栈为ImmutableCollections.remove → AlipaySignature.getSignCheckContentV1 → rsaCheckV1。
+- 根因是统一通知用Map.copyOf保存只读表单，而SDK验签会删除sign/sign_type。网关改为仅将HashMap副本传给SDK，保留原通知快照和现有RSA2、公钥、商户/金额核对、行锁及幂等入账规则。
+- 补齐真实SDK只读通知、重复验签、Controller到统一支付适配器完整链路及篡改金额拒绝处理；原始回归先失败验证复现，修复后执行相关回归与隔离打包。无数据库迁移，未修改本机或服务器密钥，未操作实际订单或资金。
+
 ## 2026-12-02 充值管理与回调诊断上传
 
 - 上传管理端用户充值记录查询、支付宝回调NOTIFY/NOTIFY_ACK诊断日志及相关文档；已获取远端最新状态，本次无远端新提交。

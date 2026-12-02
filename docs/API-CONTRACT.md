@@ -1,5 +1,10 @@
 # API 契约
 
+## 2026-12-02 支付宝回调验签参数兼容修复
+
+- 统一支付通知继续以只读Map保存原始表单；支付宝SDK的 `rsaCheckV1` 内部会移除sign和sign_type，渠道网关仅向SDK传入可修改副本，防止UnsupportedOperationException并保留原始通知快照。
+- 验签算法、密钥配置、通知对账、订单行锁和幂等入账规则不变；无数据库迁移。回归覆盖真实SDK处理只读通知、重复验签、完整回调链路及篡改金额拒绝入账。
+
 ## 2026-12-02 支付宝回调处理结果日志
 
 - 回调HTTP协议不变：`POST /api/v1/payments/alipay/sandbox/notify` 返回200，正文严格为 `success` 或 `failure`。增加 `stage=NOTIFY` 日志，以订单号及requestId关联，记录通知校验是否通过、统一交易状态及处理成功/失败；失败标明VERIFY（验签及通知校验）或SETTLE（订单对账及入账）阶段。

@@ -86,6 +86,8 @@ IDEA 运行配置中直接填写的环境变量也要核对。在“运行 → �
 
 ### 公网异步通知的独立验收
 
+若日志为 `phase=VERIFY errorType=UnsupportedOperationException`，需确认已部署只读表单兼容修复：统一通知使用Map.copyOf保存，支付宝SDK验签会删除sign/sign_type，网关必须传入新的HashMap副本。保留原通知不可变，不能用关闭验签或直接返回success来绕过该异常。
+
 先确认部署的是包含回调诊断日志的同版后端，再使用携带当前notify_url的新订单付款。按订单号查询以下两类日志，并用requestId关联：
 
 ```text

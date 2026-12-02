@@ -1,6 +1,6 @@
 package com.threadfit.glucopilot.ai.business.kb.index.support;
 
-import com.threadfit.glucopilot.ai.business.kb.index.entity.KbDocVersion;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDocVersion;
 
 /**
  * 原文读取口：把「版本行」变成「要解析的字节」。

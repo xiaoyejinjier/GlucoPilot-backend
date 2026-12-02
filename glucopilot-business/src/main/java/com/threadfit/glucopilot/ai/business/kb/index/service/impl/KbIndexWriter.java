@@ -1,10 +1,10 @@
 package com.threadfit.glucopilot.ai.business.kb.index.service.impl;
 
 import com.threadfit.glucopilot.ai.business.kb.chunk.DraftChunk;
-import com.threadfit.glucopilot.ai.business.kb.index.entity.KbChunk;
-import com.threadfit.glucopilot.ai.business.kb.index.entity.KbDocVersion;
-import com.threadfit.glucopilot.ai.business.kb.index.mapper.KbChunkMapper;
-import com.threadfit.glucopilot.ai.business.kb.index.mapper.KbDocVersionMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbChunk;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDocVersion;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

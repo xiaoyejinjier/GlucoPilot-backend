@@ -1,0 +1,157 @@
+package com.threadfit.glucopilot.ai.business.kb.data.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDocVersion;
+
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 版本行（{@code kb_doc_version}）：管道读状态/写计数，管理端走完整状态机。
+ *
+ * <h2>为什么状态流转都用条件 UPDATE</h2>
+ * 「提交 → 审阅 → 发布」三个人可能同时在点。若先 {@code selectById} 再 {@code updateById}，
+ * 两个请求都能读到 {@code IN_REVIEW} 于是都执行发布——结果是重复投递索引任务、重复写审计。
+ * 所有流转都写成 {@code UPDATE ... WHERE review_state = '<期望值>'}，用影响行数判断是否抢到，
+ * 抢不到就返回 409「状态已变化，请刷新」。
+ */
+@Mapper
+public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
+
+    /**
+     * 按 (docId, docVersion) 取一行（管道用，不含大字段）。
+     *
+     * <p>用一条查询取回全部需要的字段（状态 + 有效期 + 解析修订号 + 原文位置），
+     * 步⑤ 的回源校验也复用它——每批一次主键级查询（&lt;1ms），换的是"下架必定生效"。
+     */
+    @Select("SELECT id, doc_id, doc_version, source_type, storage_key, file_type, content_hash, "
+            + "chunk_count, token_count, review_state, effective_from, effective_to, parsed_revision, gmt_create "
+            + "FROM kb_doc_version WHERE doc_id = #{docId} AND doc_version = #{docVersion}")
+    KbDocVersion selectByDocAndVersion(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /**
+     * 管理端用的全列查询（含 {@code blocks_json}）。
+     *
+     * <p>与 {@link #selectByDocAndVersion} 分开：管道每批都查一次状态，不该顺手把上百 KB 的块序列
+     * 拉进堆内存；而预览/编辑/发布需要它。
+     */
+    @Select("SELECT id, doc_id, doc_version, source_type, storage_key, file_type, file_size, content_hash, "
+            + "chunk_count, token_count, review_state, submitted_by, submitted_at, reviewed_by, reviewed_at, "
+            + "reject_note, published_at, effective_from, effective_to, app_version_label, parsed_revision, "
+            + "parsed_at, parsed_by, edited, blocks_json, created_by, gmt_create "
+            + "FROM kb_doc_version WHERE doc_id = #{docId} AND doc_version = #{docVersion}")
+    KbDocVersion selectFull(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /** 同文档的最大内容版本号；空文档返回 null。 */
+    @Select("SELECT MAX(doc_version) FROM kb_doc_version WHERE doc_id = #{docId}")
+    Integer selectMaxDocVersion(@Param("docId") long docId);
+
+    /** 版本列表（不含 {@code blocks_json}）：详情页左侧的版本导航。 */
+    @Select("SELECT id, doc_id, doc_version, source_type, file_type, file_size, chunk_count, token_count, "
+            + "review_state, submitted_at, reviewed_at, published_at, parsed_revision, edited, gmt_create "
+            + "FROM kb_doc_version WHERE doc_id = #{docId} ORDER BY doc_version DESC")
+    List<KbDocVersion> listByDoc(@Param("docId") long docId);
+
+    /**
+     * 一次取回多个文档的全部版本（列表页用）。
+     *
+     * <p>列表页要给每行显示"最新版本状态与块数"，逐行查会变成 N+1（一页 20~100 行就是
+     * 20~100 次往返）。这里一次取回，再按 {@code doc_id} 分组取最大 {@code doc_version}。
+     * 仍然不选 {@code blocks_json}：列表不需要块序列。
+     */
+    @Select("<script>SELECT id, doc_id, doc_version, chunk_count, token_count, review_state, parsed_revision, "
+            + "edited FROM kb_doc_version WHERE doc_id IN "
+            + "<foreach item='id' collection='docIds' open='(' separator=',' close=')'>#{id}</foreach> "
+            + "ORDER BY doc_id, doc_version DESC</script>")
+    List<KbDocVersion> listByDocs(@Param("docIds") java.util.Collection<Long> docIds);
+    /** 同一内容是否已存在（同文档同 sha256）：重复上传直接复用已有版本，不新建。 */
+    @Select("SELECT id, doc_id, doc_version, review_state, parsed_revision, chunk_count, token_count "
+            + "FROM kb_doc_version WHERE doc_id = #{docId} AND content_hash = #{contentHash} LIMIT 1")
+    KbDocVersion selectByContentHash(@Param("docId") long docId, @Param("contentHash") String contentHash);
+
+    /**
+     * 写回解析结果（覆盖块序列并推进 {@code parsed_revision}）。
+     *
+     * <p>乐观锁：带上 {@code expectedRevision}，两个运营同时点"重新解析"只有一个生效。
+     */
+    @Update("UPDATE kb_doc_version SET blocks_json = #{blocksJson}, parsed_revision = parsed_revision + 1, "
+            + "parsed_at = #{parsedAt}, parsed_by = #{parsedBy} "
+            + "WHERE id = #{id} AND parsed_revision = #{expectedRevision}")
+    int updateParseResult(@Param("id") long id,
+                          @Param("blocksJson") String blocksJson,
+                          @Param("parsedAt") LocalDateTime parsedAt,
+                          @Param("parsedBy") Long parsedBy,
+                          @Param("expectedRevision") int expectedRevision);
+
+    /** 块级编辑生效：覆盖块序列、推进修订号、打上人工修订标记。 */
+    @Update("UPDATE kb_doc_version SET blocks_json = #{blocksJson}, parsed_revision = parsed_revision + 1, "
+            + "parsed_at = #{parsedAt}, parsed_by = #{parsedBy}, edited = 1 "
+            + "WHERE id = #{id} AND parsed_revision = #{expectedRevision}")
+    int updateBlocks(@Param("id") long id,
+                     @Param("blocksJson") String blocksJson,
+                     @Param("parsedAt") LocalDateTime parsedAt,
+                     @Param("parsedBy") Long parsedBy,
+                     @Param("expectedRevision") int expectedRevision);
+
+    /** 索引完成后回写块数与 token 合计（版本详情页与后台列表都读这两列）。 */
+    @Update("UPDATE kb_doc_version SET chunk_count = #{chunkCount}, token_count = #{tokenCount} "
+            + "WHERE id = #{id}")
+    int updateCounts(@Param("id") long id,
+                     @Param("chunkCount") int chunkCount,
+                     @Param("tokenCount") int tokenCount);
+
+    /** DRAFT → IN_REVIEW；影响行数为 0 说明状态已被别人改过。 */
+    @Update("UPDATE kb_doc_version SET review_state = 'IN_REVIEW', submitted_by = #{userId}, "
+            + "submitted_at = #{now}, reject_note = NULL "
+            + "WHERE id = #{id} AND review_state = 'DRAFT'")
+    int markSubmitted(@Param("id") long id,
+                      @Param("userId") Long userId,
+                      @Param("now") LocalDateTime now);
+
+    /** IN_REVIEW → DRAFT（审阅人驳回，带驳回意见）。 */
+    @Update("UPDATE kb_doc_version SET review_state = 'DRAFT', reviewed_by = #{userId}, "
+            + "reviewed_at = #{now}, reject_note = #{note} "
+            + "WHERE id = #{id} AND review_state = 'IN_REVIEW'")
+    int markRejected(@Param("id") long id,
+                     @Param("userId") Long userId,
+                     @Param("now") LocalDateTime now,
+                     @Param("note") String note);
+
+    /** IN_REVIEW → DRAFT，不带驳回意见（内容被编辑后自动打回）。 */
+    @Update("UPDATE kb_doc_version SET review_state = 'DRAFT' "
+            + "WHERE id = #{id} AND review_state = 'IN_REVIEW'")
+    int demoteToDraft(@Param("id") long id);
+
+    /**
+     * IN_REVIEW → PUBLISHED。
+     *
+     * <p>同时清空 {@code reject_note}：上一次的驳回意见留在发布行上会误导后来人。
+     * {@code published_at} 是 {@code chk_kbdv_state} 的必填项（PUBLISHED 必须有发布时间）。
+     */
+    @Update("UPDATE kb_doc_version SET review_state = 'PUBLISHED', reviewed_by = #{userId}, "
+            + "reviewed_at = #{now}, published_at = #{now}, reject_note = NULL, "
+            + "effective_from = IFNULL(effective_from, #{now}) "
+            + "WHERE id = #{id} AND review_state = 'IN_REVIEW'")
+    int markPublished(@Param("id") long id,
+                      @Param("userId") Long userId,
+                      @Param("now") LocalDateTime now);
+
+    /** PUBLISHED → ARCHIVED（下架），只对指定版本生效。 */
+    @Update("UPDATE kb_doc_version SET review_state = 'ARCHIVED', effective_to = #{now} "
+            + "WHERE id = #{id} AND review_state = 'PUBLISHED'")
+    int markArchived(@Param("id") long id, @Param("now") LocalDateTime now);
+
+    /**
+     * 文档类别（MEDICAL / PRODUCT）——PG 侧 {@code kb_chunk_vec.category} 的 CHECK 只认这两个值。
+     *
+     * <p>管道在步⑤ 组装 {@code KbVector} 时需要它；管理端现在有 {@code KbDocMapper} 了，
+     * 但这条留着不动：管道不该为了一个类别去依赖整个文档实体。
+     */
+    @Select("SELECT category FROM kb_doc WHERE id = #{docId}")
+    String selectCategory(@Param("docId") long docId);
+}

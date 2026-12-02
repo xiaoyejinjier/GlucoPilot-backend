@@ -1,6 +1,6 @@
 package com.threadfit.glucopilot.ai.business.kb.index.mq;
 
-import com.threadfit.glucopilot.ai.business.kb.index.mapper.KbIndexTaskMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbIndexTaskMapper;
 import com.threadfit.glucopilot.common.mq.job.JobEnvelope;
 import com.threadfit.glucopilot.common.mq.job.JobReconcileSource;
 import com.threadfit.glucopilot.common.mq.job.JobTypes;

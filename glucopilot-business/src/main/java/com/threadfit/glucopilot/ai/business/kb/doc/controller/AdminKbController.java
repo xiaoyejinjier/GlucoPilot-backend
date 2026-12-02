@@ -1,0 +1,135 @@
+package com.threadfit.glucopilot.ai.business.kb.doc.controller;
+
+import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
+import com.threadfit.glucopilot.ai.business.kb.doc.service.KbDocumentService;
+import com.threadfit.glucopilot.common.api.ApiResponse;
+import com.ruoyi.common.utils.SecurityUtils;
+
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import lombok.RequiredArgsConstructor;
+
+/**
+ * 管理端「AI 知识库」（最小闭环：上传 → 解析预览 → 提交 → 审阅 → 发布入库）。
+ *
+ * <h2>三个权限点为什么这样切</h2>
+ * <ul>
+ *   <li>{@code ai:kb:view}：看列表与预览——只读，能看到原文与医学表述，但改不了；</li>
+ *   <li>{@code ai:kb:manage}：建文档、传版本、解析、块级修订、提交——"写内容"；</li>
+ *   <li>{@code ai:kb:admin}：通过/驳回/发布/下架——"决定对外可见"。这一档不给运营，
+ *       因为发布是唯一让内容进入检索面的动作。</li>
+ * </ul>
+ * 权限点只回答"你有没有资格做这个动作"；"提交人 ≠ 审阅人"是业务约束，在服务层校验，
+ * 两者正交，谁也替代不了谁。
+ *
+ * <h2>为什么上传是两步（凭证 + 建版本）</h2>
+ * 30MB 的 PDF 不走应用进程：前端拿预签名 URL 直传对象存储，再把 {@code storageKey} 交回来。
+ * 这样应用只做"校验对象存在 + 算 sha256 + 建版本行"，不需要为上传配置 multipart 上限与临时目录。
+ */
+@RestController
+@RequestMapping("/admin/v1/ai/kb/docs")
+@RequiredArgsConstructor
+public class AdminKbController {
+
+    private final KbDocumentService service;
+
+    @GetMapping
+    @PreAuthorize("@ss.hasPermi('ai:kb:view')")
+    public ApiResponse<KbDocumentService.KbDocPage> list(
+            @RequestParam(required = false) String category,
+            @RequestParam(required = false) String riskLevel,
+            @RequestParam(required = false) String reviewState,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        return ApiResponse.ok(service.list(category, riskLevel, reviewState, keyword, pageNum, pageSize));
+    }
+
+    @PostMapping
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<Long> create(@RequestBody KbDocDtos.DocumentForm form) {
+        return ApiResponse.ok(service.create(form, SecurityUtils.getUserId()));
+    }
+
+    @GetMapping("/{docId}")
+    @PreAuthorize("@ss.hasPermi('ai:kb:view')")
+    public ApiResponse<KbDocDtos.DocDetail> detail(@PathVariable long docId) {
+        return ApiResponse.ok(service.detail(docId));
+    }
+
+    @PostMapping("/{docId}/upload-credential")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<KbDocDtos.UploadCredentialVo> uploadCredential(
+            @PathVariable long docId,
+            @RequestParam String fileName,
+            @RequestParam long sizeBytes) {
+        return ApiResponse.ok(service.uploadCredential(docId, fileName, sizeBytes, SecurityUtils.getUserId()));
+    }
+
+    @PostMapping("/{docId}/versions")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<KbDocDtos.VersionRow> createVersion(@PathVariable long docId,
+                                                           @RequestBody KbDocDtos.VersionForm form) {
+        return ApiResponse.ok(service.createVersion(docId, form, SecurityUtils.getUserId()));
+    }
+
+    @PostMapping("/{docId}/versions/{docVersion}/parse")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<KbDocDtos.PreviewVo> parse(@PathVariable long docId, @PathVariable int docVersion) {
+        return ApiResponse.ok(service.parse(docId, docVersion, SecurityUtils.getUserId()));
+    }
+
+    @GetMapping("/{docId}/versions/{docVersion}/parse/preview")
+    @PreAuthorize("@ss.hasPermi('ai:kb:view')")
+    public ApiResponse<KbDocDtos.PreviewVo> preview(@PathVariable long docId,
+                                                    @PathVariable int docVersion,
+                                                    @RequestParam(defaultValue = "0") int offset,
+                                                    @RequestParam(defaultValue = "50") int limit,
+                                                    @RequestParam(required = false) String q) {
+        return ApiResponse.ok(service.preview(docId, docVersion, offset, limit, q));
+    }
+
+    @PutMapping("/{docId}/versions/{docVersion}/block-edits")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<KbDocDtos.EditResult> editBlocks(@PathVariable long docId,
+                                                        @PathVariable int docVersion,
+                                                        @RequestBody KbDocDtos.EditForm form) {
+        return ApiResponse.ok(service.editBlocks(docId, docVersion, form, SecurityUtils.getUserId()));
+    }
+
+    @GetMapping("/{docId}/versions/{docVersion}/chunks/preview")
+    @PreAuthorize("@ss.hasPermi('ai:kb:view')")
+    public ApiResponse<KbDocDtos.ChunkPreviewVo> chunkPreview(@PathVariable long docId,
+                                                              @PathVariable int docVersion,
+                                                              @RequestParam(defaultValue = "20") int limit) {
+        return ApiResponse.ok(service.chunkPreview(docId, docVersion, limit));
+    }
+
+    @PostMapping("/{docId}/versions/{docVersion}/submit")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<KbDocDtos.VersionRow> submit(@PathVariable long docId, @PathVariable int docVersion) {
+        return ApiResponse.ok(service.submit(docId, docVersion, SecurityUtils.getUserId()));
+    }
+
+    @PostMapping("/{docId}/versions/{docVersion}/review")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    public ApiResponse<KbDocDtos.VersionRow> review(@PathVariable long docId,
+                                                    @PathVariable int docVersion,
+                                                    @RequestBody KbDocDtos.ReviewForm form) {
+        return ApiResponse.ok(service.review(docId, docVersion, form, SecurityUtils.getUserId()));
+    }
+
+    @PostMapping("/{docId}/versions/{docVersion}/archive")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    public ApiResponse<KbDocDtos.VersionRow> archive(@PathVariable long docId, @PathVariable int docVersion) {
+        return ApiResponse.ok(service.archive(docId, docVersion, SecurityUtils.getUserId()));
+    }
+}

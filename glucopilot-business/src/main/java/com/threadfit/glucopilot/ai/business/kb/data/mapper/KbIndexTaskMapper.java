@@ -1,7 +1,7 @@
-package com.threadfit.glucopilot.ai.business.kb.index.mapper;
+package com.threadfit.glucopilot.ai.business.kb.data.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.threadfit.glucopilot.ai.business.kb.index.entity.KbIndexTask;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbIndexTask;
 
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;

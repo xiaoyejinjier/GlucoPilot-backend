@@ -1,4 +1,4 @@
-package com.threadfit.glucopilot.ai.business.kb.index.entity;
+package com.threadfit.glucopilot.ai.business.kb.data.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;

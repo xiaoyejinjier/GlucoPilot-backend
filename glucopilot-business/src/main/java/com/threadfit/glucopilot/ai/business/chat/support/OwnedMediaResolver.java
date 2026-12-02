@@ -65,6 +65,8 @@ public class OwnedMediaResolver {
             case ARTICLE_VIDEO -> "文章视频";
             case CONSULTATION_IMAGE -> "问诊图片";
             case HOSPITAL_RECORD -> "医院单据图片";
+            // 知识库文档不进对话上下文，这里只是让 switch 保持穷尽（新增业务类型时编译期提醒）
+            case KB_DOCUMENT -> "知识库文档";
         };
     }
 }

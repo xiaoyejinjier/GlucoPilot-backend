@@ -1,0 +1,672 @@
+package com.threadfit.glucopilot.ai.business.kb.doc.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.threadfit.glucopilot.ai.business.kb.chunk.ChunkOptions;
+import com.threadfit.glucopilot.ai.business.kb.chunk.DraftChunk;
+import com.threadfit.glucopilot.ai.business.kb.chunk.SectionChunker;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDoc;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDocVersion;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbIndexTask;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbMedicalTerm;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbIndexTaskMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbMedicalTermMapper;
+import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
+import com.threadfit.glucopilot.ai.business.kb.doc.service.KbDocumentService;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.BlockEditValidator;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.KbBlockCodec;
+import com.threadfit.glucopilot.ai.business.kb.index.mq.KbIndexJobs;
+import com.threadfit.glucopilot.ai.business.kb.index.support.KbDocumentSource;
+import com.threadfit.glucopilot.ai.business.kb.parse.Block;
+import com.threadfit.glucopilot.ai.business.kb.parse.DocumentFormat;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParseSource;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParseStats;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParseWarning;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParsedDocument;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParserRegistry;
+import com.threadfit.glucopilot.ai.business.kb.parse.TextNormalizer;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorStore;
+import com.threadfit.glucopilot.common.api.ErrorCode;
+import com.threadfit.glucopilot.common.audit.OpsAuditRecorder;
+import com.threadfit.glucopilot.common.enums.CodeEnum.MediaBizType;
+import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.file.storage.ObjectStorageService;
+import com.threadfit.glucopilot.file.vo.FileVos;
+
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 知识库管理端的实现。
+ *
+ * <h2>三处刻意"不做"</h2>
+ * <ol>
+ *   <li><b>没有整篇保存</b>：正文只能通过块级修订改（{@link BlockEditValidator}），
+ *       否则"审核签字的内容"与"最终入库的内容"会脱钩；</li>
+ *   <li><b>没有删除文档</b>：下线用 {@link #archive}，行保留，引用不悬空；</li>
+ *   <li><b>没有同步建索引</b>：发布只写 {@code kb_index_task} + 投递 MQ，
+ *       索引慢（几十秒）不能拖住运营的点击，失败有补扫与重投兜底。</li>
+ * </ol>
+ *
+ * <h2>解析预览的 stats/warnings 是"那一次解析的产物"</h2>
+ * {@code blocks_json} 只存块序列；{@code warnings}（页脚被剔除、启发式标题…）不入库，
+ * 只在"点解析"的那次响应里返回——它描述的是"这次怎么解析的"，而不是"内容是什么"。
+ * 重新打开预览时 stats 按当前块现算（块可能已被人改过），因此不会撒谎。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class KbDocumentServiceImpl implements KbDocumentService {
+
+    private static final Set<String> CATEGORIES = Set.of("MEDICAL", "PRODUCT");
+
+    private static final Set<String> RISK_LEVELS = Set.of("L1", "L2", "L3");
+
+    private static final Set<String> EDITABLE_STATES = Set.of("DRAFT", "IN_REVIEW");
+
+    private static final int MAX_TITLE_CHARS = 200;
+
+    private static final int PREVIEW_MAX_LIMIT = 200;
+
+    /** 单篇文档能接受的原文上限与解析器保持一致（30MB）。 */
+    private static final long MAX_FILE_BYTES = ParserRegistry.MAX_BYTES;
+
+    private static final DateTimeFormatter CODE_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
+
+    private final KbDocMapper docMapper;
+
+    private final KbDocVersionMapper versionMapper;
+
+    private final KbIndexTaskMapper taskMapper;
+
+    private final KbMedicalTermMapper termMapper;
+
+    private final ParserRegistry parserRegistry;
+
+    private final KbBlockCodec blockCodec;
+
+    private final BlockEditValidator editValidator;
+
+    private final SectionChunker sectionChunker;
+
+    private final KbDocumentSource documentSource;
+
+    private final ObjectStorageService objectStorage;
+
+    private final KbVectorStore vectorStore;
+
+    private final KbIndexJobs indexJobs;
+
+    private final OpsAuditRecorder audit;
+
+    @Override
+    public KbDocPage list(String category, String riskLevel, String reviewState, String keyword, int pageNum,
+                          int pageSize) {
+        int safePageNum = Math.max(pageNum, 1);
+        int safePageSize = Math.min(Math.max(pageSize, 1), 100);
+        var wrapper = Wrappers.lambdaQuery(KbDoc.class)
+                .eq(StringUtils.hasText(category), KbDoc::getCategory, upper(category))
+                .eq(StringUtils.hasText(riskLevel), KbDoc::getRiskLevel, upper(riskLevel))
+                .and(StringUtils.hasText(keyword), w -> w
+                        .like(KbDoc::getTitle, keyword.trim())
+                        .or().like(KbDoc::getDocCode, keyword.trim()))
+                .orderByDesc(KbDoc::getGmtModified);
+        if (StringUtils.hasText(reviewState)) {
+            // 只按"最新版本"的状态筛：历史版本的状态不代表这篇文档现在处在哪一步。
+            wrapper.apply("EXISTS (SELECT 1 FROM kb_doc_version v WHERE v.doc_id = kb_doc.id "
+                    + "AND v.review_state = {0} AND v.doc_version = "
+                    + "(SELECT MAX(v2.doc_version) FROM kb_doc_version v2 WHERE v2.doc_id = kb_doc.id))",
+                    upper(reviewState));
+        }
+        Page<KbDoc> page = docMapper.selectPage(new Page<>(safePageNum, safePageSize), wrapper);
+        List<KbDoc> docs = page.getRecords();
+        if (docs.isEmpty()) {
+            return new KbDocPage(safePageNum, safePageSize, page.getTotal(), List.of());
+        }
+        List<Long> ids = docs.stream().map(KbDoc::getId).toList();
+        Map<Long, KbDocVersion> latest = new HashMap<>();
+        for (KbDocVersion version : versionMapper.listByDocs(ids)) {
+            // listByDocs 按 doc_id / doc_version DESC 排序，第一次见到的就是最新版本
+            latest.putIfAbsent(version.getDocId(), version);
+        }
+        List<KbDocDtos.DocRow> rows = new ArrayList<>(docs.size());
+        for (KbDoc doc : docs) {
+            rows.add(toDocRow(doc, latest.get(doc.getId())));
+        }
+        return new KbDocPage(safePageNum, safePageSize, page.getTotal(), rows);
+    }
+
+    @Override
+    public KbDocDtos.DocDetail detail(long docId) {
+        KbDoc doc = requireDoc(docId);
+        List<KbDocVersion> versions = versionMapper.listByDoc(docId);
+        List<KbDocDtos.VersionRow> rows = new ArrayList<>(versions.size());
+        for (KbDocVersion version : versions) {
+            rows.add(toVersionRow(version));
+        }
+        return new KbDocDtos.DocDetail(toDocRow(doc, versions.isEmpty() ? null : versions.get(0)),
+                doc.getRemark(), rows);
+    }
+
+    @Override
+    public long create(KbDocDtos.DocumentForm form, Long operatorId) {
+        if (form == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请求体不能为空");
+        }
+        String category = upper(form.category());
+        if (category == null || !CATEGORIES.contains(category)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "category 只能是 MEDICAL 或 PRODUCT");
+        }
+        String riskLevel = upper(form.riskLevel());
+        if (riskLevel == null) {
+            riskLevel = "L2";
+        }
+        if (!RISK_LEVELS.contains(riskLevel)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "riskLevel 只能是 L1 / L2 / L3");
+        }
+        String title = trim(form.title());
+        if (title == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "标题必填");
+        }
+        if (title.length() > MAX_TITLE_CHARS) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "标题不能超过 " + MAX_TITLE_CHARS + " 字");
+        }
+        String docCode = trim(form.docCode());
+        if (docCode == null) {
+            docCode = "KB-" + LocalDateTime.now().format(CODE_DATE) + "-"
+                    + Long.toHexString(System.nanoTime()).substring(6).toUpperCase(Locale.ROOT);
+        } else if (docCode.length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "文档编码不能超过 64 字符");
+        }
+        if (docMapper.countByDocCodeIncludeDeleted(docCode) > 0) {
+            throw new BizException(ErrorCode.CONFLICT, "文档编码已存在：" + docCode);
+        }
+        KbDoc doc = new KbDoc();
+        doc.setDocCode(docCode);
+        doc.setCategory(category);
+        doc.setTitle(title);
+        doc.setRiskLevel(riskLevel);
+        doc.setPriority(form.priority() == null ? 100 : form.priority());
+        doc.setRemark(trim(form.remark()));
+        doc.setCreatedBy(operatorId);
+        doc.setUpdatedBy(operatorId);
+        docMapper.insert(doc);
+        audit.record("kb", "kb_doc_create", "新建知识库文档", "kb_doc", doc.getId(),
+                "{\"category\":\"" + category + "\",\"riskLevel\":\"" + riskLevel + "\"}");
+        return doc.getId();
+    }
+
+    @Override
+    public KbDocDtos.UploadCredentialVo uploadCredential(long docId, String fileName, long sizeBytes,
+                                                         Long operatorId) {
+        requireDoc(docId);
+        String ext = extensionOf(fileName);
+        if (ext == null || DocumentFormat.byExtension(ext).isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "只支持 " + String.join(" / ", DocumentFormat.allExtensions()) + " 格式");
+        }
+        if (sizeBytes <= 0 || sizeBytes > MAX_FILE_BYTES) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "文件大小需在 1 字节到 " + (MAX_FILE_BYTES / 1024 / 1024) + "MB 之间");
+        }
+        FileVos.UploadCredential credential = objectStorage.createUploadCredential(
+                MediaBizType.KB_DOCUMENT, ext, sizeBytes, operatorId);
+        return new KbDocDtos.UploadCredentialVo(credential.getStorageKey(), credential.getUploadUrl(),
+                credential.getExpireIn() == null ? ObjectStorageService.EXPIRE_SECONDS
+                        : credential.getExpireIn().intValue());
+    }
+
+    @Override
+    public KbDocDtos.VersionRow createVersion(long docId, KbDocDtos.VersionForm form, Long operatorId) {
+        requireDoc(docId);
+        if (form == null || !StringUtils.hasText(form.storageKey())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "storageKey 必填（先上传取凭证再回传对象 key）");
+        }
+        String storageKey = form.storageKey().trim();
+        if (!objectStorage.objectExists(storageKey)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "对象不存在或尚未上传完成：" + storageKey);
+        }
+        long size = objectStorage.objectSize(storageKey);
+        if (size <= 0 || size > MAX_FILE_BYTES) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "文件大小不合法：" + size);
+        }
+        String ext = extensionOf(form.fileName() != null ? form.fileName() : storageKey);
+        if (ext == null || DocumentFormat.byExtension(ext).isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "无法从文件名判断格式，请带上 fileName");
+        }
+        String hash = sha256(storageKey, size);
+        KbDocVersion existing = versionMapper.selectByContentHash(docId, hash);
+        if (existing != null) {
+            // 同内容重复上传不是错误：直接指回已有版本，避免同一份内容产生两个"第 N 版"
+            log.info("知识库内容未变化，复用已有版本 docId={} version={}", docId, existing.getDocVersion());
+            return toVersionRow(versionMapper.selectFull(docId, existing.getDocVersion()));
+        }
+        Integer max = versionMapper.selectMaxDocVersion(docId);
+        int next = max == null ? 1 : max + 1;
+        KbDocVersion version = new KbDocVersion();
+        version.setDocId(docId);
+        version.setDocVersion(next);
+        version.setSourceType("UPLOAD");
+        version.setStorageKey(storageKey);
+        version.setFileType(ext);
+        version.setFileSize(size);
+        version.setContentHash(hash);
+        version.setChunkCount(0);
+        version.setTokenCount(0);
+        version.setReviewState("DRAFT");
+        version.setParsedRevision(0);
+        version.setEdited(0);
+        version.setAppVersionLabel(trim(form.appVersionLabel()));
+        version.setCreatedBy(operatorId);
+        versionMapper.insert(version);
+        audit.record("kb", "kb_version_create", "上传知识库文档版本", "kb_doc_version", version.getId(),
+                "{\"docId\":" + docId + ",\"docVersion\":" + next + ",\"fileType\":\"" + ext + "\"}");
+        return toVersionRow(versionMapper.selectFull(docId, next));
+    }
+
+    @Override
+    public KbDocDtos.PreviewVo parse(long docId, int docVersion, Long operatorId) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        requireEditable(version);
+        if (!StringUtils.hasText(version.getStorageKey())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该版本没有原文对象，无法解析");
+        }
+        byte[] bytes = documentSource.load(version);
+        DocumentFormat format = DocumentFormat.byExtension(version.getFileType())
+                .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST,
+                        "无法识别格式：" + version.getFileType()));
+        String fileName = "kb-" + docId + "-v" + docVersion + "." + version.getFileType();
+        String mediaType = format.mediaTypes().isEmpty() ? null : format.mediaTypes().get(0);
+        ParsedDocument document = parserRegistry.parse(new ParseSource(bytes, fileName, mediaType));
+        List<Block> blocks = document.blocks();
+        String json = blockCodec.toJson(blocks);
+        int updated = versionMapper.updateParseResult(version.getId(), json, LocalDateTime.now(), operatorId,
+                version.getParsedRevision() == null ? 0 : version.getParsedRevision());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "这个版本刚被其他人重新解析过，请刷新后再试");
+        }
+        audit.record("kb", "kb_version_parse", "解析知识库文档", "kb_doc_version", version.getId(),
+                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"blocks\":" + blocks.size() + "}");
+        return toPreview(document.title(), format.name(), version.getParsedRevision() + 1, false,
+                document.stats(), document.warnings(), blocks, 0, 50, null);
+    }
+
+    @Override
+    public KbDocDtos.PreviewVo preview(long docId, int docVersion, int offset, int limit, String keyword) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        List<Block> blocks = blockCodec.fromJson(version.getBlocksJson());
+        if (blocks.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该版本还没有解析结果，请先点「解析」");
+        }
+        String title = firstHeading(blocks);
+        return toPreview(title, formatNameOf(version), version.getParsedRevision(), isEdited(version),
+                statsOf(blocks), List.of(), blocks, offset, limit, keyword);
+    }
+
+    @Override
+    public KbDocDtos.EditResult editBlocks(long docId, int docVersion, KbDocDtos.EditForm form, Long operatorId) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        requireEditable(version);
+        if (form == null || form.baseRevision() == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请带上 baseRevision（预览里返回的 revision）");
+        }
+        if (!form.baseRevision().equals(version.getParsedRevision())) {
+            throw new BizException(ErrorCode.CONFLICT, "内容已被其他人修改（当前修订号 "
+                    + version.getParsedRevision() + "），请刷新后再改");
+        }
+        BlockEditValidator.requireReason(form.reason());
+        List<Block> blocks = blockCodec.fromJson(version.getBlocksJson());
+        if (blocks.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该版本还没有解析结果，请先点「解析」");
+        }
+        String riskLevel = docMapper.selectRiskLevelById(docId);
+        List<KbMedicalTerm> terms = termMapper.selectEnabled();
+        BlockEditValidator.Outcome outcome = editValidator.apply(blocks, form.ops(), riskLevel, terms,
+                Boolean.TRUE.equals(form.confirmLargeChange()));
+        String json = blockCodec.toJson(outcome.blocks());
+        LocalDateTime now = LocalDateTime.now();
+        int updated = versionMapper.updateBlocks(version.getId(), json, now, operatorId, form.baseRevision());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "内容已被其他人修改，请刷新后再改");
+        }
+        boolean autoDemoted = false;
+        if ("IN_REVIEW".equals(version.getReviewState())) {
+            // 审阅人看到的必须是最新内容：内容一改就退回草稿重新走提交
+            autoDemoted = versionMapper.demoteToDraft(version.getId()) > 0;
+        }
+        audit.record("kb", "kb_version_edit", "块级修订知识库文档", "kb_doc_version", version.getId(),
+                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"changed\":" + outcome.changed()
+                        + ",\"reason\":\"" + escape(form.reason().trim()) + "\"}");
+        int revision = form.baseRevision() + 1;
+        return new KbDocDtos.EditResult(revision, outcome.changed(), autoDemoted, outcome.charCount(),
+                outcome.blocks().size(), outcome.warning());
+    }
+
+    @Override
+    public KbDocDtos.ChunkPreviewVo chunkPreview(long docId, int docVersion, int limit) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        List<Block> blocks = blockCodec.fromJson(version.getBlocksJson());
+        if (blocks.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该版本还没有解析结果，请先点「解析」");
+        }
+        List<DraftChunk> chunks = sectionChunker.chunk(blocks, ChunkOptions.defaults());
+        int totalTokens = 0;
+        for (DraftChunk chunk : chunks) {
+            totalTokens += chunk.tokenEstimate();
+        }
+        int max = Math.min(Math.max(limit, 1), PREVIEW_MAX_LIMIT);
+        List<KbDocDtos.ChunkVo> rows = new ArrayList<>();
+        String warning = null;
+        for (DraftChunk chunk : chunks) {
+            if (chunk.warning() != null && warning == null) {
+                warning = chunk.warning();
+            }
+            if (rows.size() >= max) {
+                continue;
+            }
+            rows.add(new KbDocDtos.ChunkVo(chunk.chunkIndex(), chunk.headingPath(), chunk.tokenEstimate(),
+                    chunk.charCount(), chunk.strategy() == null ? null : chunk.strategy().name(),
+                    preview(chunk.content(), 80)));
+        }
+        return new KbDocDtos.ChunkPreviewVo(chunks.size(), totalTokens, rows, warning);
+    }
+
+    @Override
+    public KbDocDtos.VersionRow submit(long docId, int docVersion, Long operatorId) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        if (!"DRAFT".equals(version.getReviewState())) {
+            throw new BizException(ErrorCode.CONFLICT, "只有草稿可以提交审阅（当前 " + version.getReviewState() + "）");
+        }
+        if (!StringUtils.hasText(version.getBlocksJson())) {
+            throw new BizException(ErrorCode.UNPROCESSABLE, "请先解析并确认解析结果，再提交审阅");
+        }
+        int updated = versionMapper.markSubmitted(version.getId(), operatorId, LocalDateTime.now());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
+        }
+        audit.record("kb", "kb_version_submit", "提交知识库文档审阅", "kb_doc_version", version.getId(),
+                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + "}");
+        return toVersionRow(versionMapper.selectFull(docId, docVersion));
+    }
+
+    @Override
+    public KbDocDtos.VersionRow review(long docId, int docVersion, KbDocDtos.ReviewForm form, Long operatorId) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        if (!"IN_REVIEW".equals(version.getReviewState())) {
+            throw new BizException(ErrorCode.CONFLICT, "只有待审阅的版本可以审阅（当前 " + version.getReviewState() + "）");
+        }
+        if (operatorId != null && operatorId.equals(version.getSubmittedBy())) {
+            // 自己写、自己批等于没有审阅；这条约束在服务层，权限点管不了
+            throw new BizException(ErrorCode.FORBIDDEN, "不能审阅自己提交的文档，请换一个人复核");
+        }
+        boolean approve = form != null && Boolean.TRUE.equals(form.approve());
+        LocalDateTime now = LocalDateTime.now();
+        if (!approve) {
+            String note = form == null ? null : trim(form.note());
+            if (note == null || note.length() < BlockEditValidator.MIN_REASON_CHARS) {
+                throw new BizException(ErrorCode.UNPROCESSABLE,
+                        "驳回必须写明原因（至少 " + BlockEditValidator.MIN_REASON_CHARS + " 个字）");
+            }
+            if (versionMapper.markRejected(version.getId(), operatorId, now, note) == 0) {
+                throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
+            }
+            audit.record("kb", "kb_version_reject", "驳回知识库文档", "kb_doc_version", version.getId(),
+                    "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + "}");
+            return toVersionRow(versionMapper.selectFull(docId, docVersion));
+        }
+        if (version.getParsedRevision() == null || !StringUtils.hasText(version.getBlocksJson())) {
+            throw new BizException(ErrorCode.UNPROCESSABLE, "该版本没有解析结果，不能发布");
+        }
+        if (versionMapper.markPublished(version.getId(), operatorId, now) == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
+        }
+        // 发布 → 建索引任务 → 投递 MQ；索引慢，不能拖住这次点击
+        KbIndexTask task = new KbIndexTask();
+        task.setDocId(docId);
+        task.setDocVersion(docVersion);
+        task.setParsedRevision(version.getParsedRevision());
+        task.setTaskType("INDEX");
+        task.setStatus("PENDING");
+        task.setAttempt(0);
+        task.setMaxAttempt(3);
+        task.setCreatedBy(operatorId);
+        taskMapper.insert(task);
+        boolean dispatched = indexJobs.publish(task.getId(), docId, docVersion, "publish");
+        audit.record("kb", "kb_version_publish", "发布知识库文档", "kb_doc_version", version.getId(),
+                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"taskId\":" + task.getId()
+                        + ",\"dispatched\":" + dispatched + "}");
+        return toVersionRow(versionMapper.selectFull(docId, docVersion));
+    }
+
+    @Override
+    public KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId) {
+        KbDocVersion version = requireVersionFull(docId, docVersion);
+        if (!"PUBLISHED".equals(version.getReviewState())) {
+            throw new BizException(ErrorCode.CONFLICT, "只有已发布的版本可以下架（当前 " + version.getReviewState() + "）");
+        }
+        if (versionMapper.markArchived(version.getId(), LocalDateTime.now()) == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
+        }
+        boolean purged = true;
+        try {
+            // 先把检索面摘掉，再让状态生效失败也没关系：状态错了能重下架，向量留着就是"已下架还能被查到"
+            vectorStore.deleteByDoc(docId);
+        } catch (RuntimeException e) {
+            purged = false;
+            log.warn("下架后清理向量失败，需人工重试 docId={} version={}", docId, docVersion, e);
+        }
+        audit.record("kb", "kb_version_archive", "下架知识库文档", "kb_doc_version", version.getId(),
+                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"vectorPurged\":" + purged + "}");
+        return toVersionRow(versionMapper.selectFull(docId, docVersion));
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private KbDoc requireDoc(long docId) {
+        KbDoc doc = docMapper.selectById(docId);
+        if (doc == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "文档不存在：" + docId);
+        }
+        return doc;
+    }
+
+    private KbDocVersion requireVersionFull(long docId, int docVersion) {
+        KbDocVersion version = versionMapper.selectFull(docId, docVersion);
+        if (version == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "版本不存在：" + docId + " / v" + docVersion);
+        }
+        return version;
+    }
+
+    /** 已发布/已下架的内容一律不能就地改：审核签字的内容改了就必须重新审。 */
+    private void requireEditable(KbDocVersion version) {
+        if (!EDITABLE_STATES.contains(version.getReviewState())) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "已发布或已下架的内容不能直接修改，请新建草稿版本");
+        }
+    }
+
+    private KbDocDtos.DocRow toDocRow(KbDoc doc, KbDocVersion latest) {
+        return new KbDocDtos.DocRow(doc.getId(), doc.getDocCode(), doc.getCategory(), doc.getTitle(),
+                doc.getRiskLevel(), doc.getPriority(),
+                latest == null ? null : latest.getDocVersion(),
+                latest == null ? null : latest.getReviewState(),
+                latest == null ? null : latest.getChunkCount(),
+                latest == null ? null : latest.getTokenCount(),
+                doc.getGmtModified() == null ? doc.getGmtCreate() : doc.getGmtModified());
+    }
+
+    private KbDocDtos.VersionRow toVersionRow(KbDocVersion version) {
+        if (version == null) {
+            return null;
+        }
+        return new KbDocDtos.VersionRow(version.getDocVersion(), version.getReviewState(), version.getSourceType(),
+                version.getFileType(), version.getFileSize(), version.getChunkCount(), version.getTokenCount(),
+                version.getParsedRevision(), StringUtils.hasText(version.getBlocksJson()), isEdited(version),
+                version.getSubmittedAt(), version.getReviewedAt(), version.getPublishedAt(),
+                version.getRejectNote(), version.getGmtCreate());
+    }
+
+    private KbDocDtos.PreviewVo toPreview(String title, String format, int revision, boolean edited,
+                                          ParseStats stats, List<ParseWarning> warnings, List<Block> blocks,
+                                          int offset, int limit, String keyword) {
+        int max = Math.min(Math.max(limit, 1), PREVIEW_MAX_LIMIT);
+        int from = Math.max(offset, 0);
+        String needle = keyword == null ? null : keyword.trim().toLowerCase(Locale.ROOT);
+        List<KbDocDtos.BlockVo> rows = new ArrayList<>();
+        List<KbDocDtos.OutlineNode> outline = new ArrayList<>();
+        int total = 0;
+        for (int i = 0; i < blocks.size(); i++) {
+            Block block = blocks.get(i);
+            String text = textOf(block);
+            if (block instanceof Block.Heading heading) {
+                outline.add(new KbDocDtos.OutlineNode(heading.level(), heading.text(), heading.pageNum(), i));
+            }
+            if (needle != null && !needle.isEmpty() && !text.toLowerCase(Locale.ROOT).contains(needle)) {
+                continue;
+            }
+            int position = total++;
+            if (position < from || rows.size() >= max) {
+                continue;
+            }
+            rows.add(new KbDocDtos.BlockVo(i, KbBlockCodec.typeOf(block), levelOf(block), pageOf(block), text,
+                    preview(text, 120), text.codePointCount(0, text.length()), true, edited));
+        }
+        return new KbDocDtos.PreviewVo(revision, edited, LocalDateTime.now(), title, format, stats, warnings,
+                rows, total, from + rows.size() < total, outline);
+    }
+
+    /** 按当前块现算 stats：块被改过之后，解析时那份 stats 就不再成立。 */
+    private ParseStats statsOf(List<Block> blocks) {
+        int headings = 0;
+        int chars = 0;
+        int pages = 0;
+        for (Block block : blocks) {
+            if (block instanceof Block.Heading) {
+                headings++;
+            }
+            String text = textOf(block);
+            chars += text.codePointCount(0, text.length());
+            pages = Math.max(pages, pageOf(block));
+        }
+        return new ParseStats(Math.max(pages, 1), headings, blocks.size(), chars, 0, false, 0, null,
+                TextNormalizer.VERSION, 0L);
+    }
+
+    private static String firstHeading(List<Block> blocks) {
+        for (Block block : blocks) {
+            if (block instanceof Block.Heading heading && StringUtils.hasText(heading.text())) {
+                return heading.text();
+            }
+        }
+        return "";
+    }
+
+    private static String formatNameOf(KbDocVersion version) {
+        return DocumentFormat.byExtension(version.getFileType()).map(Enum::name).orElse("UNKNOWN");
+    }
+
+    private static boolean isEdited(KbDocVersion version) {
+        return version.getEdited() != null && version.getEdited() == 1;
+    }
+
+    private static Integer levelOf(Block block) {
+        return block instanceof Block.Heading heading ? heading.level() : null;
+    }
+
+    private static int pageOf(Block block) {
+        return switch (block) {
+            case Block.Heading h -> h.pageNum();
+            case Block.Paragraph p -> p.pageNum();
+            case Block.Table t -> t.pageNum();
+            case Block.Code c -> c.pageNum();
+            case Block.ImageRef i -> i.pageNum();
+            case Block.PageBreak b -> b.pageNum();
+        };
+    }
+
+    private static String textOf(Block block) {
+        return switch (block) {
+            case Block.Heading h -> nullToEmpty(h.text());
+            case Block.Paragraph p -> nullToEmpty(p.text());
+            case Block.Code c -> nullToEmpty(c.text());
+            case Block.Table t -> t.render();
+            case Block.ImageRef i -> "（图片：" + nullToEmpty(i.alt()) + "）";
+            case Block.PageBreak b -> "";
+        };
+    }
+
+    private static String preview(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String flat = text.replace('\n', ' ').strip();
+        if (flat.codePointCount(0, flat.length()) <= max) {
+            return flat;
+        }
+        int end = flat.offsetByCodePoints(0, max);
+        return flat.substring(0, end) + "…";
+    }
+
+    private static String extensionOf(String fileName) {
+        if (fileName == null) {
+            return null;
+        }
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) {
+            return null;
+        }
+        return fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    /** 流式算 sha256：30MB 原文不进堆内存（{@code openObject} 分片读）。 */
+    private String sha256(String storageKey, long size) {
+        try (InputStream in = objectStorage.openObject(storageKey, 0, size)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                digest.update(buffer, 0, read);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "读取对象失败，请确认上传已完成");
+        }
+    }
+
+    private static String upper(String value) {
+        return StringUtils.hasText(value) ? value.trim().toUpperCase(Locale.ROOT) : null;
+    }
+
+    private static String trim(String value) {
+        return StringUtils.hasText(value) ? value.trim() : null;
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String escape(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+}

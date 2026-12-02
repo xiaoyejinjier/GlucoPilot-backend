@@ -1,6 +1,6 @@
 package com.threadfit.glucopilot.ai.business.kb.index.support;
 
-import com.threadfit.glucopilot.ai.business.kb.index.entity.KbDocVersion;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDocVersion;
 import com.threadfit.glucopilot.ai.business.kb.parse.ParserRegistry;
 import com.threadfit.glucopilot.file.storage.ObjectStorageService;
 

@@ -21,6 +21,7 @@ public enum ErrorCode {
     CONFLICT(HttpStatus.CONFLICT, 40900, "冲突（唯一键、乐观锁、账号占用）"),
     NEED_RECOVER_CONFIRM(HttpStatus.CONFLICT, 40901, "账号处于注销冷静期，需确认恢复"),
     FEATURE_REMOVED(HttpStatus.GONE, 41000, "功能已下线"),
+    UNPROCESSABLE(HttpStatus.UNPROCESSABLE_ENTITY, 42200, "内容不满足业务规则（需人工确认或不允许修改）"),
     TOO_MANY_REQUESTS(HttpStatus.TOO_MANY_REQUESTS, 42901, "限流或登录锁定"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, 50000, "系统异常"),
     PAYMENT_UNAVAILABLE(HttpStatus.NOT_IMPLEMENTED, 50100, "支付宝沙箱尚未配置"),

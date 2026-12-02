@@ -1,0 +1,366 @@
+package com.threadfit.glucopilot.ai.business.kb.doc.service.impl;
+
+import com.threadfit.glucopilot.ai.business.kb.chunk.SectionChunker;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDocVersion;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbIndexTaskMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbMedicalTermMapper;
+import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.BlockEditValidator;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.KbBlockCodec;
+import com.threadfit.glucopilot.ai.business.kb.doc.support.MedicalTextGuard;
+import com.threadfit.glucopilot.ai.business.kb.index.mq.KbIndexJobs;
+import com.threadfit.glucopilot.ai.business.kb.index.support.KbDocumentSource;
+import com.threadfit.glucopilot.ai.business.kb.parse.DocumentParser;
+import com.threadfit.glucopilot.ai.business.kb.parse.ParserRegistry;
+import com.threadfit.glucopilot.ai.business.kb.parse.markdown.MarkdownDocumentParser;
+import com.threadfit.glucopilot.ai.business.kb.parse.txt.TxtDocumentParser;
+import com.threadfit.glucopilot.ai.business.kb.vector.InMemoryVectorStore;
+import com.threadfit.glucopilot.common.api.ErrorCode;
+import com.threadfit.glucopilot.common.audit.OpsAuditRecorder;
+import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.common.mybatis.MyBatisTestMappers;
+import com.threadfit.glucopilot.file.storage.ObjectStorageService;
+import com.threadfit.glucopilot.file.vo.FileVos;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 管理端最小闭环的状态机（H2 真库 + 真解析/真切片 + 假对象存储）。
+ *
+ * <h2>为什么用 H2 真库</h2>
+ * 闭环的正确性大半在几条条件 UPDATE 上：{@code markSubmitted} 只能从 DRAFT 出发、
+ * {@code updateBlocks} 要拿 {@code parsed_revision} 做乐观锁、{@code markPublished} 只能从 IN_REVIEW 出发。
+ * 把 Mapper mock 掉，这些"抢不到就 409"的语义一条都测不出来。
+ *
+ * <h2>为什么对象存储是假的</h2>
+ * 上传是"预签名直传"的两步流程，测试里没有 MinIO 也没有必要有：闭环的输入是
+ * "对象已存在 + 能读回字节"，所以只要桩住 {@code objectExists/objectSize/openObject} 三个方法。
+ */
+class KbDocumentFlowTest {
+
+    private static final long OPS_ID = 3001L;
+
+    private static final long DOCTOR_ID = 3002L;
+
+    private static final String STORAGE_KEY = "kb/2026/12/demo.md";
+
+    private JdbcTemplate jdbc;
+
+    private KbDocVersionMapper versionMapper;
+
+    private ObjectStorageService storage;
+
+    private KbIndexJobs indexJobs;
+
+    private KbDocumentServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        DriverManagerDataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:kb_doc_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+                "sa", "");
+        jdbc = new JdbcTemplate(ds);
+        createSchema();
+
+        KbDocMapper docMapper = MyBatisTestMappers.mapper(jdbc, KbDocMapper.class);
+        versionMapper = MyBatisTestMappers.mapper(jdbc, KbDocVersionMapper.class);
+        KbIndexTaskMapper taskMapper = MyBatisTestMappers.mapper(jdbc, KbIndexTaskMapper.class);
+        KbMedicalTermMapper termMapper = MyBatisTestMappers.mapper(jdbc, KbMedicalTermMapper.class);
+        seedTerms();
+
+        storage = mock(ObjectStorageService.class);
+        indexJobs = mock(KbIndexJobs.class);
+        OpsAuditRecorder audit = mock(OpsAuditRecorder.class);
+
+        byte[] bytes = markdown().getBytes(StandardCharsets.UTF_8);
+        when(storage.objectExists(anyString())).thenReturn(true);
+        when(storage.objectSize(anyString())).thenReturn((long) bytes.length);
+        when(storage.openObject(anyString(), anyLong(), anyLong()))
+                .thenAnswer(invocation -> new ByteArrayInputStream(bytes));
+        when(storage.createUploadCredential(any(), anyString(), anyLong(), anyLong()))
+                .thenReturn(FileVos.UploadCredential.builder()
+                        .uploadUrl("http://upload.test/" + STORAGE_KEY)
+                        .storageKey(STORAGE_KEY)
+                        .expireIn(900L)
+                        .build());
+
+        List<DocumentParser> parsers = List.of(new MarkdownDocumentParser(), new TxtDocumentParser());
+        service = new KbDocumentServiceImpl(docMapper, versionMapper, taskMapper, termMapper,
+                new ParserRegistry(parsers), new KbBlockCodec(),
+                new BlockEditValidator(new MedicalTextGuard()), new SectionChunker(),
+                new FakeDocumentSource(bytes), storage, new InMemoryVectorStore(), indexJobs, audit);
+    }
+
+    @Test
+    void fullPathParsesEditsSubmitsReviewsAndPublishes() {
+        long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-001", "MEDICAL", "糖尿病用药说明",
+                "L1", 10, "首版"), OPS_ID);
+
+        KbDocDtos.UploadCredentialVo credential =
+                service.uploadCredential(docId, "demo.md", 512, OPS_ID);
+        assertEquals(STORAGE_KEY, credential.storageKey());
+
+        KbDocDtos.VersionRow version = service.createVersion(docId,
+                new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+        assertEquals(1, version.docVersion());
+        assertEquals("DRAFT", version.reviewState());
+
+        KbDocDtos.PreviewVo preview = service.parse(docId, 1, OPS_ID);
+        assertTrue(preview.blocks().size() >= 3);
+        assertEquals(1, preview.revision());
+        // 标题块与正文块要分得开：Markdown 的 # 与 ## 都进了 outline
+        assertTrue(preview.outline().size() >= 2);
+
+        KbDocDtos.EditResult edit = service.editBlocks(docId, 1, new KbDocDtos.EditForm(
+                preview.revision(),
+                List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, "格列美脲 2mg，每日一次，早餐前服。", null, null)),
+                "修正标点", false), OPS_ID);
+        assertEquals(2, edit.revision());
+        assertEquals(1, edit.changed());
+        assertFalse(edit.autoDemoted());
+
+        KbDocDtos.ChunkPreviewVo chunks = service.chunkPreview(docId, 1, 20);
+        assertTrue(chunks.total() >= 1);
+        assertTrue(chunks.totalTokens() > 0);
+
+        assertEquals("IN_REVIEW", service.submit(docId, 1, OPS_ID).reviewState());
+
+        KbDocDtos.VersionRow published = service.review(docId, 1,
+                new KbDocDtos.ReviewForm(true, "内容无误"), DOCTOR_ID);
+        assertEquals("PUBLISHED", published.reviewState());
+
+        // 发布即落索引任务，并把任务投给 MQ（这条是"闭环接上管道"的唯一证据）
+        Integer tasks = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM kb_index_task WHERE doc_id = ? AND doc_version = 1 AND status = 'PENDING'",
+                Integer.class, docId);
+        assertEquals(1, tasks);
+        verify(indexJobs).publish(anyLong(), eq(docId), eq(1), eq("publish"));
+    }
+
+    @Test
+    void reviewerCannotApproveOwnSubmission() {
+        long docId = draftWithParsedVersion();
+
+        service.submit(docId, 1, OPS_ID);
+        BizException error = assertThrows(BizException.class,
+                () -> service.review(docId, 1, new KbDocDtos.ReviewForm(true, null), OPS_ID));
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        verify(indexJobs, never()).publish(anyLong(), any(), any(), anyString());
+    }
+
+    @Test
+    void rejectRequiresNoteAndKeepsDraftEditable() {
+        long docId = draftWithParsedVersion();
+
+        service.submit(docId, 1, OPS_ID);
+        assertThrows(BizException.class,
+                () -> service.review(docId, 1, new KbDocDtos.ReviewForm(false, "太短"), DOCTOR_ID));
+
+        KbDocDtos.VersionRow rejected = service.review(docId, 1,
+                new KbDocDtos.ReviewForm(false, "请补充禁忌症后再提交"), DOCTOR_ID);
+        assertEquals("DRAFT", rejected.reviewState());
+        assertEquals("请补充禁忌症后再提交", rejected.rejectNote());
+    }
+
+    @Test
+    void editingInReviewDemotesBackToDraft() {
+        long docId = draftWithParsedVersion();
+
+        service.submit(docId, 1, OPS_ID);
+        KbDocDtos.EditResult edit = service.editBlocks(docId, 1, new KbDocDtos.EditForm(
+                1, List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, "格列美脲 2mg，每日一次。", null, null)),
+                "补充用法", false), OPS_ID);
+
+        assertTrue(edit.autoDemoted());
+        assertEquals("DRAFT", service.detail(docId).versions().get(0).reviewState());
+    }
+
+    @Test
+    void publishedVersionCannotBeEdited() {
+        long docId = draftWithParsedVersion();
+
+        service.submit(docId, 1, OPS_ID);
+        service.review(docId, 1, new KbDocDtos.ReviewForm(true, null), DOCTOR_ID);
+
+        BizException error = assertThrows(BizException.class, () -> service.editBlocks(docId, 1,
+                new KbDocDtos.EditForm(1, List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, "改一下", null, null)),
+                        "改一下", false), OPS_ID));
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+    }
+
+    @Test
+    void staleRevisionIsRejected() {
+        long docId = draftWithParsedVersion();
+
+        // 先做一次编辑把修订号推到 2，再用过期的 baseRevision=1 提交
+        service.editBlocks(docId, 1, new KbDocDtos.EditForm(1,
+                List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, "格列美脲 2mg。", null, null)), "微调标点", false), OPS_ID);
+
+        BizException error = assertThrows(BizException.class, () -> service.editBlocks(docId, 1,
+                new KbDocDtos.EditForm(1, List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, "再改一遍", null, null)),
+                        "二次修订", false), OPS_ID));
+        assertEquals(ErrorCode.CONFLICT, error.getErrorCode());
+    }
+
+    @Test
+    void medicalNumbersAreLockedForHighRiskDocs() {
+        long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-002", "MEDICAL", "格列美脲说明书",
+                "L3", 10, null), OPS_ID);
+        service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+        KbDocDtos.PreviewVo preview = service.parse(docId, 1, OPS_ID);
+
+        // 把「2mg」改成「4mg」——L3 文档必须被拦下（防运营手滑改剂量）
+        BizException error = assertThrows(BizException.class, () -> service.editBlocks(docId, 1,
+                new KbDocDtos.EditForm(preview.revision(),
+                        List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, "格列美脲 4mg，每日一次，早餐前服。", null, null)),
+                        "调整剂量", false), OPS_ID));
+        assertEquals(ErrorCode.UNPROCESSABLE, error.getErrorCode());
+    }
+
+    @Test
+    void largeChangeNeedsConfirmation() {
+        long docId = draftWithParsedVersion();
+        String longText = "这一段的正文被整段替换掉，用来触发总量超过三成的二次确认分支。".repeat(6);
+
+        BizException error = assertThrows(BizException.class, () -> service.editBlocks(docId, 1,
+                new KbDocDtos.EditForm(1,
+                        List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, longText, null, null)),
+                        "整段替换", false), OPS_ID));
+        assertEquals(ErrorCode.UNPROCESSABLE, error.getErrorCode());
+
+        KbDocDtos.EditResult ok = service.editBlocks(docId, 1, new KbDocDtos.EditForm(1,
+                List.of(new KbDocDtos.BlockOp("UPDATE_TEXT", 1, longText, null, null)),
+                "整段替换", true), OPS_ID);
+        assertEquals(1, ok.changed());
+        assertNotNull(ok.warning());
+    }
+
+    @Test
+    void submitWithoutParsedBlocksIsRejected() {
+        long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-003", "MEDICAL", "未解析的文档",
+                "L1", 1, null), OPS_ID);
+        service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+
+        BizException error = assertThrows(BizException.class, () -> service.submit(docId, 1, OPS_ID));
+        assertEquals(ErrorCode.UNPROCESSABLE, error.getErrorCode());
+    }
+
+    @Test
+    void duplicateContentReusesExistingVersion() {
+        long docId = draftWithParsedVersion();
+
+        // 同一份原文再传一次：不新建版本，直接返回已有的第 1 版（省一次审阅）
+        KbDocDtos.VersionRow again = service.createVersion(docId,
+                new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+        assertEquals(1, again.docVersion());
+        Integer versions = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc_version WHERE doc_id = ?", Integer.class, docId);
+        assertEquals(1, versions);
+    }
+
+    /** 建好文档、传好第 1 版并解析完成，返回 docId（多数用例的起点）。 */
+    private long draftWithParsedVersion() {
+        long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-" + UUID.randomUUID(), "MEDICAL",
+                "糖尿病用药说明", "L1", 10, null), OPS_ID);
+        service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+        service.parse(docId, 1, OPS_ID);
+        return docId;
+    }
+
+    private void seedTerms() {
+        jdbc.update("INSERT INTO kb_medical_terms (id, term, term_type, note, is_enabled) VALUES (?,?,?,?,?)",
+                1L, "格列美脲", "DRUG", null, 1);
+        jdbc.update("INSERT INTO kb_medical_terms (id, term, term_type, note, is_enabled) VALUES (?,?,?,?,?)",
+                2L, "低血糖", "METRIC", null, 1);
+        jdbc.update("INSERT INTO kb_medical_terms (id, term, term_type, note, is_enabled) VALUES (?,?,?,?,?)",
+                3L, "mg", "UNIT", null, 1);
+    }
+
+    private static String markdown() {
+        return """
+                # 糖尿病用药说明
+
+                格列美脲 2mg，每日一次，早餐前服。
+
+                ## 注意事项
+
+                出现低血糖时立即进食 15g 碳水，15 分钟后复测。
+
+                ## 禁忌
+
+                1 型糖尿病、糖尿病酮症酸中毒者禁用。
+                """;
+    }
+
+    private void createSchema() {
+        List<String> ddl = List.of(
+                "CREATE TABLE kb_doc (id BIGINT AUTO_INCREMENT PRIMARY KEY, doc_code VARCHAR(64), "
+                        + "category VARCHAR(16), title VARCHAR(200), risk_level VARCHAR(8), priority INT, "
+                        + "remark VARCHAR(500), created_by BIGINT, gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                        + "updated_by BIGINT, gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted_by BIGINT, "
+                        + "deleted_at TIMESTAMP, is_deleted INT DEFAULT 0)",
+                "CREATE TABLE kb_doc_version (id BIGINT AUTO_INCREMENT PRIMARY KEY, doc_id BIGINT, "
+                        + "doc_version INT, source_type VARCHAR(16), storage_key VARCHAR(255), file_type VARCHAR(16), "
+                        + "file_size BIGINT, content_hash VARCHAR(64), chunk_count INT, token_count INT, "
+                        + "review_state VARCHAR(16), submitted_by BIGINT, submitted_at TIMESTAMP, "
+                        + "reviewed_by BIGINT, reviewed_at TIMESTAMP, reject_note VARCHAR(500), "
+                        + "published_at TIMESTAMP, effective_from TIMESTAMP, effective_to TIMESTAMP, "
+                        + "app_version_label VARCHAR(64), parsed_revision INT, parsed_at TIMESTAMP, "
+                        + "parsed_by BIGINT, edited INT DEFAULT 0, blocks_json CLOB, created_by BIGINT, "
+                        + "gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                        + "gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+                "CREATE TABLE kb_chunk (id BIGINT AUTO_INCREMENT PRIMARY KEY, doc_id BIGINT, doc_version INT, "
+                        + "chunk_index INT, heading_path VARCHAR(512), content CLOB, content_hash VARCHAR(64), "
+                        + "token_estimate INT, edited INT DEFAULT 0, char_count INT, strategy VARCHAR(16), "
+                        + "block_from INT, block_to INT, page_from INT, page_to INT, "
+                        + "chunk_state VARCHAR(16) DEFAULT 'ACTIVE', vector_state VARCHAR(16) DEFAULT 'PENDING', "
+                        + "embed_model VARCHAR(64), gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                        + "gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+                "CREATE TABLE kb_index_task (id BIGINT AUTO_INCREMENT PRIMARY KEY, doc_id BIGINT, "
+                        + "doc_version INT, parsed_revision INT, task_type VARCHAR(16), status VARCHAR(16), "
+                        + "attempt INT DEFAULT 0, max_attempt INT DEFAULT 3, error_code VARCHAR(64), "
+                        + "error_msg VARCHAR(500), lease_owner VARCHAR(64), lease_until TIMESTAMP, "
+                        + "started_at TIMESTAMP, finished_at TIMESTAMP, created_by BIGINT, "
+                        + "gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                        + "gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+                "CREATE TABLE kb_medical_terms (id BIGINT PRIMARY KEY, term VARCHAR(64), term_type VARCHAR(16), "
+                        + "note VARCHAR(255), is_enabled INT DEFAULT 1, "
+                        + "gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+        for (String statement : ddl) {
+            jdbc.execute(statement);
+        }
+    }
+
+    /** 假的原文来源：直接把固定字节交回去，省掉对象存储。 */
+    private record FakeDocumentSource(byte[] bytes) implements KbDocumentSource {
+
+        @Override
+        public byte[] load(KbDocVersion version) {
+            return bytes;
+        }
+    }
+}

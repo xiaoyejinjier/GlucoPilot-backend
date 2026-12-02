@@ -239,7 +239,9 @@ class SandboxRechargeTest {
                 "UPDATE wallet_recharge_order SET expires_at=TIMESTAMP '2020-01-01 00:00:00' WHERE"
                     + " order_no=?",
                 order.getOrderNo());
-        assertThrows(BizException.class, () -> payments.pay(1, order.getOrderNo()));
+        when(gateway.query(any())).thenReturn(null);
+        when(gateway.close(any())).thenReturn(PaymentService.CloseState.NOT_FOUND);
+        assertEquals("CLOSED", payments.pay(1, order.getOrderNo()).status());
         jdbc.update(
                 "UPDATE wallet_recharge_order SET status='CLOSED' WHERE order_no=?",
                 order.getOrderNo());
@@ -250,7 +252,8 @@ class SandboxRechargeTest {
                         orders.create(
                                 1,
                                 new WalletDtos.RechargeRequest(1000, "page_invalid_001", "OTHER")));
-        verifyNoInteractions(gateway);
+        verify(gateway, never()).pagePay(any());
+        verify(gateway, never()).precreate(any());
     }
 
     @Test
@@ -386,9 +389,10 @@ class SandboxRechargeTest {
                 "UPDATE wallet_recharge_order SET"
                         + " expires_at=TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP) WHERE order_no=?",
                 no);
-        assertThrows(BizException.class, () -> payments.pay(1, no));
         when(gateway.query(any())).thenReturn(null);
-        payments.refresh(1, no);
+        when(gateway.close(any())).thenThrow(new BizException(
+                com.threadfit.glucopilot.common.api.ErrorCode.SERVICE_UNAVAILABLE));
+        assertThrows(BizException.class, () -> payments.refresh(1, no));
         payments.refresh(1, no);
         verify(gateway, times(1)).query(any());
         jdbc.update("UPDATE wallet_recharge_order SET last_query_at=NULL WHERE order_no=?", no);
@@ -396,5 +400,92 @@ class SandboxRechargeTest {
         payments.refresh(1, no);
         assertEquals(1000, balance());
         assertEquals("PAID", orders.owned(1, no).getStatus());
+    }
+
+    private void expire(String no) {
+        jdbc.update("UPDATE wallet_recharge_order SET expires_at=TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP),"
+                + "last_query_at=NULL WHERE order_no=?", no);
+    }
+
+    @Test
+    void expiredMissingTradeClosesLocallyAndDoesNotCreateMoney() {
+        String no = create("expire_missing_001");
+        expire(no);
+        when(gateway.query(any())).thenReturn(null);
+        when(gateway.close(any())).thenReturn(PaymentService.CloseState.NOT_FOUND);
+        var result = payments.refreshExpired(1);
+        assertEquals(1, result.checked());
+        assertFalse(result.unresolved());
+        assertEquals("CLOSED", orders.owned(1, no).getStatus());
+        assertNotNull(jdbc.queryForObject("SELECT closed_at FROM wallet_recharge_order WHERE order_no=?", java.sql.Timestamp.class, no));
+        assertEquals(0, balance());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM wallet_sandbox_ledger", Integer.class));
+    }
+
+    @Test
+    void existingUnpaidTradeClosesOnlyAfterGatewayAcknowledgement() {
+        String no = create("expire_waiting_001");
+        expire(no);
+        when(gateway.query(any())).thenReturn(new Proof(no, "trade_waiting", "WAIT_BUYER_PAY",
+                new BigDecimal("10.00"), "2026000000000001", "2088000000000001"));
+        when(gateway.close(any())).thenReturn(PaymentService.CloseState.CLOSED);
+        payments.refresh(1, no);
+        assertEquals("CLOSED", orders.owned(1, no).getStatus());
+        assertEquals(0, balance());
+    }
+
+    @Test
+    void alreadyPaidExpiredOrderIsCreditedAndNeverSentToClose() {
+        String no = create("expire_paid_001");
+        expire(no);
+        when(gateway.query(any())).thenReturn(paid(no, "trade_paid"));
+        payments.refreshExpired(1);
+        assertEquals("PAID", orders.owned(1, no).getStatus());
+        assertEquals(1000, balance());
+        verify(gateway, never()).close(any());
+        orders.closeExpiredUnpaid(1, no);
+        assertEquals("PAID", orders.owned(1, no).getStatus());
+    }
+
+    @Test
+    void paymentWinsRaceWithCloseThenRequeryCreditsOnce() {
+        String no = create("expire_race_001");
+        expire(no);
+        when(gateway.query(any())).thenReturn(new Proof(no, "trade_race", "WAIT_BUYER_PAY",
+                new BigDecimal("10.00"), "2026000000000001", "2088000000000001"), paid(no, "trade_race"));
+        when(gateway.close(any())).thenReturn(PaymentService.CloseState.RECHECK);
+        payments.refresh(1, no);
+        assertEquals("PAID", orders.owned(1, no).getStatus());
+        assertEquals(1000, balance());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM wallet_sandbox_ledger", Integer.class));
+    }
+
+    @Test
+    void closeTimeoutRemainsPendingAndBatchReportsUnconfirmed() {
+        String no = create("expire_timeout_001");
+        expire(no);
+        when(gateway.query(any())).thenReturn(null);
+        when(gateway.close(any())).thenThrow(new BizException(
+                com.threadfit.glucopilot.common.api.ErrorCode.SERVICE_UNAVAILABLE));
+        assertTrue(payments.refreshExpired(1).unresolved());
+        assertEquals("PENDING", orders.owned(1, no).getStatus());
+        assertEquals(0, balance());
+    }
+
+    @Test
+    void expiryBatchOnlyTouchesCurrentUsersExpiredPendingOrders() {
+        String mine = create("expire_mine_001");
+        String fresh = create("expire_fresh_001");
+        jdbc.update("UPDATE user_account SET wallet_activated_at=CURRENT_TIMESTAMP WHERE id=2");
+        String other = orders.create(2, new WalletDtos.RechargeRequest(1000, "expire_other_001")).getOrderNo();
+        expire(mine);
+        expire(other);
+        when(gateway.query(any())).thenReturn(null);
+        when(gateway.close(any())).thenReturn(PaymentService.CloseState.NOT_FOUND);
+        payments.refreshExpired(1);
+        assertEquals("CLOSED", orders.owned(1, mine).getStatus());
+        assertEquals("PENDING", orders.owned(1, fresh).getStatus());
+        assertEquals("PENDING", orders.owned(2, other).getStatus());
+        verify(gateway, times(1)).close(any());
     }
 }

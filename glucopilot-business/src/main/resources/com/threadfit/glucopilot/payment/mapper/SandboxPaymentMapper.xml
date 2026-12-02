@@ -21,6 +21,15 @@
     <select id="lockOrder" resultType="com.threadfit.glucopilot.payment.entity.SandboxRecharge" useCache="false" flushCache="true">
         SELECT * FROM wallet_recharge_order WHERE order_no=#{orderNo} FOR UPDATE
     </select>
+    <select id="expiredPending" resultType="com.threadfit.glucopilot.payment.entity.SandboxRecharge">
+        SELECT *
+        FROM wallet_recharge_order
+        WHERE user_id = #{userId}
+          AND status = 'PENDING'
+          AND expires_at &lt;= CURRENT_TIMESTAMP(3)
+        ORDER BY expires_at, order_no
+        LIMIT #{limit}
+    </select>
     <select id="balanceCents" resultType="long">
         SELECT balance_cents FROM wallet_sandbox_account WHERE user_id=#{userId}
     </select>

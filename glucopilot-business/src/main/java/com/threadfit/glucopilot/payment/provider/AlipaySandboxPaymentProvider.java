@@ -45,6 +45,11 @@ public class AlipaySandboxPaymentProvider implements PaymentProvider {
     }
 
     @Override
+    public CloseState closePayment(Order order) {
+        return gateway.close(recharge(order));
+    }
+
+    @Override
     public Receipt verifyNotification(Notification notification) {
         // 只接受本适配器环境；先验签成功才提取金额、订单与商户。
         if (notification.environment() != environment() || !gateway.verify(notification.form()))

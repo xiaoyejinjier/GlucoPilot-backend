@@ -6,6 +6,8 @@ import java.time.LocalDateTime;
 public final class SandboxPaymentDtos {
     private SandboxPaymentDtos() {}
 
+    public record ExpiryRefresh(int checked, boolean unresolved) {}
+
     public record Payment(
             String orderNo,
             String status,

@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.payment.controller;
 import com.threadfit.glucopilot.common.api.*;
 import com.threadfit.glucopilot.common.context.RequestContext;
 import com.threadfit.glucopilot.payment.dto.SandboxPaymentDtos.Payment;
+import com.threadfit.glucopilot.payment.dto.SandboxPaymentDtos.ExpiryRefresh;
 import com.threadfit.glucopilot.payment.service.*;
 import com.threadfit.glucopilot.wallet.dto.WalletDtos;
 import com.threadfit.glucopilot.wallet.service.WalletOrderService;
@@ -52,6 +53,11 @@ public class AlipaySandboxController {
         long userId = RequestContext.requireUserId();
         payments.refresh(userId, orderNo);
         return ok(wallets.detail(userId, true, orderNo));
+    }
+
+    @PostMapping("/wallet/recharge-orders/refresh-expired")
+    public ResponseEntity<ApiResponse<ExpiryRefresh>> refreshExpired() {
+        return ok(payments.refreshExpired(RequestContext.requireUserId()));
     }
 
     /**

@@ -10,6 +10,9 @@ public interface PaymentProvider {
     Environment environment();
     Checkout createPayment(Order order);
     Receipt queryPayment(Order order);
+    default CloseState closePayment(Order order) {
+        throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "当前渠道尚未接入交易关闭");
+    }
     Receipt verifyNotification(Notification notification);
     default void transfer(TransferOrder order) { throw unsupported(); }
     default TransferReceipt queryTransfer(TransferOrder order) { throw unsupported(); }

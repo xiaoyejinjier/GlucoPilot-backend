@@ -11,8 +11,11 @@ import com.alipay.api.*;
 import com.alipay.api.internal.util.AlipayLogger;
 import com.alipay.api.request.AlipayTradePrecreateRequest;
 import com.alipay.api.request.AlipayTradeQueryRequest;
+import com.alipay.api.request.AlipayTradeCloseRequest;
 import com.alipay.api.response.AlipayTradePrecreateResponse;
 import com.alipay.api.response.AlipayTradeQueryResponse;
+import com.alipay.api.response.AlipayTradeCloseResponse;
+import com.threadfit.glucopilot.payment.service.PaymentService;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;
 import com.threadfit.glucopilot.payment.entity.SandboxRecharge;
@@ -26,6 +29,28 @@ import java.util.Base64;
 import java.util.Map;
 
 class SandboxGatewayDiagnosticsTest {
+    @Test
+    void closeDistinguishesConfirmedClosedMissingAndStatusRace() throws Exception {
+        var client = mock(AlipayClient.class);
+        var response = new AlipayTradeCloseResponse();
+        response.setCode("10000");
+        response.setOutTradeNo("SR_test");
+        when(client.execute(any(AlipayTradeCloseRequest.class))).thenReturn(response);
+        var gateway = new AlipaySandboxGateway(configuration()) {
+            @Override protected AlipayClient client() { return client; }
+        };
+        assertEquals(PaymentService.CloseState.CLOSED, gateway.close(order()));
+        response.setOutTradeNo("different_order");
+        assertThrows(BizException.class, () -> gateway.close(order()));
+        response.setCode("40004");
+        response.setSubCode("ACQ.TRADE_NOT_EXIST");
+        assertEquals(PaymentService.CloseState.NOT_FOUND, gateway.close(order()));
+        response.setSubCode("ACQ.TRADE_STATUS_ERROR");
+        assertEquals(PaymentService.CloseState.RECHECK, gateway.close(order()));
+        response.setSubCode("ACQ.SYSTEM_ERROR");
+        assertThrows(BizException.class, () -> gateway.close(order()));
+    }
+
     @Test
     void pagePaymentUsesSdkSignedSandboxUrlAndServerOrderFields() throws Exception {
         var generator = KeyPairGenerator.getInstance("RSA");

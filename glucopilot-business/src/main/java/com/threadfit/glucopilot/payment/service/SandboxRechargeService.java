@@ -89,6 +89,19 @@ public class SandboxRechargeService {
             throw new BizException(ErrorCode.CONFLICT, "订单的沙箱应用与当前配置不一致");
     }
 
+    /** 仅在渠道确认关单/无交易后调用；重新加锁检查，防止覆盖并发通知已入账的订单。 */
+    @Transactional
+    public void closeExpiredUnpaid(long userId, String orderNo) {
+        var order = mapper.lockOrder(orderNo);
+        if (order == null || order.getUserId() != userId)
+            throw new BizException(ErrorCode.NOT_FOUND, "订单不存在");
+        checkMerchant(order);
+        if ("PENDING".equals(order.getStatus()) && order.getExpiresAt() != null
+                && !order.getExpiresAt().isAfter(LocalDateTime.now())) {
+            mapper.close(orderNo);
+        }
+    }
+
     /** 订单行锁 + 状态条件 + 流水唯一键：重复回调/查单只入账一次。 */
     @Transactional
     public void settle(PaymentService.Receipt receipt) {

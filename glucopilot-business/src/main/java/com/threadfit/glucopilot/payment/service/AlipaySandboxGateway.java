@@ -24,6 +24,7 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 支付宝充值网关：使用IJPay-All聚合包中的支付宝API生成付款入口并主动查单。
@@ -295,6 +296,31 @@ public class AlipaySandboxGateway implements SandboxGateway {
             throw sdkFailure("QUERY", ex);
         } catch (NumberFormatException ex) {
             throw upstream("QUERY", "SDK_INVALID_RESPONSE", null);
+        }
+    }
+
+    /** 只关闭未付款交易；已支付等状态冲突交给上层重新查单，避免关闭已付款订单。 */
+    @Override
+    public PaymentService.CloseState close(SandboxRecharge order) {
+        var model = new AlipayTradeCloseModel();
+        model.setOutTradeNo(order.getOrderNo());
+        var request = new AlipayTradeCloseRequest();
+        request.setBizModel(model);
+        try {
+            var response = AliPayApi.execute(client(), request);
+            logResult("CLOSE", order, response.getCode(), response.getSubCode(), null);
+            if (response.isSuccess()) {
+                if (!Objects.equals(order.getOrderNo(), response.getOutTradeNo()))
+                    throw upstream("CLOSE", "SDK_INVALID_RESPONSE", null);
+                return PaymentService.CloseState.CLOSED;
+            }
+            if ("ACQ.TRADE_NOT_EXIST".equals(response.getSubCode()))
+                return PaymentService.CloseState.NOT_FOUND;
+            if ("ACQ.TRADE_STATUS_ERROR".equals(response.getSubCode()))
+                return PaymentService.CloseState.RECHECK;
+            throw upstream("CLOSE", response.getCode(), response.getSubCode());
+        } catch (AlipayApiException ex) {
+            throw sdkFailure("CLOSE", ex);
         }
     }
 

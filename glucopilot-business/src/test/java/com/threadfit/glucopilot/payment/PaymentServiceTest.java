@@ -14,6 +14,18 @@ import static org.mockito.Mockito.*;
 
 /** 本地假适配器验证扩展口，不配置微信商户、不请求任何真实支付服务。 */
 class PaymentServiceTest {
+    @Test void closeUsesUnifiedChannelAndRejectsUnknownResults() {
+        var alipay = provider(Channel.ALIPAY, Environment.SANDBOX);
+        var service = new PaymentService(List.of(alipay));
+        var order = order(Mode.PAGE);
+        when(alipay.closePayment(order)).thenReturn(CloseState.CLOSED, CloseState.NOT_FOUND, CloseState.RECHECK, null);
+        assertEquals(CloseState.CLOSED, service.closePayment(Channel.ALIPAY, order));
+        assertEquals(CloseState.NOT_FOUND, service.closePayment(Channel.ALIPAY, order));
+        assertEquals(CloseState.RECHECK, service.closePayment(Channel.ALIPAY, order));
+        assertThrows(BizException.class, () -> service.closePayment(Channel.ALIPAY, order));
+        assertThrows(BizException.class, () -> service.closePayment(Channel.WECHAT, order));
+    }
+
     private final Merchant merchant = new Merchant(Environment.SANDBOX, "app-fixture", "merchant-fixture");
     private Order order(Mode mode) { return new Order("ORDER_fixture", 100, mode, LocalDateTime.now().plusMinutes(10), merchant); }
     private PaymentProvider provider(Channel channel, Environment environment) {

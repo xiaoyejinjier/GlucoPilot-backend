@@ -2,6 +2,8 @@ package com.threadfit.glucopilot.payment.service;
 
 import com.threadfit.glucopilot.payment.dto.SandboxPaymentDtos.Proof;
 import com.threadfit.glucopilot.payment.entity.SandboxRecharge;
+import com.threadfit.glucopilot.common.api.ErrorCode;
+import com.threadfit.glucopilot.common.exception.BizException;
 
 import java.util.Map;
 
@@ -16,6 +18,10 @@ public interface SandboxGateway {
     String pagePay(SandboxRecharge order);
 
     Proof query(SandboxRecharge order);
+
+    default PaymentService.CloseState close(SandboxRecharge order) {
+        throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "支付关单暂不可用");
+    }
 
     boolean verify(Map<String, String> parameters);
 }

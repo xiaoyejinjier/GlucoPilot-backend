@@ -4,6 +4,8 @@ import com.threadfit.glucopilot.payment.entity.SandboxRecharge;
 
 import org.apache.ibatis.annotations.*;
 
+import java.util.List;
+
 @Mapper
 public interface SandboxPaymentMapper {
     SandboxRecharge latestPaid(
@@ -16,6 +18,8 @@ public interface SandboxPaymentMapper {
     SandboxRecharge owned(@Param("userId") long userId, @Param("orderNo") String orderNo);
 
     SandboxRecharge lockOrder(@Param("orderNo") String orderNo);
+
+    List<SandboxRecharge> expiredPending(@Param("userId") long userId, @Param("limit") int limit);
 
     /** 沙箱余额行不存在时返回 null（注销资产校验按 0 处理）。 */
     Long balanceCents(@Param("userId") long userId);

@@ -38,6 +38,8 @@ class SandboxPaymentControllerTest {
                         .andReturn()
                         .getResponse()
                         .getStatus());
+        assertEquals(401, web.perform(post("/api/v1/wallet/recharge-orders/refresh-expired"))
+                .andReturn().getResponse().getStatus());
         when(payments.notify(anyMap())).thenReturn(true);
         var result =
                 web.perform(

@@ -22,6 +22,7 @@ public class PaymentService {
     public enum Environment { SANDBOX, PRODUCTION }
     public enum Mode { PAGE, QR, JSAPI }
     public enum State { PENDING, SUCCESS, CLOSED, FAILED, UNKNOWN }
+    public enum CloseState { CLOSED, NOT_FOUND, RECHECK }
 
     /** 商户快照来自服务端订单，不能使用前端临时提交的收款商户或金额。 */
     public record Merchant(Environment environment, String appId, String merchantId) {}
@@ -100,6 +101,15 @@ public class PaymentService {
             if (receipt.state() == State.SUCCESS) verifyPaid(order.amountCents(), receipt.amount(), receipt.tradeNo());
         }
         return receipt;
+    }
+
+    /** 关单与查单一样按已保存商户路由；结果不明确时必须重新核实，不能提前关闭账本。 */
+    public CloseState closePayment(Channel channel, Order order) {
+        if (order == null) throw new BizException(ErrorCode.BAD_REQUEST, "缺少支付订单");
+        validate(order.orderNo(), order.amountCents(), order.merchant());
+        CloseState state = provider(channel, order.merchant().environment()).closePayment(order);
+        if (state == null) throw invalid();
+        return state;
     }
 
     /** 适配器先验签/解密再返回统一凭据；HTTP应答形式由各渠道Controller保留。 */

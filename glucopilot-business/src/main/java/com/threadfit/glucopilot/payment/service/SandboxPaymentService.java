@@ -10,6 +10,7 @@ import com.threadfit.glucopilot.payment.dto.SandboxPaymentDtos.*;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
 
@@ -21,6 +22,7 @@ import java.util.Map;
 /** 支付流程协调：生成付款信息、主动查单与处理回调，两种确认路径统一进入settle完成入账。 */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class SandboxPaymentService {
     private final SandboxRechargeService orders;
     private final SandboxPaymentMapper mapper;
@@ -43,8 +45,14 @@ public class SandboxPaymentService {
                     order.getPaymentMode(),
                     null);
         // 【2. 有效期】本地链接过期后先查付款结果，再决定是否新建充值订单。
-        if (order.getExpiresAt() == null || !order.getExpiresAt().isAfter(LocalDateTime.now()))
-            throw new BizException(ErrorCode.CONFLICT, "支付码已过期，请先查询付款结果后重新下单");
+        if (order.getExpiresAt() == null || !order.getExpiresAt().isAfter(LocalDateTime.now())) {
+            refresh(userId, orderNo);
+            order = orders.owned(userId, orderNo);
+            if (!"PENDING".equals(order.getStatus()))
+                return new Payment(orderNo, order.getStatus(), order.getAmountCents(), null, null,
+                        order.getExpiresAt(), order.getPaymentMode(), null);
+            throw new BizException(ErrorCode.CONFLICT, "订单已过期，支付结果待核实，请稍后刷新");
+        }
         if ("PAGE".equals(order.getPaymentMode())) {
             // SDK只生成签名跳转链接。网页是否打开、是否付款均不作为入账依据。
             return new Payment(
@@ -77,10 +85,39 @@ public class SandboxPaymentService {
         var order = orders.owned(userId, orderNo);
         orders.checkMerchant(order);
         // 只有待支付订单才查；claimQuery在数据库中争取查询窗口，避免多次刷新同时请求支付宝。
-        if (!"PENDING".equals(order.getStatus()) || mapper.claimQuery(orderNo) == 0) return;
+        if (!"PENDING".equals(order.getStatus()) || mapper.claimQuery(orderNo) == 0)
+            return;
         var proof = paymentService.queryPayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
-        // 查无交易时保持原状态；有凭据才进入事务，统一校验并处理成功、关闭或仍待付款。
-        if (proof != null) orders.settle(proof);
+        if (proof != null) {
+            orders.settle(proof);
+            if (proof.state() != PaymentService.State.PENDING) return;
+        }
+        // 先查单，再关闭真正未付的过期单；未知状态不会到此处，网络异常也不会改账本。
+        if (order.getExpiresAt() == null || order.getExpiresAt().isAfter(LocalDateTime.now())) return;
+        var closed = paymentService.closePayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
+        if (closed == PaymentService.CloseState.CLOSED || closed == PaymentService.CloseState.NOT_FOUND) {
+            orders.closeExpiredUnpaid(userId, orderNo);
+        } else {
+            // 关单时可能已经付款，重新核实并沿用幂等入账流程。
+            var latest = paymentService.queryPayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
+            if (latest != null) orders.settle(latest);
+        }
+    }
+
+    /** 打开订单列表时核对本人过期单，限制批量大小，单次故障后停止以避免连续等待超时。 */
+    public ExpiryRefresh refreshExpired(long userId) {
+        int checked = 0;
+        for (var order : mapper.expiredPending(userId, 5)) {
+            checked++;
+            try {
+                refresh(userId, order.getOrderNo());
+            } catch (RuntimeException ex) {
+                log.warn("Expired recharge remains unconfirmed orderNo={} errorType={}",
+                        order.getOrderNo(), ex.getClass().getSimpleName());
+                break;
+            }
+        }
+        return new ExpiryRefresh(checked, !mapper.expiredPending(userId, 1).isEmpty());
     }
 
     /** 支付宝主动通知入口：验签在前，金额与订单核验、幂等入账在settle内完成。 */
@@ -100,21 +137,21 @@ public class SandboxPaymentService {
         return new PaymentService.Order(order.getOrderNo(), order.getAmountCents(),
                 "PAGE".equals(order.getPaymentMode()) ? PaymentService.Mode.PAGE : PaymentService.Mode.QR,
                 order.getExpiresAt(), new PaymentService.Merchant(PaymentService.Environment.SANDBOX,
-                order.getSandboxAppId(), order.getSandboxSellerId()));
+                        order.getSandboxAppId(), order.getSandboxSellerId()));
     }
 
     // 旧扫码入口使用ZXing把二维码内容转换为PNG的Base64；网页付款不经过此方法。
     private String png(String value) {
-        if (value == null) return null;
+        if (value == null)
+            return null;
         try {
-            var matrix =
-                    new MultiFormatWriter()
-                            .encode(
-                                    value,
-                                    BarcodeFormat.QR_CODE,
-                                    400,
-                                    400,
-                                    Map.of(EncodeHintType.CHARACTER_SET, "UTF-8"));
+            var matrix = new MultiFormatWriter()
+                    .encode(
+                            value,
+                            BarcodeFormat.QR_CODE,
+                            400,
+                            400,
+                            Map.of(EncodeHintType.CHARACTER_SET, "UTF-8"));
             var output = new ByteArrayOutputStream();
             MatrixToImageWriter.writeToStream(matrix, "PNG", output);
             return Base64.getEncoder().encodeToString(output.toByteArray());

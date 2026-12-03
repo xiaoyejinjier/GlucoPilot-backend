@@ -6,6 +6,7 @@ import com.threadfit.glucopilot.common.api.ApiResponse;
 import com.ruoyi.common.utils.SecurityUtils;
 
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -147,6 +148,20 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     public ApiResponse<KbDocDtos.VersionRow> archive(@PathVariable long docId, @PathVariable int docVersion) {
         return ApiResponse.ok(service.archive(docId, docVersion, SecurityUtils.getUserId()));
+    }
+
+    /**
+     * 删除草稿（收拾"上传到一半就断了"的空壳文档）。
+     *
+     * <p>权限用 {@code ai:kb:manage}（写权限，运营自己的活）而不是 {@code ai:kb:admin}：
+     * 删的只是没有版本、或只有草稿版本的文档，不触碰任何已提交审阅/已发布的内容——
+     * 后者由服务层用 409 挡住，不需要额外权限点。</p>
+     */
+    @DeleteMapping("/{docId}")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<Void> deleteDraft(@PathVariable long docId) {
+        service.deleteDraft(docId, SecurityUtils.getUserId());
+        return ApiResponse.ok(null);
     }
 
     /**

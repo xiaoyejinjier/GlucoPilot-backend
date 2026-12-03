@@ -507,6 +507,27 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     }
 
     @Override
+    public void deleteDraft(long docId, Long operatorId) {
+        KbDoc doc = requireDoc(docId);
+        List<KbDocVersion> versions = versionMapper.listByDoc(docId);
+        for (KbDocVersion version : versions) {
+            String state = version.getReviewState();
+            if ("IN_REVIEW".equals(state) || "PUBLISHED".equals(state)) {
+                throw new BizException(ErrorCode.CONFLICT,
+                        "文档有版本处于 " + state + "，不能删除：请先驳回或下架（当前 v" + version.getDocVersion() + "）");
+            }
+        }
+        // 先释放编码再软删：唯一键 uk_kbd_code 把 is_deleted 也算进去了，同名编码删两次会撞键
+        String released = doc.getDocCode() + "#" + docId;
+        docMapper.updateDocCode(docId, released, operatorId, LocalDateTime.now());
+        docMapper.deleteById(docId);
+        audit.record("kb", "kb_doc_delete", "删除知识库草稿", "kb_doc", docId,
+                "{\"docCode\":\"" + doc.getDocCode().replace("\"", "'") + "\",\"releasedAs\":\"" + released
+                        + "\",\"versions\":" + versions.size() + "}");
+        log.info("知识库草稿已删除 docId={} 版本数={} 编码释放为 {}", docId, versions.size(), released);
+    }
+
+    @Override
     public KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
         if (!"PUBLISHED".equals(version.getReviewState())) {

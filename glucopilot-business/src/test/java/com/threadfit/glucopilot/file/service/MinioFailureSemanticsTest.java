@@ -42,7 +42,8 @@ class MinioFailureSemanticsTest {
             assertTrue(credential.getUploadUrl().startsWith("https://backend.example.test/api/v1/media-files/minio-uploads/"));
             String token=credential.getUploadUrl().substring(credential.getUploadUrl().lastIndexOf('/')+1);
             storage.acceptUpload(token,new java.io.ByteArrayInputStream(new byte[]{1,2,3}),3);verify(client).putObject(any(PutObjectArgs.class));
-            assertThrows(IllegalArgumentException.class,()->storage.acceptUpload(token,new java.io.ByteArrayInputStream(new byte[]{1,2,3}),3));
+            // 一次性凭证被消费后再用：必须是 410 语义（UploadCredentialExpiredException），不能被当成 500
+    assertThrows(com.threadfit.glucopilot.file.storage.UploadCredentialExpiredException.class,()->storage.acceptUpload(token,new java.io.ByteArrayInputStream(new byte[]{1,2,3}),3));
         }finally{org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();}
     }
 }

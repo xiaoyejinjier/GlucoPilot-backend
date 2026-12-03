@@ -40,6 +40,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -404,6 +405,48 @@ class KbDocumentFlowTest {
     }
 
     /** 建好文档、传好第 1 版并解析完成，返回 docId（多数用例的起点）。 */
+    @Test
+    void deletingDraftReleasesCodeAndHidesDoc() {
+        long docId = draftWithParsedVersion();
+        String originalCode = jdbc.queryForObject(
+                "SELECT doc_code FROM kb_doc WHERE id = ?", String.class, docId);
+
+        service.deleteDraft(docId, OPS_ID);
+
+        // 软删除 + 编码释放：唯一键 uk_kbd_code 含 is_deleted，不释放的话同一编码永远建不回来
+        Integer alive = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc WHERE id = ? AND is_deleted = 0", Integer.class, docId);
+        assertEquals(0, alive);
+        String released = jdbc.queryForObject(
+                "SELECT doc_code FROM kb_doc WHERE id = ?", String.class, docId);
+        assertEquals(originalCode + "#" + docId, released);
+
+        // 列表里也不再出现
+        boolean stillListed = service.list(null, null, null, null, null, 1, 50).records().stream()
+                .anyMatch(row -> row.id() == docId);
+        assertFalse(stillListed);
+
+        // 同一个编码立刻可以重新使用（不释放就会撞 uk_kbd_code）
+        long again = service.create(new KbDocDtos.DocumentForm(originalCode, "MEDICAL",
+                "糖尿病用药说明", "L1", null, 10, null), OPS_ID);
+        assertTrue(again > 0);
+        assertNotEquals(docId, again);
+    }
+
+    @Test
+    void deletingDocWithReviewedVersionIsRejected() {
+        long docId = draftWithParsedVersion();
+        service.submit(docId, 1, OPS_ID);
+
+        BizException error = assertThrows(BizException.class, () -> service.deleteDraft(docId, OPS_ID));
+
+        assertEquals(ErrorCode.CONFLICT, error.getErrorCode());
+        // 失败时不能把编码改坏：这条记录必须原样还在
+        Integer alive = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc WHERE id = ? AND is_deleted = 0", Integer.class, docId);
+        assertEquals(1, alive);
+    }
+
     /** 用户侧能不能检索到这篇文档（回源校验的真实入口）。 */
     private boolean userSees(long docId) {
         return versionMapper.selectVisible(List.of(docId), LocalDateTime.now())

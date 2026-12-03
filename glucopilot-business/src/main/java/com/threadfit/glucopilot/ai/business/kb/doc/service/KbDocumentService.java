@@ -71,6 +71,17 @@ public interface KbDocumentService {
      */
     ReviewQueue pendingReviews(Long operatorId, int pageNum, int pageSize);
 
+    /**
+     * 删除草稿（只允许"还没进入审阅"的文档）。
+     *
+     * <p>为什么需要它：上传是两步（建文档 → 直传 → 建版本），中间任何一步失败都会留下"空壳文档"。
+     * 没有删除入口时，运营只能靠后台改库收拾，或者让一个永远没版本的文档挂在列表里。</p>
+     *
+     * <p>放开条件刻意很窄：只要有版本处于 {@code IN_REVIEW} 或 {@code PUBLISHED} 就拒绝（409）——
+     * 已提交审阅的内容属于医生的在办事项，已发布的内容属于线上检索面，都不能被运营一句话删掉；
+     * 要删先驳回或下架。删除是软删（{@code is_deleted=1}），删除前会把 {@code doc_code} 改名释放唯一键。</p>
+     */
+    void deleteDraft(long docId, Long operatorId);
     /** 下架：PUBLISHED → ARCHIVED 并清理向量。 */
     KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId);
 

@@ -67,10 +67,15 @@ public class MinioObjectStorageService implements ObjectStorageService {
         // 先 remove 再校验：无论上传成功与否，这个 token 都已作废
         PendingUpload pending = pendingUploads.remove(token);
         if (pending == null || pending.expiresAt().isBefore(Instant.now())) {
-            throw new IllegalArgumentException("上传凭证不存在或已过期");
+            // 410：凭证是一次性的，重试前必须重新取一张（前端据此自动换凭证重传一次）
+            throw new UploadCredentialExpiredException("上传凭证不存在或已过期，请重新获取后重传");
         }
         if (contentLength >= 0 && contentLength != pending.sizeBytes()) {
-            throw new IllegalArgumentException("上传文件大小与凭证不一致");
+            // 422：内容与声明不符，整份重传才能解决；带上两个数字让前端能直接显示差异
+            throw new UploadSizeMismatchException(
+                    "上传文件大小与凭证不一致（声明 %d 字节，实际 %d 字节）"
+                            .formatted(pending.sizeBytes(), contentLength),
+                    pending.sizeBytes(), contentLength);
         }
         try {
             minioClient.putObject(PutObjectArgs.builder()

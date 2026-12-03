@@ -46,4 +46,16 @@ public interface KbDocMapper extends BaseMapper<KbDoc> {
             + "WHERE id = #{docId} AND is_deleted = 0")
     int updateAudience(@Param("docId") long docId, @Param("audience") String audience,
                        @Param("updatedBy") Long updatedBy, @Param("now") LocalDateTime now);
+
+    /**
+     * 删除草稿前把编码改名，释放唯一键。
+     *
+     * <p>唯一键 {@code uk_kbd_code(doc_code, is_deleted)} 把删除标记也算进去了，所以同一个编码删两次
+     * （先删 A、新建同编码 B、再删 B）会撞键。删除时把编码改成 {@code 原编码#文档ID}：
+     * 既释放了编码可以重新使用，又让删除行仍能人工追溯是哪一份。</p>
+     */
+    @Update("UPDATE kb_doc SET doc_code = #{docCode}, updated_by = #{updatedBy}, gmt_modified = #{now} "
+            + "WHERE id = #{docId} AND is_deleted = 0")
+    int updateDocCode(@Param("docId") long docId, @Param("docCode") String docCode,
+                      @Param("updatedBy") Long updatedBy, @Param("now") LocalDateTime now);
 }

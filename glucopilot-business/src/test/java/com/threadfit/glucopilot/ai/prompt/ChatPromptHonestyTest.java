@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 
 /**
- * CHAT 提示词 v5 的「诚实性」契约。
+ * CHAT 提示词 v5/v6 的「诚实性 + 改写纪律」契约。
  *
  * <p>起因是一次真机错例（2026-12-03）：用户问「睡眠呼吸暂停和血糖有关系吗」，那一轮模型既没调
  * search_knowledge 也没调任何知识库工具，却在回答里写「知识库没有收录睡眠呼吸暂停的官方条目」。
@@ -27,7 +27,7 @@ class ChatPromptHonestyTest {
 
     private static final String PROMPT_RESOURCE = "prompts/chat/system.md";
     private static final String MIGRATION_RESOURCE =
-            "db/migration/V118__chat_prompt_v5_knowledge_honesty.sql";
+            "db/migration/V120__chat_prompt_v6_query_scope.sql";
 
     @Test
     @DisplayName("兜底提示词应写明知识库工具与「没查不许说没收录」")
@@ -44,10 +44,13 @@ class ChatPromptHonestyTest {
                 .contains("hitCount>0")
                 .contains("hitCount=0")
                 .contains("enabled=false");
+        assertThat(prompt)
+                .as("v6 补的改写纪律：历史只补指代，不许把上一轮主题替换进本轮检索词")
+                .contains("检索词只覆盖本轮");
     }
 
     @Test
-    @DisplayName("V118 迁移的正文应与 classpath 兜底提示词逐字一致")
+    @DisplayName("V120 迁移的正文应与 classpath 兜底提示词逐字一致")
     void migrationBodyMatchesClasspathPrompt() throws IOException {
         String prompt = read(PROMPT_RESOURCE);
         String sql = read(MIGRATION_RESOURCE).replace("''", "'");
@@ -66,11 +69,11 @@ class ChatPromptHonestyTest {
     }
 
     @Test
-    @DisplayName("V118 只启用 v5，其余版本停用")
-    void migrationEnablesOnlyV5() throws IOException {
+    @DisplayName("V120 只启用 v6，其余版本停用")
+    void migrationEnablesOnlyV6() throws IOException {
         String sql = read(MIGRATION_RESOURCE);
 
-        assertThat(sql).contains("version_no = 5").contains("version_no <> 5");
+        assertThat(sql).contains("version_no = 6").contains("version_no <> 6");
     }
 
     private String read(String resource) throws IOException {

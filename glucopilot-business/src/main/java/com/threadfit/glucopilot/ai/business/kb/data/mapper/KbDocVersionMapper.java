@@ -184,6 +184,27 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
                                             @Param("now") LocalDateTime now);
 
     /**
+     * 同 {@link #selectVisible}，但受众由调用方指定：用户对话传 USER，医生门户传 DOCTOR。
+     *
+     * <p>为什么不复用一条 SQL 加个参数：受众语义是「这一侧要看到哪些」，
+     * 让每个调用点显式写出自己的口径（USER → ('USER','BOTH')，DOCTOR → ('DOCTOR','BOTH')），
+     * 比在 SQL 里做 DEFAULT 更难被误用——医生侧漏掉 BOTH 会让人以为"库里有却搜不到"。</p>
+     */
+    @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, "
+            + "d.title AS title FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+            + "WHERE v.doc_id IN "
+            + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
+            + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "
+            + "AND d.audience IN "
+            + "<foreach collection='audiences' item='a' open='(' separator=',' close=')'>#{a}</foreach> "
+            + "AND (v.effective_from IS NULL OR v.effective_from &lt;= #{now}) "
+            + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now})</script>")
+    List<KbVisibleVersionRow> selectVisibleForAudience(
+            @Param("docIds") java.util.Collection<Long> docIds,
+            @Param("now") LocalDateTime now,
+            @Param("audiences") java.util.Collection<String> audiences);
+
+    /**
      * 待审队列：所有 {@code IN_REVIEW} 的版本，按提交时间正序（先交的先审）。
      *
      * <p>{@code excludeSubmitter} 用来把「我自己提交的」挡在外面——同一个人既提交又通过，

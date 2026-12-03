@@ -237,6 +237,24 @@ class KbDocumentFlowTest {
     }
 
     @Test
+    void audienceScopedRetrievalIsComplementary() {
+        long userDoc = publishedWithAudience("DM-SCOPE-U", "USER");
+        long doctorDoc = publishedWithAudience("DM-SCOPE-D", "DOCTOR");
+        long bothDoc = publishedWithAudience("DM-SCOPE-B", "BOTH");
+        List<Long> ids = List.of(userDoc, doctorDoc, bothDoc);
+
+        List<Long> doctorSide = versionMapper
+                .selectVisibleForAudience(ids, LocalDateTime.now(), List.of("DOCTOR", "BOTH"))
+                .stream().map(row -> row.getDocId()).toList();
+        List<Long> userSide = versionMapper.selectVisible(ids, LocalDateTime.now())
+                .stream().map(row -> row.getDocId()).toList();
+
+        assertTrue(doctorSide.contains(doctorDoc), "医生侧必须能查到专门给医生的库 B 文档");
+        assertTrue(doctorSide.contains(bothDoc));
+        assertFalse(doctorSide.contains(userDoc), "医生侧不该被纯用户文档淹没：那条是给患者看的加工稿");
+        assertFalse(userSide.contains(doctorDoc), "用户侧仍然查不到库 B——两侧受众互补，不重叠");
+    }
+    @Test
     void reviewerCannotApproveOwnSubmission() {        long docId = draftWithParsedVersion();
 
         service.submit(docId, 1, OPS_ID);

@@ -7,10 +7,35 @@ package com.threadfit.glucopilot.ai.business.kb.retrieve.dto;
  * @param category 可选：只查某一类（MEDICAL / PRODUCT），null 表示不限
  * @param topK     返回条数上限
  */
-public record KbRetrieveQuery(String query, String category, int topK) {
+public record KbRetrieveQuery(String query, String category, int topK, Audience audience) {
+
+    /** 检索侧受众：决定哪些 audience 的文档能被查出来（见 KbDocVersionMapper#selectVisibleForAudience）。 */
+    public enum Audience {
+        /** 用户对话：只有 USER 与 BOTH。 */
+        USER,
+        /** 医生门户：DOCTOR 与 BOTH。 */
+        DOCTOR
+    }
+
+    public KbRetrieveQuery {
+        if (audience == null) {
+            audience = Audience.USER;
+        }
+    }
 
     public static KbRetrieveQuery of(String query, String category, int topK) {
-        return new KbRetrieveQuery(query, category, topK);
+        return new KbRetrieveQuery(query, category, topK, Audience.USER);
+    }
+
+    public static KbRetrieveQuery forDoctor(String query, String category, int topK) {
+        return new KbRetrieveQuery(query, category, topK, Audience.DOCTOR);
+    }
+
+    /** 这一侧允许的 audience 集合——写死在这里，避免调用方随手传空集合把两侧都放开。 */
+    public java.util.List<String> visibleAudiences() {
+        return audience == Audience.DOCTOR
+                ? java.util.List.of("DOCTOR", "BOTH")
+                : java.util.List.of("USER", "BOTH");
     }
 
     public boolean filtersByCategory() {

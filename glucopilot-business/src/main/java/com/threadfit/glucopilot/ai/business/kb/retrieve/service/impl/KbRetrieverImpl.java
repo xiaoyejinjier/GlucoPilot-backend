@@ -128,7 +128,7 @@ public class KbRetrieverImpl implements KbRetriever {
         }
         double topScore = ordered.isEmpty() ? 0.0 : ordered.get(0).score;
 
-        Map<String, KbVisibleVersionRow> visible = visibleVersions(ordered);
+        Map<String, KbVisibleVersionRow> visible = visibleVersions(ordered, query.visibleAudiences());
 
         // 相关性下限：先按「任一通道给足证据」筛一遍，再做同文档限额与截断。
         // 顺序有讲究——限额（MAX_PER_DOC）与 topK 是"配额"，相关性是"资格"，
@@ -311,7 +311,8 @@ public class KbRetrieverImpl implements KbRetriever {
         return fused;
     }
 
-    private Map<String, KbVisibleVersionRow> visibleVersions(Iterable<Candidate> candidates) {
+    private Map<String, KbVisibleVersionRow> visibleVersions(Iterable<Candidate> candidates,
+                                                                     java.util.List<String> audiences) {
         Set<Long> docIds = new LinkedHashSet<>();
         for (Candidate candidate : candidates) {
             docIds.add(candidate.docId);
@@ -322,7 +323,7 @@ public class KbRetrieverImpl implements KbRetriever {
         }
         List<KbVisibleVersionRow> rows;
         try {
-            rows = versionMapper.selectVisible(docIds, LocalDateTime.now());
+            rows = versionMapper.selectVisibleForAudience(docIds, LocalDateTime.now(), audiences);
         } catch (RuntimeException e) {
             log.error("知识库回源校验失败，本次检索按「不可检索」处理 docIds={}", docIds, e);
             return visible;

@@ -60,6 +60,8 @@ class DoctorSecurityTest {
         // 知识库审阅：读与审可以，写作类动作不行
         assertTrue(realm.allowed("GET", "/admin/v1/ai/kb/docs?pageNum=1"));
         assertTrue(realm.allowed("GET", "/admin/v1/ai/kb/docs/reviews/pending"));
+        // 医生侧检索入口落在 /admin/v1/doctor/ 前缀下，天然放行；写死一条断言防止以后改路径时漏掉
+        assertTrue(realm.allowed("GET", "/admin/v1/doctor/kb/search?query=x"));
         assertTrue(realm.allowed("POST", "/admin/v1/ai/kb/docs/6/versions/1/review"));
         assertTrue(realm.allowed("POST", "/admin/v1/ai/kb/docs/6/versions/1/archive"));
         assertFalse(realm.allowed("POST", "/admin/v1/ai/kb/docs"));

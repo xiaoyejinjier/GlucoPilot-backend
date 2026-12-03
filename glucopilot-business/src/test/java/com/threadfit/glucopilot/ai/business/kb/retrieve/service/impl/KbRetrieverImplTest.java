@@ -97,7 +97,7 @@ class KbRetrieverImplTest {
                 chunk(11L, DOC, "只被词法命中", "正文 A"),
                 chunk(12L, DOC, "两路都命中", "正文 B"),
                 chunk(13L, 7L, "只被向量命中", "正文 C"));
-        when(versionMapper.selectVisible(anyCollection(), any())).thenReturn(List.of(
+        when(versionMapper.selectVisibleForAudience(anyCollection(), any(), anyCollection())).thenReturn(List.of(
                 visible(DOC, VERSION, "MEDICAL", "文档一"),
                 visible(7L, VERSION, "MEDICAL", "文档二")));
 
@@ -112,7 +112,7 @@ class KbRetrieverImplTest {
     void unpublishedVersionIsDropped() {
         givenLexical(row(11L, DOC, VERSION, 9.0));
         givenContents(chunk(11L, "节", "正文"));
-        when(versionMapper.selectVisible(anyCollection(), any())).thenReturn(List.of());
+        when(versionMapper.selectVisibleForAudience(anyCollection(), any(), anyCollection())).thenReturn(List.of());
 
         KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 3));
 
@@ -133,7 +133,7 @@ class KbRetrieverImplTest {
                 chunk(12L, "节 2", "正文 2"),
                 chunk(13L, "节 3", "正文 3"),
                 chunk(21L, "另一篇", "正文 4"));
-        when(versionMapper.selectVisible(anyCollection(), any())).thenReturn(List.of(
+        when(versionMapper.selectVisibleForAudience(anyCollection(), any(), anyCollection())).thenReturn(List.of(
                 visible(DOC, VERSION, "MEDICAL", "文档一"),
                 visible(7L, VERSION, "MEDICAL", "文档二")));
 
@@ -193,7 +193,7 @@ class KbRetrieverImplTest {
     void filtersByCategory() {
         givenLexical(row(11L, DOC, VERSION, 9.0), row(21L, 7L, VERSION, 8.0));
         givenContents(chunk(11L, "节", "医学"), chunk(21L, "手册", "产品"));
-        when(versionMapper.selectVisible(anyCollection(), any())).thenReturn(List.of(
+        when(versionMapper.selectVisibleForAudience(anyCollection(), any(), anyCollection())).thenReturn(List.of(
                 visible(DOC, VERSION, "MEDICAL", "医学文档"),
                 visible(7L, VERSION, "PRODUCT", "产品手册")));
 
@@ -224,7 +224,7 @@ class KbRetrieverImplTest {
     }
 
     private void givenVisible(KbVisibleVersionRow... rows) {
-        when(versionMapper.selectVisible(anyCollection(), any())).thenReturn(List.of(rows));
+        when(versionMapper.selectVisibleForAudience(anyCollection(), any(), anyCollection())).thenReturn(List.of(rows));
     }
 
     private static <T> ObjectProvider<T> provider(T value) {

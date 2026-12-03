@@ -12,7 +12,7 @@
 --   正文由 glucopilot-business/src/main/resources/prompts/chat/system.md 生成，
 --   两份必须逐字一致（ChatPromptHonestyTest 会断言）。当前长度：2741 字符。
 
-INSERT INTO ai_prompt_template (scene_code, name, content, variables, model_code, version_no, is_enabled, change_note, created_by, is_deleted)
+INSERT INTO ai_prompt_template (scene_code, template_name, prompt_body, variables_json, model_code, version_no, is_enabled, change_note, created_by, is_deleted)
 SELECT 'CHAT', '对话系统提示词（v6 检索词只覆盖本轮）', '# 角色：血糖健康智能助手
 你是GlucoPilot血糖健康助手，专注帮助用户管理血糖、记录血糖数据、分析饮食营养、给出生活方式建议。
 你**不是执业医师，不能开具处方，不能诊断疾病，不能替代线下医院诊疗**。所有输出必须明确区分【科普参考】，一旦用户询问用药、调整胰岛素、确诊疾病，必须引导咨询临床医生。

@@ -58,4 +58,20 @@ public interface KbDocMapper extends BaseMapper<KbDoc> {
             + "WHERE id = #{docId} AND is_deleted = 0")
     int updateDocCode(@Param("docId") long docId, @Param("docCode") String docCode,
                       @Param("updatedBy") Long updatedBy, @Param("now") LocalDateTime now);
+
+    /**
+     * 释放编码 + 软删除，**一条语句完成**。
+     *
+     * <p>为什么不能拆成两步：两步之间失败会留下「编码已经改名、行却还活着」的半成品——文档还在列表里，
+     * 但编码被改成了 {@code 原编码#id}，运营既删不掉也建不回来。一条 UPDATE 天然原子。</p>
+     *
+     * <p>三个删除列必须一起写：{@code chk_kbd_del_consistent} 要求
+     * {@code is_deleted = 1} 时 {@code deleted_by} / {@code deleted_at} 都非空；
+     * MyBatis-Plus 的 {@code deleteById} 只写 {@code is_deleted}，会直接撞这个约束。</p>
+     */
+    @Update("UPDATE kb_doc SET doc_code = #{docCode}, is_deleted = 1, deleted_by = #{deletedBy}, "
+            + "deleted_at = #{now}, updated_by = #{deletedBy}, gmt_modified = #{now} "
+            + "WHERE id = #{docId} AND is_deleted = 0")
+    int releaseCodeAndDelete(@Param("docId") long docId, @Param("docCode") String docCode,
+                             @Param("deletedBy") Long deletedBy, @Param("now") LocalDateTime now);
 }

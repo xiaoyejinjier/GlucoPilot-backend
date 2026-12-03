@@ -517,10 +517,14 @@ public class KbDocumentServiceImpl implements KbDocumentService {
                         "文档有版本处于 " + state + "，不能删除：请先驳回或下架（当前 v" + version.getDocVersion() + "）");
             }
         }
-        // 先释放编码再软删：唯一键 uk_kbd_code 把 is_deleted 也算进去了，同名编码删两次会撞键
+        // 释放编码与软删除必须在同一条 UPDATE 里：拆两步时中间失败会留下「编码改了、行还活着」的半成品。
+        // 三个删除列也要一起写——chk_kbd_del_consistent 要求 is_deleted=1 时 deleted_by/deleted_at 非空，
+        // MyBatis-Plus 的 deleteById 只写 is_deleted，会直接撞约束（真机上 500 过一次）。
         String released = doc.getDocCode() + "#" + docId;
-        docMapper.updateDocCode(docId, released, operatorId, LocalDateTime.now());
-        docMapper.deleteById(docId);
+        int affected = docMapper.releaseCodeAndDelete(docId, released, operatorId, LocalDateTime.now());
+        if (affected == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "文档已被删除或正在被他人修改，请刷新后重试");
+        }
         audit.record("kb", "kb_doc_delete", "删除知识库草稿", "kb_doc", docId,
                 "{\"docCode\":\"" + doc.getDocCode().replace("\"", "'") + "\",\"releasedAs\":\"" + released
                         + "\",\"versions\":" + versions.size() + "}");

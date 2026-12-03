@@ -504,7 +504,10 @@ class KbDocumentFlowTest {
                         + "audience VARCHAR(16) DEFAULT 'USER', priority INT, "
                         + "remark VARCHAR(500), created_by BIGINT, gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
                         + "updated_by BIGINT, gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted_by BIGINT, "
-                        + "deleted_at TIMESTAMP, is_deleted INT DEFAULT 0)",
+                        + "deleted_at TIMESTAMP, is_deleted INT DEFAULT 0, "
+                        // 真库上这条约束是存在的（V105）；搬进 H2 才能拦住「只写 is_deleted 不写 deleted_by/at」这类缺陷
+                        + "CONSTRAINT chk_kbd_del_consistent CHECK ((is_deleted = 0 AND deleted_by IS NULL AND deleted_at IS NULL) "
+                        + "OR (is_deleted = 1 AND deleted_by IS NOT NULL AND deleted_at IS NOT NULL)))",
                 "CREATE TABLE kb_doc_version (id BIGINT AUTO_INCREMENT PRIMARY KEY, doc_id BIGINT, "
                         + "doc_version INT, source_type VARCHAR(16), storage_key VARCHAR(255), file_type VARCHAR(16), "
                         + "file_size BIGINT, content_hash VARCHAR(64), chunk_count INT, token_count INT, "

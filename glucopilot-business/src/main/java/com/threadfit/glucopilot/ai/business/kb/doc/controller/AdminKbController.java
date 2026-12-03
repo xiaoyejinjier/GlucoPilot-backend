@@ -47,10 +47,26 @@ public class AdminKbController {
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String riskLevel,
             @RequestParam(required = false) String reviewState,
+            @RequestParam(required = false) String audience,
             @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int pageNum,
             @RequestParam(defaultValue = "20") int pageSize) {
-        return ApiResponse.ok(service.list(category, riskLevel, reviewState, keyword, pageNum, pageSize));
+        return ApiResponse.ok(service.list(category, riskLevel, reviewState, audience, keyword, pageNum,
+                pageSize));
+    }
+
+    /**
+     * 改受众（USER / DOCTOR / BOTH）。
+     *
+     * <p>用 {@code ai:kb:admin} 而不是 {@code ai:kb:manage}：改受众直接改变"谁能检索到"，
+     * 与发布同级；而且它<b>不需要重建索引</b>（受众不进向量库，过滤在检索回源 SQL 上），
+     * 所以这个接口是即时生效的。</p>
+     */
+    @PostMapping("/{docId}/audience")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    public ApiResponse<KbDocDtos.DocRow> changeAudience(@PathVariable long docId,
+                                                        @RequestBody KbDocDtos.AudienceForm form) {
+        return ApiResponse.ok(service.changeAudience(docId, form, SecurityUtils.getUserId()));
     }
 
     @PostMapping

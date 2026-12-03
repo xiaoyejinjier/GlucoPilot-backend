@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -82,6 +83,8 @@ class KbDocumentFlowTest {
 
     private KbDocumentServiceImpl service;
 
+    private OpsAuditRecorder audit;
+
     @BeforeEach
     void setUp() {
         DriverManagerDataSource ds = new DriverManagerDataSource(
@@ -98,7 +101,7 @@ class KbDocumentFlowTest {
 
         storage = mock(ObjectStorageService.class);
         indexJobs = mock(KbIndexJobs.class);
-        OpsAuditRecorder audit = mock(OpsAuditRecorder.class);
+        audit = mock(OpsAuditRecorder.class);
 
         byte[] bytes = markdown().getBytes(StandardCharsets.UTF_8);
         when(storage.objectExists(anyString())).thenReturn(true);
@@ -184,8 +187,57 @@ class KbDocumentFlowTest {
     }
 
     @Test
-    void reviewerCannotApproveOwnSubmission() {
-        long docId = draftWithParsedVersion();
+    void changingAudienceFlipsUserVisibilityImmediately() {
+        long docId = publishedWithAudience("DM-SWITCH-001", "USER");
+        assertTrue(userSees(docId), "初始是 USER，用户侧应当能检索到");
+
+        KbDocDtos.DocRow row = service.changeAudience(docId,
+                new KbDocDtos.AudienceForm("DOCTOR", "这份只给医生看"), OPS_ID);
+        assertEquals("DOCTOR", row.audience());
+        assertFalse(userSees(docId),
+                "改受众立即生效：受众不进向量库，过滤在检索回源的 SQL 上，不需要重跑索引");
+        verify(audit).record(eq("kb"), eq("kb_doc_audience"), anyString(), eq("kb_doc"), eq(docId),
+                argThat(detail -> detail != null && detail.contains("\"after\":\"DOCTOR\"")));
+
+        service.changeAudience(docId, new KbDocDtos.AudienceForm("BOTH", "患者也需要这段内容"), OPS_ID);
+        assertTrue(userSees(docId), "改成 BOTH 后用户侧重新可见");
+    }
+
+    @Test
+    void audienceChangeRejectsBadValueAndShortReason() {
+        long docId = publishedWithAudience("DM-SWITCH-002", "USER");
+
+        BizException badValue = assertThrows(BizException.class, () -> service.changeAudience(docId,
+                new KbDocDtos.AudienceForm("PATIENT", "想给患者看"), OPS_ID));
+        assertEquals(ErrorCode.BAD_REQUEST, badValue.getErrorCode());
+
+        BizException shortReason = assertThrows(BizException.class, () -> service.changeAudience(docId,
+                new KbDocDtos.AudienceForm("DOCTOR", "改"), OPS_ID));
+        assertEquals(ErrorCode.UNPROCESSABLE, shortReason.getErrorCode());
+
+        // 校验没过就不该写库、也不该留痕（否则审计里会出现一条"改成功了"的假记录）
+        assertEquals("USER", service.detail(docId).doc().audience());
+        verify(audit, never()).record(eq("kb"), eq("kb_doc_audience"), any(), any(), any(), any());
+    }
+
+    @Test
+    void listFiltersByAudience() {
+        long userDoc = publishedWithAudience("DM-FILTER-U", "USER");
+        long doctorDoc = publishedWithAudience("DM-FILTER-D", "DOCTOR");
+
+        List<Long> doctorOnly = service.list(null, null, null, "DOCTOR", null, 1, 20).records()
+                .stream().map(KbDocDtos.DocRow::id).toList();
+        assertTrue(doctorOnly.contains(doctorDoc));
+        assertFalse(doctorOnly.contains(userDoc), "按受众筛选要真的生效，否则运营会以为库里没有");
+
+        BizException error = assertThrows(BizException.class,
+                () -> service.list(null, null, null, "PATIENT", null, 1, 20));
+        assertEquals(ErrorCode.BAD_REQUEST, error.getErrorCode(),
+                "非法受众值应当直接拒绝，而不是返回空列表");
+    }
+
+    @Test
+    void reviewerCannotApproveOwnSubmission() {        long docId = draftWithParsedVersion();
 
         service.submit(docId, 1, OPS_ID);
         BizException error = assertThrows(BizException.class,
@@ -334,6 +386,12 @@ class KbDocumentFlowTest {
     }
 
     /** 建好文档、传好第 1 版并解析完成，返回 docId（多数用例的起点）。 */
+    /** 用户侧能不能检索到这篇文档（回源校验的真实入口）。 */
+    private boolean userSees(long docId) {
+        return versionMapper.selectVisible(List.of(docId), LocalDateTime.now())
+                .stream().anyMatch(row -> row.getDocId().longValue() == docId);
+    }
+
     private long draftWithParsedVersion() {
         long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-" + UUID.randomUUID(), "MEDICAL",
                 "糖尿病用药说明", "L1", null, 10, null), OPS_ID);

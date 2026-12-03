@@ -29,9 +29,9 @@ import java.util.List;
  */
 public interface KbDocumentService {
 
-    /** 列表（可按最新版本状态筛选）。 */
-    KbDocPage list(String category, String riskLevel, String reviewState, String keyword, int pageNum,
-                   int pageSize);
+    /** 列表（可按最新版本状态、受众筛选）。 */
+    KbDocPage list(String category, String riskLevel, String reviewState, String audience, String keyword,
+                   int pageNum, int pageSize);
 
     /** 详情：文档头 + 全部版本。 */
     KbDocDtos.DocDetail detail(long docId);
@@ -73,6 +73,18 @@ public interface KbDocumentService {
 
     /** 下架：PUBLISHED → ARCHIVED 并清理向量。 */
     KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId);
+
+    /**
+     * 改受众（{@code USER} / {@code DOCTOR} / {@code BOTH}）。
+     *
+     * <p>三点语义要记住：</p>
+     * <ol>
+     *   <li>受众是<b>文档级</b>的，不随版本走——同一文档不同版本可见性不一致，检索时就是"时而查得到时而查不到"；</li>
+     *   <li>改这一列<b>不需要重建索引</b>：PG 里没有受众信息，过滤发生在检索回源的那条 SQL 上；</li>
+     *   <li>已发布的文档改成 {@code DOCTOR} 后，用户侧<b>立刻查不到</b>——这是预期行为，不是故障。</li>
+     * </ol>
+     */
+    KbDocDtos.DocRow changeAudience(long docId, KbDocDtos.AudienceForm form, Long operatorId);
 
     /** 列表结果（本模块自带一个最小分页壳，避免把 IPage 依赖漏到 Controller 之外）。 */
     record KbDocPage(int pageNum, int pageSize, long total, List<KbDocDtos.DocRow> records) {

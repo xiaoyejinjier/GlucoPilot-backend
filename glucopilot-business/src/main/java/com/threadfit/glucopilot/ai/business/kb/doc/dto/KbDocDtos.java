@@ -24,6 +24,16 @@ public final class KbDocDtos {
                                String audience, Integer priority, String remark) {
     }
 
+    /**
+     * 改受众：{@code audience} 三选一，{@code reason} 必填（≥4 字）。
+     *
+     * <p>为什么要单独一个表单而不是并进编辑接口：改受众直接改变"谁能检索到"，
+     * 属于治理动作，必须单独留痕、单独权限（{@code ai:kb:admin}），
+     * 而不是和改标题混在同一条审计里。</p>
+     */
+    public record AudienceForm(String audience, String reason) {
+    }
+
     /** 列表行：一屏能看全的状态，不返回原文/块序列。 */
     public record DocRow(long id, String docCode, String category, String title, String riskLevel,
                          String audience, Integer priority, Integer latestVersion, String latestState,

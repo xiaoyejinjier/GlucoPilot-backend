@@ -146,13 +146,19 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     }
 
     @Override
-    public KbDocPage list(String category, String riskLevel, String reviewState, String keyword, int pageNum,
-                          int pageSize) {
+    public KbDocPage list(String category, String riskLevel, String reviewState, String audience, String keyword,
+                          int pageNum, int pageSize) {
         int safePageNum = Math.max(pageNum, 1);
         int safePageSize = Math.min(Math.max(pageSize, 1), 100);
+        String audienceFilter = upper(audience);
+        if (audienceFilter != null && !AUDIENCES.contains(audienceFilter)) {
+            // 与新建同口径：非法值直接拒绝，而不是"筛不到东西"让运营以为库里没有
+            throw new BizException(ErrorCode.BAD_REQUEST, "audience 只能是 USER / DOCTOR / BOTH");
+        }
         var wrapper = Wrappers.lambdaQuery(KbDoc.class)
                 .eq(StringUtils.hasText(category), KbDoc::getCategory, upper(category))
                 .eq(StringUtils.hasText(riskLevel), KbDoc::getRiskLevel, upper(riskLevel))
+                .eq(audienceFilter != null, KbDoc::getAudience, audienceFilter)
                 .and(StringUtils.hasText(keyword), w -> w
                         .like(KbDoc::getTitle, keyword.trim())
                         .or().like(KbDoc::getDocCode, keyword.trim()))
@@ -523,6 +529,35 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     }
 
     // ---------------------------------------------------------------- 内部
+
+    @Override
+    public KbDocDtos.DocRow changeAudience(long docId, KbDocDtos.AudienceForm form, Long operatorId) {
+        KbDoc doc = requireDoc(docId);
+        String target = form == null ? null : upper(form.audience());
+        if (target == null || !AUDIENCES.contains(target)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "audience 只能是 USER / DOCTOR / BOTH");
+        }
+        // 与块级编辑同口径：改可见范围必须说明理由，否则审计只有"谁改的"、没有"为什么改"
+        BlockEditValidator.requireReason(form.reason());
+        String before = doc.getAudience() == null ? "USER" : doc.getAudience();
+        if (before.equals(target)) {
+            // 幂等：重复提交同一个值不写库也不留痕，避免审计里出现一串无意义的"改成了原值"
+            return toDocRow(doc, latestVersionOf(docId));
+        }
+        if (docMapper.updateAudience(docId, target, operatorId, LocalDateTime.now()) == 0) {
+            throw new BizException(ErrorCode.NOT_FOUND, "文档不存在或已删除：" + docId);
+        }
+        audit.record("kb", "kb_doc_audience", "修改知识库文档受众", "kb_doc", docId,
+                "{\"before\":\"" + before + "\",\"after\":\"" + target + "\",\"reason\":\""
+                        + form.reason().trim().replace("\"", "'") + "\"}");
+        KbDoc fresh = requireDoc(docId);
+        return toDocRow(fresh, latestVersionOf(docId));
+    }
+
+    private KbDocVersion latestVersionOf(long docId) {
+        List<KbDocVersion> versions = versionMapper.listByDoc(docId);
+        return versions.isEmpty() ? null : versions.get(0);
+    }
 
     private KbDoc requireDoc(long docId) {
         KbDoc doc = docMapper.selectById(docId);

@@ -6,6 +6,7 @@ import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocVersionMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbIndexTaskMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbMedicalTermMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbVisibleVersionRow;
 import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
 import com.threadfit.glucopilot.ai.business.kb.doc.service.KbDocumentService;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.BlockEditValidator;
@@ -33,6 +34,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -121,7 +123,7 @@ class KbDocumentFlowTest {
     @Test
     void fullPathParsesEditsSubmitsReviewsAndPublishes() {
         long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-001", "MEDICAL", "糖尿病用药说明",
-                "L1", 10, "首版"), OPS_ID);
+                "L1", null, 10, "首版"), OPS_ID);
 
         KbDocDtos.UploadCredentialVo credential =
                 service.uploadCredential(docId, "demo.md", 512, OPS_ID);
@@ -162,6 +164,23 @@ class KbDocumentFlowTest {
                 Integer.class, docId);
         assertEquals(1, tasks);
         verify(indexJobs).publish(anyLong(), eq(docId), eq(1), eq("publish"));
+    }
+
+    @Test
+    void doctorOnlyDocumentIsInvisibleToUserRetrieval() {
+        // 同一份 markdown 落成三篇：给用户 / 给医生 / 两边都用
+        long userDoc = publishedWithAudience("DM-USER-001", "USER");
+        long doctorDoc = publishedWithAudience("DM-DOC-001", "DOCTOR");
+        long bothDoc = publishedWithAudience("DM-BOTH-001", "BOTH");
+
+        List<Long> visible = versionMapper
+                .selectVisible(List.of(userDoc, doctorDoc, bothDoc), LocalDateTime.now())
+                .stream().map(row -> row.getDocId()).toList();
+
+        assertTrue(visible.contains(userDoc), "USER 文档必须能被用户对话检索到");
+        assertTrue(visible.contains(bothDoc), "BOTH 两边都用，用户侧也应当可见");
+        assertFalse(visible.contains(doctorDoc),
+                "面向医生的原文一旦进用户检索池，模型会把「A 级证据」原样引用给患者");
     }
 
     @Test
@@ -261,7 +280,7 @@ class KbDocumentFlowTest {
     @Test
     void medicalNumbersAreLockedForHighRiskDocs() {
         long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-002", "MEDICAL", "格列美脲说明书",
-                "L3", 10, null), OPS_ID);
+                "L3", null, 10, null), OPS_ID);
         service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
         KbDocDtos.PreviewVo preview = service.parse(docId, 1, OPS_ID);
 
@@ -294,7 +313,7 @@ class KbDocumentFlowTest {
     @Test
     void submitWithoutParsedBlocksIsRejected() {
         long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-003", "MEDICAL", "未解析的文档",
-                "L1", 1, null), OPS_ID);
+                "L1", null, 1, null), OPS_ID);
         service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
 
         BizException error = assertThrows(BizException.class, () -> service.submit(docId, 1, OPS_ID));
@@ -317,9 +336,20 @@ class KbDocumentFlowTest {
     /** 建好文档、传好第 1 版并解析完成，返回 docId（多数用例的起点）。 */
     private long draftWithParsedVersion() {
         long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-" + UUID.randomUUID(), "MEDICAL",
-                "糖尿病用药说明", "L1", 10, null), OPS_ID);
+                "糖尿病用药说明", "L1", null, 10, null), OPS_ID);
         service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
         service.parse(docId, 1, OPS_ID);
+        return docId;
+    }
+
+    /** 走完「建文档 → 建版本 → 解析 → 提交 → 医生通过」，用来准备"已发布"的样本。 */
+    private long publishedWithAudience(String docCode, String audience) {
+        long docId = service.create(new KbDocDtos.DocumentForm(docCode, "MEDICAL", "受众测试",
+                "L1", audience, 10, null), OPS_ID);
+        service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+        service.parse(docId, 1, OPS_ID);
+        service.submit(docId, 1, OPS_ID);
+        service.review(docId, 1, new KbDocDtos.ReviewForm(true, null), DOCTOR_ID);
         return docId;
     }
 
@@ -351,7 +381,8 @@ class KbDocumentFlowTest {
     private void createSchema() {
         List<String> ddl = List.of(
                 "CREATE TABLE kb_doc (id BIGINT AUTO_INCREMENT PRIMARY KEY, doc_code VARCHAR(64), "
-                        + "category VARCHAR(16), title VARCHAR(200), risk_level VARCHAR(8), priority INT, "
+                        + "category VARCHAR(16), title VARCHAR(200), risk_level VARCHAR(8), "
+                        + "audience VARCHAR(16) DEFAULT 'USER', priority INT, "
                         + "remark VARCHAR(500), created_by BIGINT, gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
                         + "updated_by BIGINT, gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP, deleted_by BIGINT, "
                         + "deleted_at TIMESTAMP, is_deleted INT DEFAULT 0)",

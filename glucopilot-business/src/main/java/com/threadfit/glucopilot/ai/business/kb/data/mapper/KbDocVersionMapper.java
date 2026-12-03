@@ -164,7 +164,10 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      * <ul>
      *   <li>{@code review_state = 'PUBLISHED'}——草稿、待审、已归档一律不可检索；</li>
      *   <li>在有效期内（{@code effective_from <= now < effective_to}，空表示不限）；</li>
-     *   <li>文档本身没被逻辑删除。</li>
+     *   <li>文档本身没被逻辑删除；</li>
+     *   <li><b>受众是 {@code USER} 或 {@code BOTH}</b>——面向医生的指南原文不能进用户对话的检索池，
+     *       否则模型会把「A 级证据支持……」原样引用给患者，那是对象错位。这个条件写死在 SQL 里、
+     *       不给调用方传参：它是安全边界，不是业务选项。</li>
      * </ul>
      *
      * <p>一次 {@code IN} 查询（候选 ≤20 个文档，主键级），代价 &lt;1ms，换来"下架必定生效"。
@@ -174,6 +177,7 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
             + "WHERE v.doc_id IN "
             + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
             + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "
+            + "AND d.audience IN ('USER','BOTH') "
             + "AND (v.effective_from IS NULL OR v.effective_from &lt;= #{now}) "
             + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now})</script>")
     List<KbVisibleVersionRow> selectVisible(@Param("docIds") java.util.Collection<Long> docIds,

@@ -84,6 +84,15 @@ public class KbDocumentServiceImpl implements KbDocumentService {
 
     private static final Set<String> RISK_LEVELS = Set.of("L1", "L2", "L3");
 
+    /**
+     * 受众取值：本文档写给谁看。
+     *
+     * <p>它决定检索侧可不可见——用户对话的检索池只放 {@code USER} 与 {@code BOTH}（见
+     * {@code KbDocVersionMapper.selectVisible}）。之所以在服务层校验而不是只靠数据库 CHECK：
+     * CHECK 报的是 3819 引擎错误，运营看不懂；这里能直接回「audience 只能是 USER / DOCTOR / BOTH」。
+     */
+    private static final Set<String> AUDIENCES = Set.of("USER", "DOCTOR", "BOTH");
+
     private static final Set<String> EDITABLE_STATES = Set.of("DRAFT", "IN_REVIEW");
 
     private static final int MAX_TITLE_CHARS = 200;
@@ -208,6 +217,14 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         if (title.length() > MAX_TITLE_CHARS) {
             throw new BizException(ErrorCode.BAD_REQUEST, "标题不能超过 " + MAX_TITLE_CHARS + " 字");
         }
+        // 受众留空按 USER：绝大多数文档是写给用户的，默认值应当是最常见的那一种。
+        String audience = upper(form.audience());
+        if (audience == null) {
+            audience = "USER";
+        }
+        if (!AUDIENCES.contains(audience)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "audience 只能是 USER / DOCTOR / BOTH");
+        }
         String docCode = trim(form.docCode());
         if (docCode == null) {
             docCode = "KB-" + LocalDateTime.now().format(CODE_DATE) + "-"
@@ -223,13 +240,15 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         doc.setCategory(category);
         doc.setTitle(title);
         doc.setRiskLevel(riskLevel);
+        doc.setAudience(audience);
         doc.setPriority(form.priority() == null ? 100 : form.priority());
         doc.setRemark(trim(form.remark()));
         doc.setCreatedBy(operatorId);
         doc.setUpdatedBy(operatorId);
         docMapper.insert(doc);
         audit.record("kb", "kb_doc_create", "新建知识库文档", "kb_doc", doc.getId(),
-                "{\"category\":\"" + category + "\",\"riskLevel\":\"" + riskLevel + "\"}");
+                "{\"category\":\"" + category + "\",\"riskLevel\":\"" + riskLevel
+                        + "\",\"audience\":\"" + audience + "\"}");
         return doc.getId();
     }
 
@@ -531,7 +550,8 @@ public class KbDocumentServiceImpl implements KbDocumentService {
 
     private KbDocDtos.DocRow toDocRow(KbDoc doc, KbDocVersion latest) {
         return new KbDocDtos.DocRow(doc.getId(), doc.getDocCode(), doc.getCategory(), doc.getTitle(),
-                doc.getRiskLevel(), doc.getPriority(),
+                doc.getRiskLevel(), doc.getAudience() == null ? "USER" : doc.getAudience(),
+                doc.getPriority(),
                 latest == null ? null : latest.getDocVersion(),
                 latest == null ? null : latest.getReviewState(),
                 latest == null ? null : latest.getChunkCount(),

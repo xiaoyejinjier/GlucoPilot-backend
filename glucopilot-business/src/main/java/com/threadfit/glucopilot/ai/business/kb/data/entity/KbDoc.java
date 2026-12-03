@@ -35,6 +35,17 @@ public class KbDoc extends BaseEntity {
     /** L1 可自由编辑 / L2、L3 只能改结构与非医学表述（见 BlockEditValidator）。 */
     private String riskLevel;
 
+    /**
+     * 受众：{@code USER} 只给用户 / {@code DOCTOR} 只给医生 / {@code BOTH} 两边都用。
+     *
+     * <p>它是「这篇文档写给谁看」，不随修订变化，所以放在身份表而不是版本表：放在版本表会让
+     * 同一篇文档的不同版本受众不一致，检索时表现成「同一文档时而可见时而不可见」。
+     *
+     * <p>检索侧强制过滤（{@code KbDocVersionMapper.selectVisible} 只放 {@code USER}/{@code BOTH}）：
+     * 面向医生的指南原文一旦进用户对话，模型会把「A 级证据」原样引用给患者，那是对象错位。
+     */
+    private String audience;
+
     /** 排序权重，越小越靠前。 */
     private Integer priority;
 

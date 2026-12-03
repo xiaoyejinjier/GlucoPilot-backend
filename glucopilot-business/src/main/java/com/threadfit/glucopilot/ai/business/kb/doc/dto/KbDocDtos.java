@@ -21,13 +21,13 @@ public final class KbDocDtos {
 
     /** 新建文档（版本为空，随后上传原文产生第 1 版）。 */
     public record DocumentForm(String docCode, String category, String title, String riskLevel,
-                               Integer priority, String remark) {
+                               String audience, Integer priority, String remark) {
     }
 
     /** 列表行：一屏能看全的状态，不返回原文/块序列。 */
     public record DocRow(long id, String docCode, String category, String title, String riskLevel,
-                         Integer priority, Integer latestVersion, String latestState, Integer chunkCount,
-                         Integer tokenCount, LocalDateTime updatedAt) {
+                         String audience, Integer priority, Integer latestVersion, String latestState,
+                         Integer chunkCount, Integer tokenCount, LocalDateTime updatedAt) {
     }
 
     /** 详情：文档头 + 全部版本（新→旧）。 */

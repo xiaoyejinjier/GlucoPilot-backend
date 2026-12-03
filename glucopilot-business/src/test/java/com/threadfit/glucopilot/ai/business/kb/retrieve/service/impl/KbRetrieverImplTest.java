@@ -18,6 +18,9 @@ import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
 import com.threadfit.glucopilot.ai.business.kb.vector.InMemoryVectorStore;
 import com.threadfit.glucopilot.ai.business.kb.vector.KbVector;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorHit;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorStore;
+import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -63,7 +66,7 @@ class KbRetrieverImplTest {
         ObjectProvider<KbEmbeddingClient> clientProvider = mock(ObjectProvider.class);
         when(clientProvider.getIfAvailable()).thenReturn(embeddingClient);
 
-        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, storeProvider, clientProvider);
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, storeProvider, clientProvider, noGate());
     }
 
     @Test
@@ -73,7 +76,7 @@ class KbRetrieverImplTest {
         givenContents(chunk(11L, "二甲双胍常见不良反应", "二甲双胍常见胃肠道反应。"));
         givenVisible(visible(DOC, VERSION, "MEDICAL", "二甲双胍用药说明"));
         vectorStore = new InMemoryVectorStore();
-        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(null), provider(null));
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(null), provider(null), noGate());
 
         KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 3));
 
@@ -165,7 +168,7 @@ class KbRetrieverImplTest {
                 throw new IllegalStateException("embedding 服务不可用");
             }
         };
-        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(vectorStore), provider(broken));
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(vectorStore), provider(broken), noGate());
 
         KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 3));
 
@@ -246,6 +249,86 @@ class KbRetrieverImplTest {
                 return value;
             }
         };
+    }
+
+    /** 关掉两路相关性判定：既有用例只关心融合/裁剪/降级，不该被阈值干扰。 */
+    private static AiKbProperties noGate() {
+        return gated(0, 0);
+    }
+
+    private static AiKbProperties gated(double minSimilarity, int minOverlap) {
+        AiKbProperties properties = new AiKbProperties();
+        properties.getRetrieve().setMinVectorSimilarity(minSimilarity);
+        properties.getRetrieve().setMinQueryOverlap(minOverlap);
+        return properties;
+    }
+
+    @Test
+    @DisplayName("相关性下限：向量分不够且二元组不重合的候选应被筛掉，并计入 droppedLowScore")
+    void 低相关候选应被筛掉() {
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(vectorStore), provider(embeddingClient),
+                gated(0.32, 2));
+        givenLexical(row(1L, 9L, VERSION, 0.9), row(2L, DOC, VERSION, 0.8));
+        givenVisible(visible(9L, VERSION, "MEDICAL", "睡眠呼吸暂停"), visible(DOC, VERSION, "MEDICAL", "二甲双胍用药说明"));
+        givenContents(chunk(1L, 9L, "检查手段", "多导睡眠监测是诊断金标准。"),
+                chunk(2L, "常见不良反应", "二甲双胍常见胃肠道反应。"));
+
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 5));
+
+        assertThat(result.passages()).hasSize(1);
+        assertThat(result.passages().getFirst().chunkId()).isEqualTo(2L);
+        assertThat(result.droppedLowScore()).isEqualTo(1);
+        // 有命中时 note 是引用要求，不提"筛掉几条"——那句话只在空结果时才有意义
+        assertThat(result.note()).contains("知识库原文");
+    }
+
+    @Test
+    @DisplayName("相关性下限：全被筛掉时要说清「召回到了但都不相关」，而不是「没有收录」")
+    void 全被筛掉时的提示语() {
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(vectorStore), provider(embeddingClient),
+                gated(0.32, 2));
+        givenLexical(row(1L, 9L, VERSION, 0.9), row(2L, 9L, VERSION, 0.8));
+        givenVisible(visible(9L, VERSION, "MEDICAL", "睡眠呼吸暂停"));
+        givenContents(chunk(1L, 9L, "检查手段", "多导睡眠监测是诊断金标准。"),
+                chunk(2L, 9L, "治疗", "持续气道正压通气是首选治疗。"));
+
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 5));
+
+        assertThat(result.passages()).isEmpty();
+        assertThat(result.droppedLowScore()).isEqualTo(2);
+        assertThat(result.note()).contains("相关性下限");
+    }
+
+    @Test
+    @DisplayName("相关性下限：向量相似度达标时，即使文字完全不重合也保留（同义改写的场景）")
+    void 向量达标即可保留() {
+        KbVectorStore store = mock(KbVectorStore.class);
+        when(store.available()).thenReturn(true);
+        when(store.search(any())).thenReturn(List.of(new KbVectorHit(1L, DOC, VERSION, "MEDICAL", 0.91)));
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(store), provider(embeddingClient),
+                gated(0.32, 2));
+        givenLexical();
+        givenVisible(visible(DOC, VERSION, "MEDICAL", "二甲双胍用药说明"));
+        givenContents(chunk(1L, "降糖药", "口服降糖药应在餐后服用。"));
+
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍怎么吃", null, 3));
+
+        assertThat(result.passages()).hasSize(1);
+        assertThat(result.droppedLowScore()).isZero();
+    }
+
+    @Test
+    @DisplayName("相关性下限：查询不足四个字时词法阈值退化为重合一组，别把真命中筛空")
+    void 短查询阈值退化() {
+        retriever = new KbRetrieverImpl(chunkMapper, versionMapper, provider(vectorStore), provider(embeddingClient),
+                gated(0, 2));
+        givenLexical(row(1L, DOC, VERSION, 0.9));
+        givenVisible(visible(DOC, VERSION, "MEDICAL", "痛风饮食"));
+        givenContents(chunk(1L, "饮食要点", "痛风患者应限制高嘌呤食物。"));
+
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("痛风", null, 3));
+
+        assertThat(result.passages()).hasSize(1);
     }
 
     private static KbChunkLexicalRow row(long chunkId, long docId, int version, double score) {

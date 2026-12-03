@@ -17,6 +17,10 @@ import java.util.List;
  *                     不参与任何阈值判断）。
  * @param latencyMs    检索本体耗时（毫秒，不含落审计）
  * @param note         给模型看的一句话说明（空结果时告诉它"没收录"而不是让它硬编）
+ * @param droppedLowScore 被相关性下限筛掉的候选条数
+ *                     <p>为什么单独计数而不是只记日志：{@code hit=0} 有两种完全不同的成因——
+ *                     "库里确实没有"与"召回了但都不相关"。前者要补内容，后者要调阈值或加 reranker，
+ *                     不做区分就会一直往错的方向补文档。</p>
  */
 public record KbRetrieveResult(List<KbPassage> passages,
                                int lexicalHits,
@@ -25,10 +29,11 @@ public record KbRetrieveResult(List<KbPassage> passages,
                                List<Long> fusedIds,
                                double topScore,
                                long latencyMs,
-                               String note) {
+                               String note,
+                               int droppedLowScore) {
 
     public static KbRetrieveResult empty(String note) {
-        return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L, note);
+        return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L, note, 0);
     }
 
     public boolean isEmpty() {

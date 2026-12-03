@@ -66,6 +66,14 @@ public class KbQueryLog {
     /** 1=有命中并注入。 */
     private Integer hit;
 
+    /**
+     * 被相关性下限筛掉的候选条数。
+     *
+     * <p>用它区分 {@code hit=0} 的两种成因：{@code >0} 表示「召回到了但都不相关」（该调阈值或上 reranker），
+     * {@code =0} 才是「库里确实没有」（该补内容）。</p>
+     */
+    private Integer droppedLowScore;
+
     private Integer latencyMs;
 
     private LocalDateTime gmtCreate;

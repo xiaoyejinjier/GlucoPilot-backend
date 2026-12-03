@@ -55,7 +55,7 @@ class KnowledgeSearchToolsTest {
         when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
                 List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL",
                         "二甲双胍用药说明 > 常见不良反应", "胃肠道反应最常见。", 0.032, false)),
-                2, 1, false, List.of(11L), 0.032, 12L, "以下内容来自知识库原文"));
+                2, 1, false, List.of(11L), 0.032, 12L, "以下内容来自知识库原文", 0));
 
         String out = tools(retriever, mock(KbQueryRecorder.class))
                 .searchKnowledge("二甲双胍常见不良反应", null, 3, CONTEXT);
@@ -139,7 +139,7 @@ class KnowledgeSearchToolsTest {
         when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
                 List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL",
                         "二甲双胍用药说明 > 常见不良反应", "胃肠道反应最常见。", 0.032, false)),
-                5, 5, false, List.of(11L, 12L), 0.032, 21L, "以下内容来自知识库原文"));
+                5, 5, false, List.of(11L, 12L), 0.032, 21L, "以下内容来自知识库原文", 0));
         ToolContext context =
                 new ToolContext(Map.of(AiToolContext.USER_ID, 7L, AiToolContext.SESSION_ID, 19L,
                         AiToolContext.USER_MSG_ID, 24L));

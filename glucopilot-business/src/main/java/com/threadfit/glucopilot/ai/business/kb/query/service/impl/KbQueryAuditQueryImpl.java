@@ -53,6 +53,7 @@ public class KbQueryAuditQueryImpl implements KbQueryAuditQuery {
                     row.getDegraded(),
                     row.getHit() != null && row.getHit() == 1,
                     row.getLatencyMs(),
+                    value(row.getDroppedLowScore()),
                     row.getGmtCreate()));
         }
         return PageResult.of(query.getPageNum(), query.getPageSize(), page.getTotal(), rows);

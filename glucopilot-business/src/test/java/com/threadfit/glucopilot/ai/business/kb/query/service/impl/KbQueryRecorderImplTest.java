@@ -46,7 +46,7 @@ class KbQueryRecorderImplTest {
 
     private static KbRetrieveResult hit() {
         return new KbRetrieveResult(List.of(passage(11L)), 5, 5, false,
-                List.of(11L, 12L), 0.0328, 37L, "以下内容来自知识库原文");
+                List.of(11L, 12L), 0.0328, 37L, "以下内容来自知识库原文", 0);
     }
 
     @Test
@@ -101,10 +101,10 @@ class KbQueryRecorderImplTest {
 
         // 向量通道挂了：命中少是通道问题，不是内容缺失
         recorder.record(new KbQueryRecord(7L, null, null, "二甲双胍", null,
-                new KbRetrieveResult(List.of(), 3, 0, true, List.of(), 0.01, 5L, "词法单路")));
+                new KbRetrieveResult(List.of(), 3, 0, true, List.of(), 0.01, 5L, "词法单路", 0)));
         // 通道正常但两路都空：这才是"知识库真没收录"
         recorder.record(new KbQueryRecord(7L, null, null, "某个没收录的主题", null,
-                new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 4L, "没有收录")));
+                new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 4L, "没有收录", 0)));
 
         ArgumentCaptor<KbQueryLog> captor = ArgumentCaptor.forClass(KbQueryLog.class);
         verify(mapper, org.mockito.Mockito.times(2)).insert(captor.capture());

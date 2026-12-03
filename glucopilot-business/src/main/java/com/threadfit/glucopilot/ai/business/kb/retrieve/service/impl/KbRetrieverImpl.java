@@ -12,6 +12,7 @@ import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
 import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorHit;
 import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorQuery;
+import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
 import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorStore;
 
 import lombok.RequiredArgsConstructor;
@@ -79,6 +80,7 @@ public class KbRetrieverImpl implements KbRetriever {
     private final ObjectProvider<KbVectorStore> vectorStoreProvider;
 
     private final ObjectProvider<KbEmbeddingClient> embeddingClientProvider;
+    private final AiKbProperties kbProperties;
 
     @Override
     public KbRetrieveResult retrieve(KbRetrieveQuery query) {
@@ -86,7 +88,7 @@ public class KbRetrieverImpl implements KbRetriever {
         String keyword = normalize(query == null ? null : query.query());
         if (keyword == null) {
             return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L,
-                    "检索词为空，请给出要查的主题或问题");
+                    "检索词为空，请给出要查的主题或问题", 0);
         }
         int topK = clampTopK(query.topK());
         List<String> categories = categoriesOf(query);
@@ -114,7 +116,7 @@ public class KbRetrieverImpl implements KbRetriever {
         if (fused.isEmpty()) {
             return new KbRetrieveResult(List.of(), lexical.size(), vector.size(), degraded, List.of(), 0.0,
                     elapsed(started),
-                    "知识库里没有检索到相关资料；请如实告诉用户「知识库暂时没有收录这个问题」，不要凭印象编造。");
+                    "知识库里没有检索到相关资料；请如实告诉用户「知识库暂时没有收录这个问题」，不要凭印象编造。", 0);
         }
 
         // 先按融合分排序，再回源校验：fusedIds 要反映"融合后的名次"，不受可见性影响
@@ -128,30 +130,145 @@ public class KbRetrieverImpl implements KbRetriever {
 
         Map<String, KbVisibleVersionRow> visible = visibleVersions(ordered);
 
-        Map<Long, KbChunk> contents = contentsOf(pick(ordered, visible, categories, topK));
-        List<KbPassage> passages = new ArrayList<>(topK);
+        // 相关性下限：先按「任一通道给足证据」筛一遍，再做同文档限额与截断。
+        // 顺序有讲究——限额（MAX_PER_DOC）与 topK 是"配额"，相关性是"资格"，
+        // 先限额会把配额浪费在不相关的块上（库里只有一篇文档时尤其明显）。
+        Map<Long, KbVectorHit> vectorByChunk = indexById(vector);
+        Map<Long, KbChunk> candidateChunks = contentsOf(idsOf(ordered));
+        int dropped = 0;
+        List<Candidate> relevant = new ArrayList<>(ordered.size());
         for (Candidate candidate : ordered) {
             if (!visible.containsKey(key(candidate.docId, candidate.docVersion))) {
                 continue;
             }
-            KbChunk chunk = contents.get(candidate.chunkId);
+            KbChunk chunk = candidateChunks.get(candidate.chunkId);
             if (chunk == null) {
                 continue;
             }
+            if (!isRelevant(keyword, chunk.getContent(), vectorByChunk.get(candidate.chunkId))) {
+                dropped++;
+                continue;
+            }
+            relevant.add(candidate);
+        }
+
+        List<Long> picked = pick(relevant, visible, categories, topK);
+        Map<Long, KbChunk> contents = contentsOf(picked);
+        List<KbPassage> passages = new ArrayList<>(picked.size());
+        for (Long chunkId : picked) {
+            KbChunk chunk = contents.get(chunkId);
+            if (chunk == null) {
+                continue;
+            }
+            Candidate candidate = candidateOf(relevant, chunkId);
             KbVisibleVersionRow row = visible.get(key(candidate.docId, candidate.docVersion));
             passages.add(toPassage(row, chunk, candidate.score));
         }
 
-        String note = passages.isEmpty()
-                ? "命中的内容都已下架或不在有效期内，请告诉用户知识库暂时查不到。"
-                : (degraded
-                        ? "检索为词法单路（向量通道暂不可用），结果可能不全；引用时以原文为准。"
-                        : "以下内容来自知识库原文，引用时请指明出自哪篇文档；没检索到的不要补写。");
-        log.info("知识库检索 query={} 词法={} 向量={} 融合={} 命中={} 降级={} 耗时={}ms",
-                keyword, lexical.size(), vector.size(), fusedIds.size(), passages.size(), degraded,
+        String note = noteOf(passages, degraded, dropped);
+        log.info("知识库检索 query={} 词法={} 向量={} 融合={} 低相关={} 命中={} 降级={} 耗时={}ms",
+                keyword, lexical.size(), vector.size(), fusedIds.size(), dropped, passages.size(), degraded,
                 elapsed(started));
         return new KbRetrieveResult(passages, lexical.size(), vector.size(), degraded,
-                List.copyOf(fusedIds), topScore, elapsed(started), note);
+                List.copyOf(fusedIds), topScore, elapsed(started), note, dropped);
+    }
+
+    /**
+     * 一条候选是否"沾边"。
+     *
+     * <p>两条通道的证据性质不同，任一条达标即算相关：
+     * 向量看余弦相似度（绝对量纲，可比），词法看查询与正文的字符二元组重合数（ngram 分数不可比，
+     * 只能用重合当证据）。都不达标 = 这条只是把 top-k 填满的填充物，交出去只会让回答更像有依据。
+     *
+     * <p>为什么要考虑 {@code query} 长度：中文两个字的问题（例如"痛风"）切不出 2 组二元组，
+     * 用固定阈值会把真命中全筛掉，所以短查询退化为"至少重合 1 组"。
+     *
+     * <p>两个阈值都设为 0 时完全不做判定（直接放行）：这是留给调参与单测的开关，
+     * 生产默认 0.32/2 永不关闭——关掉它等于把"top-k 填充物"重新放回上下文。
+     */
+    private boolean isRelevant(String keyword, String content, KbVectorHit vectorHit) {
+        double minSimilarity = kbProperties.getRetrieve().getMinVectorSimilarity();
+        int configuredOverlap = kbProperties.getRetrieve().getMinQueryOverlap();
+        if (minSimilarity <= 0 && configuredOverlap <= 0) {
+            return true;
+        }
+        if (minSimilarity > 0 && vectorHit != null && vectorHit.score() >= minSimilarity) {
+            return true;
+        }
+        if (configuredOverlap <= 0) {
+            return false;
+        }
+        int required = keyword.length() < 4 ? 1 : configuredOverlap;
+        return overlapOf(keyword, content) >= required;
+    }
+
+    /** 查询与正文共有的字符二元组个数（去空白与标点后再比，避免"、"和空格制造假重合）。 */
+    static int overlapOf(String query, String content) {
+        String q = compact(query);
+        String c = compact(content);
+        if (q.isEmpty() || c.isEmpty()) {
+            return 0;
+        }
+        if (q.length() < 2) {
+            return c.contains(q) ? 1 : 0;
+        }
+        int hits = 0;
+        for (int i = 0; i + 1 < q.length(); i++) {
+            if (c.contains(q.substring(i, i + 2))) {
+                hits++;
+            }
+        }
+        return hits;
+    }
+
+    private static String compact(String text) {
+        if (text == null) {
+            return "";
+        }
+        // \p{P} 覆盖中文标点、\p{S} 覆盖符号：只留字与数字，二元组才不会被标点切碎
+        return text.replaceAll("[\\s\\p{P}\\p{S}]+", "").toLowerCase(Locale.ROOT);
+    }
+
+    private static Map<Long, KbVectorHit> indexById(List<KbVectorHit> vector) {
+        Map<Long, KbVectorHit> map = new HashMap<>();
+        for (KbVectorHit hit : vector) {
+            if (hit != null) {
+                map.put(hit.chunkId(), hit);
+            }
+        }
+        return map;
+    }
+
+    private static List<Long> idsOf(List<Candidate> ordered) {
+        List<Long> ids = new ArrayList<>(ordered.size());
+        for (Candidate candidate : ordered) {
+            ids.add(candidate.chunkId);
+        }
+        return ids;
+    }
+
+    private static Candidate candidateOf(List<Candidate> candidates, Long chunkId) {
+        for (Candidate candidate : candidates) {
+            if (candidate.chunkId == chunkId) {
+                return candidate;
+            }
+        }
+        // 走到这里说明 pick 返回了不在候选集里的 id——属于编程错误，用空壳兜住而不是抛异常
+        return new Candidate(chunkId, 0L, null);
+    }
+
+    /** 空结果要说清成因：全被相关性下限筛掉、还是命中了但都下架了、还是真没收录。 */
+    private static String noteOf(List<KbPassage> passages, boolean degraded, int dropped) {
+        if (!passages.isEmpty()) {
+            return degraded
+                    ? "检索为词法单路（向量通道暂不可用），结果可能不全；引用时以原文为准。"
+                    : "以下内容来自知识库原文，引用时请指明出自哪篇文档；没检索到的不要补写。";
+        }
+        if (dropped > 0) {
+            return "召回到的内容与这个问题不相关（已按相关性下限过滤掉 " + dropped
+                    + " 条），请如实告诉用户「知识库里没有对应的官方资料」，不要据此编造，也不要说成「已经查过但不方便说」。";
+        }
+        return "命中的内容都已下架或不在有效期内，请告诉用户知识库暂时查不到。";
     }
 
     /** 检索本体耗时：审计里要能看出"慢在检索还是慢在落库"。 */

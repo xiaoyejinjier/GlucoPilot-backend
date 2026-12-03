@@ -192,6 +192,8 @@ public final class AiAuditDtos {
                              String degraded,
                              boolean hit,
                              Integer latencyMs,
+                             /** 被相关性下限筛掉的条数（>0 且 hit=false 表示「召回到了但都不相关」）。 */
+                             int droppedLowScore,
                              LocalDateTime createdAt) {
     }
 }

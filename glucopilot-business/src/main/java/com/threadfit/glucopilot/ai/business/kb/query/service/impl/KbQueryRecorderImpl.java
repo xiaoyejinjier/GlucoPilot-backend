@@ -90,6 +90,8 @@ public class KbQueryRecorderImpl implements KbQueryRecorder {
         row.setTopScore(scoreOf(result));
         row.setDegraded(degradedOf(result, passages));
         row.setHit(passages.isEmpty() ? 0 : 1);
+        // 低相关条数：只有"召回到了但没过下限"才 >0，用来区分"没收录"与"召回了都没用"
+        row.setDroppedLowScore(result == null ? 0 : Math.max(0, result.droppedLowScore()));
         row.setLatencyMs(latencyOf(result));
         return row;
     }

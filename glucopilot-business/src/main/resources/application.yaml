@@ -314,6 +314,15 @@ ai:
         schema: vector_store
         pool-size: 5
         connection-timeout-ms: 3000
+    # 在线检索（词法 ngram + 向量 + RRF 融合）。
+    retrieve:
+      # 向量路的"沾边"下限（余弦相似度）。同义改写实测 0.8 以上，同主题不同说法 0.45~0.7，
+      # 完全无关 0.05~0.25；0.32 取在"宁可多留一条"的保守位置。
+      # 没有它的时候：库里只有一篇文档，任何问题都能凑满 top-k，模型会把不沾边的原文当依据。
+      min-vector-similarity: ${AI_KB_MIN_VECTOR_SIMILARITY:0.32}
+      # 词法路的"沾边"下限（查询与正文的字符二元组重合数）。重合 1 组常常只是共用了"血糖"这种常见词，
+      # 2 组才像在说同一件事；查询短于 4 个字符时自动退化为 1，否则必然被筛空。
+      min-query-overlap: ${AI_KB_MIN_QUERY_OVERLAP:2}
     # 离线索引管道（解析 → 切分 → 向量化 → 写 PG）。
     index:
       # 一轮处理多少块：同时是 embedding 批大小、PG upsert 批大小、置 READY 批大小。

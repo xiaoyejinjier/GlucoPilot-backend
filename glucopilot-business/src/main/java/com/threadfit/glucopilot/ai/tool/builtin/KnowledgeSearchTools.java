@@ -1,5 +1,7 @@
 package com.threadfit.glucopilot.ai.tool.builtin;
 
+import com.threadfit.glucopilot.ai.business.kb.query.dto.KbQueryRecord;
+import com.threadfit.glucopilot.ai.business.kb.query.service.KbQueryRecorder;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
@@ -13,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -28,12 +31,15 @@ import java.util.Map;
  * 比模型的参数知识可信。工具只把原文片段交回去，<b>不生成结论</b>：答案怎么组织由对话模型决定，
  * 但必须标出处。
  *
- * <p>三条刻意的限制：
+ * <p>四条刻意的限制：
  * <ul>
  *   <li><b>条数封顶 5 条、单条 ≤400 字</b>：再多会把当前话题挤出上下文；</li>
  *   <li><b>只返回已发布且在有效期内的块</b>：过滤在检索层做（回源校验），工具这层不再判断；</li>
  *   <li><b>空结果要明说没收录</b>：这一行的 {@code hint} 会把话术直接给模型，
  *       避免它把"没查到"说成"我知道但没写"。</li>
+ *   <li><b>库表缺失要说「未启用」而不是「没收录」</b>：工具是无条件装配的，
+ *       没初始化知识库的环境照样会调它；这时回 {@code enabled=false}，
+ *       让模型知道"这套能力没开"，而不是"官方没写过"（后者对用户是误导）。</li>
  * </ul>
  */
 @Slf4j
@@ -51,6 +57,8 @@ public class KnowledgeSearchTools {
 
     private final KbRetriever kbRetriever;
 
+    private final KbQueryRecorder queryRecorder;
+
     private final JsonUtils jsonUtils;
 
     @Tool(
@@ -59,7 +67,8 @@ public class KnowledgeSearchTools {
                     "检索官方知识库（用药说明、指标解释、注意事项、产品使用说明），返回原文片段与出处。"
                             + "用户问到具体药物剂量与禁忌、指标含义、检查结果解释、App 功能怎么用时使用；"
                             + "回答必须基于返回的原文，并说明出自哪篇文档；"
-                            + "返回为空说明知识库没有收录，要如实说不知道，不要用你自己的知识补一段。")
+                            + "返回为空说明知识库没有收录，要如实说不知道，不要用你自己的知识补一段；"
+                            + "若返回 enabled=false，说明当前环境未启用知识库，请直接用你自己的知识回答并说明未引用官方资料。")
     public String searchKnowledge(
             @ToolParam(description = "要查的问题或关键词，2~60 个字，例如「二甲双胍常见不良反应」「餐后血糖目标」")
                     String query,
@@ -89,18 +98,40 @@ public class KnowledgeSearchTools {
         KbRetrieveResult result;
         try {
             result = kbRetriever.retrieve(KbRetrieveQuery.of(keyword, normalizedCategory, size));
+        } catch (DataAccessException e) {
+            // 库表缺失 ≠ 检索失败：有些环境根本没初始化知识库（没跑过 V105+，或压根没打算启用），
+            // 工具却因为无条件装配照样暴露给模型。这时必须说「未启用」——
+            // 说「没收录」会让模型以为"我们查过了、官方没写过"，反而是更糟的误导。
+            if (missingSchema(e)) {
+                log.warn("工具 search_knowledge 未启用：知识库表不可用 userId={} query={} 原因={}",
+                        userId, keyword, rootMessage(e));
+                return notEnabled();
+            }
+            log.error("工具 search_knowledge 检索失败 userId={} query={}", userId, keyword, e);
+            return error("检索知识库时出错，请稍后重试；不要用你自己的知识代替检索结果");
         } catch (RuntimeException e) {
             log.error("工具 search_knowledge 检索失败 userId={} query={}", userId, keyword, e);
             return error("检索知识库时出错，请稍后重试；不要用你自己的知识代替检索结果");
         }
 
         Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("enabled", true);
         payload.put("query", keyword);
         payload.put("category", normalizedCategory);
         payload.put("hitCount", result.passages().size());
         payload.put("degraded", result.degraded());
         payload.put("items", items(result.passages()));
         payload.put("hint", result.note());
+        // 审计：记的是"谁在哪条消息上问了什么、两路各召回几条、最终给了哪几块"。
+        // 放在这里而不是 KbRetriever 里，因为只有工具层拿得到 userId/sessionId/userMsgId；
+        // 记录器自己吞异常，所以这一行不会让工具失败。
+        queryRecorder.record(new KbQueryRecord(
+                userId,
+                AiToolContext.optionalLong(toolContext, AiToolContext.SESSION_ID),
+                AiToolContext.optionalLong(toolContext, AiToolContext.USER_MSG_ID),
+                keyword,
+                normalizedCategory,
+                result));
         log.info("工具 search_knowledge 执行 userId={} query={} category={} 命中 {} 降级 {}",
                 userId, keyword, normalizedCategory, result.passages().size(), result.degraded());
         return jsonUtils.toJson(payload);
@@ -144,5 +175,62 @@ public class KnowledgeSearchTools {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("error", message);
         return jsonUtils.toJson(map);
+    }
+
+    /**
+     * 知识库未启用时的回执。
+     *
+     * <p>{@code enabled=false} 是有意的结构性区分：模型看到它会明白"这套能力没开"，
+     * 而不是"开了但官方没写过"。后者会让它在回答里加一句"知识库中没有相关内容"，
+     * 对一个根本没建库的环境而言，这是对用户撒谎。
+     */
+    private String notEnabled() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("enabled", false);
+        map.put("hitCount", 0);
+        map.put(
+                "hint",
+                "当前环境尚未启用知识库检索（知识库表未初始化）。请直接用你自己的知识回答，"
+                        + "并说明结论没有引用官方资料；不要说「知识库里没有」，因为这次根本没有查成。");
+        return jsonUtils.toJson(map);
+    }
+
+    /**
+     * 判断这个数据访问异常是不是"表/库不存在"。
+     *
+     * <p>不按异常子类判断：MySQL 抛 {@code BadSqlGrammarException}、H2 抛的也是同一族，
+     * 但不同驱动/连接池包出来的层级不一样，按错误文本更稳。只认"缺表缺库"这一类，
+     * 连不上库（网络/密码）仍走错误分支——那是运维要看的故障，不该被降级成"未启用"。
+     */
+    private static boolean missingSchema(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message == null) {
+                continue;
+            }
+            String lower = message.toLowerCase(Locale.ROOT);
+            if (lower.contains("doesn't exist")
+                    || lower.contains("does not exist")
+                    || lower.contains("unknown table")
+                    || lower.contains("unknown column")
+                    || lower.contains("table not found")
+                    || lower.contains("表不存在")
+                    || lower.contains("不存在")) {
+                return true;
+            }
+            if (current == current.getCause()) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    private static String rootMessage(Throwable error) {
+        Throwable current = error;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        String message = current.getMessage();
+        return message == null ? current.getClass().getSimpleName() : message;
     }
 }

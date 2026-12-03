@@ -8,6 +8,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.threadfit.glucopilot.ai.business.kb.query.dto.KbQueryRecord;
+import com.threadfit.glucopilot.ai.business.kb.query.service.KbQueryRecorder;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
@@ -17,6 +19,7 @@ import com.threadfit.glucopilot.common.util.JsonUtils;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.jdbc.BadSqlGrammarException;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -52,9 +55,9 @@ class KnowledgeSearchToolsTest {
         when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
                 List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL",
                         "二甲双胍用药说明 > 常见不良反应", "胃肠道反应最常见。", 0.032, false)),
-                2, 1, false, "以下内容来自知识库原文"));
+                2, 1, false, List.of(11L), 0.032, 12L, "以下内容来自知识库原文"));
 
-        String out = new KnowledgeSearchTools(retriever, json())
+        String out = tools(retriever, mock(KbQueryRecorder.class))
                 .searchKnowledge("二甲双胍常见不良反应", null, 3, CONTEXT);
 
         JsonNode root = parse(mapper, out);
@@ -74,7 +77,7 @@ class KnowledgeSearchToolsTest {
         when(retriever.retrieve(any())).thenReturn(KbRetrieveResult.empty(
                 "知识库里没有检索到相关资料；请如实告诉用户「知识库暂时没有收录这个问题」，不要凭印象编造。"));
 
-        String out = new KnowledgeSearchTools(retriever, json())
+        String out = tools(retriever, mock(KbQueryRecorder.class))
                 .searchKnowledge("某个没收录的主题", null, 3, CONTEXT);
 
         JsonNode root = parse(mapper, out);
@@ -86,7 +89,7 @@ class KnowledgeSearchToolsTest {
     void 检索词过短给出可读错误且不打库() {
         KbRetriever retriever = mock(KbRetriever.class);
 
-        String out = new KnowledgeSearchTools(retriever, json()).searchKnowledge("甲", null, 3, CONTEXT);
+        String out = tools(retriever, mock(KbQueryRecorder.class)).searchKnowledge("甲", null, 3, CONTEXT);
 
         assertThat(parse(mapper, out).get("error").asString()).contains("太短");
         verify(retriever, never()).retrieve(any());
@@ -96,7 +99,7 @@ class KnowledgeSearchToolsTest {
     void 非法的类别要报错而不是悄悄忽略() {
         KbRetriever retriever = mock(KbRetriever.class);
 
-        String out = new KnowledgeSearchTools(retriever, json())
+        String out = tools(retriever, mock(KbQueryRecorder.class))
                 .searchKnowledge("二甲双胍", "medicine", 3, CONTEXT);
 
         assertThat(parse(mapper, out).get("error").asString()).contains("MEDICAL");
@@ -108,7 +111,7 @@ class KnowledgeSearchToolsTest {
         KbRetriever retriever = mock(KbRetriever.class);
         when(retriever.retrieve(any())).thenReturn(KbRetrieveResult.empty("没有"));
 
-        new KnowledgeSearchTools(retriever, json()).searchKnowledge("二甲双胍", "medical", 99, CONTEXT);
+        tools(retriever, mock(KbQueryRecorder.class)).searchKnowledge("二甲双胍", "medical", 99, CONTEXT);
 
         verify(retriever).retrieve(argThat(query -> query.topK() == 5 && "MEDICAL".equals(query.category())));
     }
@@ -118,9 +121,84 @@ class KnowledgeSearchToolsTest {
         KbRetriever retriever = mock(KbRetriever.class);
         when(retriever.retrieve(any())).thenThrow(new IllegalStateException("数据库不可用"));
 
-        String out = new KnowledgeSearchTools(retriever, json())
+        String out = tools(retriever, mock(KbQueryRecorder.class))
                 .searchKnowledge("二甲双胍", null, 3, CONTEXT);
 
         assertThat(parse(mapper, out).get("error").asString()).contains("稍后重试");
+    }
+
+    /** 统一装配：审计记录器在多数用例里不关心，统一给个 mock。 */
+    private static KnowledgeSearchTools tools(KbRetriever retriever, KbQueryRecorder recorder) {
+        return new KnowledgeSearchTools(retriever, recorder, json());
+    }
+
+    @Test
+    void 检索成功后要写一条审计并带上会话与消息() {
+        KbRetriever retriever = mock(KbRetriever.class);
+        KbQueryRecorder recorder = mock(KbQueryRecorder.class);
+        when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
+                List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL",
+                        "二甲双胍用药说明 > 常见不良反应", "胃肠道反应最常见。", 0.032, false)),
+                5, 5, false, List.of(11L, 12L), 0.032, 21L, "以下内容来自知识库原文"));
+        ToolContext context =
+                new ToolContext(Map.of(AiToolContext.USER_ID, 7L, AiToolContext.SESSION_ID, 19L,
+                        AiToolContext.USER_MSG_ID, 24L));
+
+        tools(retriever, recorder).searchKnowledge("二甲双胍常见不良反应", "MEDICAL", 3, context);
+
+        org.mockito.ArgumentCaptor<KbQueryRecord> captor =
+                org.mockito.ArgumentCaptor.forClass(KbQueryRecord.class);
+        verify(recorder).record(captor.capture());
+        KbQueryRecord record = captor.getValue();
+        assertThat(record.userId()).isEqualTo(7L);
+        assertThat(record.sessionId()).isEqualTo(19L);
+        assertThat(record.messageId()).isEqualTo(24L);
+        assertThat(record.query()).isEqualTo("二甲双胍常见不良反应");
+        assertThat(record.category()).isEqualTo("MEDICAL");
+        assertThat(record.result().passages()).hasSize(1);
+    }
+
+    @Test
+    void 检索层抛异常时不该写审计() {
+        KbRetriever retriever = mock(KbRetriever.class);
+        KbQueryRecorder recorder = mock(KbQueryRecorder.class);
+        when(retriever.retrieve(any())).thenThrow(new IllegalStateException("库挂了"));
+
+        tools(retriever, recorder).searchKnowledge("二甲双胍", null, 3, CONTEXT);
+
+        verify(recorder, never()).record(any());
+    }
+
+    @Test
+    void 知识库表不存在时应回未启用而不是没收录() {
+        KbRetriever retriever = mock(KbRetriever.class);
+        when(retriever.retrieve(any())).thenThrow(new BadSqlGrammarException(
+                "kb", "SELECT ... MATCH(content) AGAINST (?)",
+                new java.sql.SQLSyntaxErrorException(
+                        "Table 'glucopilot_dev.kb_chunk' doesn't exist")));
+        ToolContext context = new ToolContext(Map.of(AiToolContext.USER_ID, 7L));
+
+        String payload = tools(retriever, mock(KbQueryRecorder.class))
+                .searchKnowledge("二甲双胍", null, 3, context);
+
+        // 「没收录」会让模型说"官方资料里没写过"，而库里连表都没建 —— 那是诬告内容团队
+        assertThat(payload).contains("\"enabled\":false");
+        assertThat(payload).contains("尚未启用知识库");
+        assertThat(payload).doesNotContain("没有收录");
+    }
+
+    @Test
+    void 连不上库时仍按检索失败处理() {
+        KbRetriever retriever = mock(KbRetriever.class);
+        when(retriever.retrieve(any())).thenThrow(new org.springframework.dao.DataAccessResourceFailureException(
+                "Failed to obtain JDBC Connection; Connection refused"));
+        ToolContext context = new ToolContext(Map.of(AiToolContext.USER_ID, 7L));
+
+        String payload = tools(retriever, mock(KbQueryRecorder.class))
+                .searchKnowledge("二甲双胍", null, 3, context);
+
+        // 连接故障是运维问题，不能被降级成"未启用"——否则没人会去修
+        assertThat(payload).contains("\"error\"");
+        assertThat(payload).doesNotContain("\"enabled\":false");
     }
 }

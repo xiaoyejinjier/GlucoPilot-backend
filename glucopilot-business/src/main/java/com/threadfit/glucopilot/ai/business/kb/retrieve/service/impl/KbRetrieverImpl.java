@@ -82,9 +82,11 @@ public class KbRetrieverImpl implements KbRetriever {
 
     @Override
     public KbRetrieveResult retrieve(KbRetrieveQuery query) {
+        long started = System.currentTimeMillis();
         String keyword = normalize(query == null ? null : query.query());
         if (keyword == null) {
-            return new KbRetrieveResult(List.of(), 0, 0, false, "检索词为空，请给出要查的主题或问题");
+            return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L,
+                    "检索词为空，请给出要查的主题或问题");
         }
         int topK = clampTopK(query.topK());
         List<String> categories = categoriesOf(query);
@@ -110,13 +112,21 @@ public class KbRetrieverImpl implements KbRetriever {
 
         Map<Long, Candidate> fused = fuse(lexical, vector);
         if (fused.isEmpty()) {
-            return new KbRetrieveResult(List.of(), lexical.size(), vector.size(), degraded,
+            return new KbRetrieveResult(List.of(), lexical.size(), vector.size(), degraded, List.of(), 0.0,
+                    elapsed(started),
                     "知识库里没有检索到相关资料；请如实告诉用户「知识库暂时没有收录这个问题」，不要凭印象编造。");
         }
 
-        Map<String, KbVisibleVersionRow> visible = visibleVersions(fused.values());
+        // 先按融合分排序，再回源校验：fusedIds 要反映"融合后的名次"，不受可见性影响
         List<Candidate> ordered = new ArrayList<>(fused.values());
         ordered.sort(Comparator.comparingDouble((Candidate c) -> c.score).reversed());
+        List<Long> fusedIds = new ArrayList<>(ordered.size());
+        for (Candidate candidate : ordered) {
+            fusedIds.add(candidate.chunkId);
+        }
+        double topScore = ordered.isEmpty() ? 0.0 : ordered.get(0).score;
+
+        Map<String, KbVisibleVersionRow> visible = visibleVersions(ordered);
 
         Map<Long, KbChunk> contents = contentsOf(pick(ordered, visible, categories, topK));
         List<KbPassage> passages = new ArrayList<>(topK);
@@ -137,9 +147,16 @@ public class KbRetrieverImpl implements KbRetriever {
                 : (degraded
                         ? "检索为词法单路（向量通道暂不可用），结果可能不全；引用时以原文为准。"
                         : "以下内容来自知识库原文，引用时请指明出自哪篇文档；没检索到的不要补写。");
-        log.info("知识库检索 query={} 词法={} 向量={} 命中={} 降级={}",
-                keyword, lexical.size(), vector.size(), passages.size(), degraded);
-        return new KbRetrieveResult(passages, lexical.size(), vector.size(), degraded, note);
+        log.info("知识库检索 query={} 词法={} 向量={} 融合={} 命中={} 降级={} 耗时={}ms",
+                keyword, lexical.size(), vector.size(), fusedIds.size(), passages.size(), degraded,
+                elapsed(started));
+        return new KbRetrieveResult(passages, lexical.size(), vector.size(), degraded,
+                List.copyOf(fusedIds), topScore, elapsed(started), note);
+    }
+
+    /** 检索本体耗时：审计里要能看出"慢在检索还是慢在落库"。 */
+    private static long elapsed(long started) {
+        return Math.max(0L, System.currentTimeMillis() - started);
     }
 
     private List<KbChunkLexicalRow> lexicalHits(String keyword) {

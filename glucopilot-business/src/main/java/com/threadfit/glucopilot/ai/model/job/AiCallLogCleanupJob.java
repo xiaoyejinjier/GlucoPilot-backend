@@ -1,5 +1,6 @@
 package com.threadfit.glucopilot.ai.model.job;
 
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbQueryLogMapper;
 import com.threadfit.glucopilot.ai.model.mapper.AiCallLogMapper;
 import com.threadfit.glucopilot.ai.support.lock.AiConcurrencyPolicy;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,9 @@ import java.time.LocalDateTime;
 public class AiCallLogCleanupJob {
 
     private final AiCallLogMapper mapper;
+
+    /** 知识库检索审计（{@code kb_query_log}）：同样是只追加的账本，同样按 90 天清理。 */
+    private final KbQueryLogMapper queryLogMapper;
 
     /**
      * 多实例独占：{@code @Scheduled} 在每台机器上都会到点触发，没有闸门就会 N 台机器同时删同一批数据
@@ -81,9 +85,19 @@ public class AiCallLogCleanupJob {
                 break;
             }
         }
-        if (total > 0) {
-            log.info("账单清理完成：删除 {} 条（早于 {}）", total, before);
+        // 检索审计跟着同一个保留期走：两张表都是"只在最近一段时间内被查询"的账本，
+        // 分开定时器只会多一个分布式锁键、多一处可能漏配的调度
+        int queryDeleted = 0;
+        while (true) {
+            int deleted = queryLogMapper.deleteOlderThan(before, batch);
+            queryDeleted += deleted;
+            if (deleted < batch) {
+                break;
+            }
         }
-        return total;
+        if (total > 0 || queryDeleted > 0) {
+            log.info("账单清理完成：删除 {} 条，检索审计 {} 条（早于 {}）", total, queryDeleted, before);
+        }
+        return total + queryDeleted;
     }
 }

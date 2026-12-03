@@ -2,6 +2,7 @@ package com.threadfit.glucopilot.ai.audit.controller;
 
 import com.threadfit.glucopilot.ai.audit.dto.AiAuditDtos;
 import com.threadfit.glucopilot.ai.audit.service.AiAuditService;
+import com.threadfit.glucopilot.ai.audit.service.KbQueryAuditQuery;
 import com.threadfit.glucopilot.ai.audit.service.ModerationHitAuditQuery;
 import com.threadfit.glucopilot.ai.audit.service.TranslationAuditQuery;
 import com.threadfit.glucopilot.common.api.ApiResponse;
@@ -17,7 +18,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * AI 审计的六个列表：工具调用 / 长期记忆 / 滚动摘要 / 多模态任务 / 审核命中 / 中英翻译
+ * AI 审计的七个列表：工具调用 / 长期记忆 / 滚动摘要 / 多模态任务 / 审核命中 / 中英翻译 / 知识库检索
  * （会话审计的三个接口在 {@code /admin/v1/ai/audit/sessions/**}，见
  * {@code AdminChatSessionController} 与 {@code AdminChatContextController}）。
  *
@@ -49,6 +50,7 @@ public class AdminAiAuditController {
     private final AiAuditService service;
     private final ModerationHitAuditQuery moderationHits;
     private final TranslationAuditQuery translations;
+    private final KbQueryAuditQuery kbQueries;
 
     /** 工具调用流水：按 id 倒序，可按用户 / 会话 / 工具名 / 成败过滤。 */
     @GetMapping("/tool-calls")
@@ -124,6 +126,21 @@ public class AdminAiAuditController {
             @RequestParam(required = false) String status,
             @Valid PageQuery query) {
         return ApiResponse.ok(translations.page(normalize(kind), normalize(status), query));
+    }
+
+    /**
+     * 知识库检索审计：每次 {@code search_knowledge} 一行。
+     *
+     * <p>{@code hit=false} 是最有价值的一档——它把「用户问了但知识库没收录」的原始问句攒下来，
+     * 既能做评测集，也能直接驱动选题。
+     */
+    @GetMapping("/kb-queries")
+    @PreAuthorize("@ss.hasPermi('ai:chat:audit')")
+    public ApiResponse<PageResult<AiAuditDtos.KbQueryRow>> kbQueries(
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) Boolean hit,
+            @Valid PageQuery query) {
+        return ApiResponse.ok(kbQueries.page(userId, hit, query));
     }
 
     /** 空白视为「不过滤」；类别、状态、目标类型都是短枚举，不做长度限制。 */

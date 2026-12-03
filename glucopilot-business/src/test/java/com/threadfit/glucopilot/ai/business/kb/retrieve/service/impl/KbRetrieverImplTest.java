@@ -316,4 +316,47 @@ class KbRetrieverImplTest {
             return true;
         }
     }
+
+    @Test
+    @DisplayName("融合后的候选要带出来，包括被「同文档 ≤2 块」裁掉的那些")
+    void 命中结果要带融合候选与耗时() {
+        // 同一篇文档三个块都在词法里靠前：topK=1 时最终只给 1 块，但 fusedIds 必须三块都在
+        givenLexical(row(1L, DOC, VERSION, 0.9), row(2L, DOC, VERSION, 0.8), row(3L, DOC, VERSION, 0.7));
+        givenVisible(visible(DOC, VERSION, "MEDICAL", "二甲双胍用药说明"));
+        givenContents(chunk(1L, "常见不良反应", "胃肠道反应最常见。"), chunk(2L, "禁忌", "严重肾功能不全禁用。"),
+                chunk(3L, "用法", "起始 500mg，每日 1 次。"));
+
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 1));
+
+        assertThat(result.passages()).hasSize(1);
+        assertThat(result.fusedIds()).hasSize(3);
+        assertThat(result.fusedIds().get(0)).isEqualTo(1L);
+        assertThat(result.topScore()).isGreaterThan(0.0);
+        assertThat(result.latencyMs()).isGreaterThanOrEqualTo(0L);
+    }
+
+    @Test
+    @DisplayName("topScore 取融合后的最高分，且随被裁剪而单调不降")
+    void topScore取融合最高分() {
+        givenLexical(row(1L, DOC, VERSION, 0.9), row(2L, DOC, VERSION, 0.8));
+        givenVisible(visible(DOC, VERSION, "MEDICAL", "二甲双胍用药说明"));
+        givenContents(chunk(1L, "常见不良反应", "胃肠道反应最常见。"), chunk(2L, "禁忌", "严重肾功能不全禁用。"));
+
+        KbRetrieveResult one = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 1));
+        KbRetrieveResult two = retriever.retrieve(KbRetrieveQuery.of("二甲双胍", null, 2));
+
+        // 两种 topK 的"第一名"是同一个块，最高分必须一致（RRF 只看名次，与取几条无关）
+        assertThat(two.topScore()).isEqualTo(one.topScore());
+    }
+
+    @Test
+    @DisplayName("两路都空时 fusedIds 为空、topScore 为 0，但仍要记录耗时")
+    void 空结果也要带耗时() {
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("没收录的主题", null, 3));
+
+        assertThat(result.fusedIds()).isEmpty();
+        assertThat(result.topScore()).isZero();
+        assertThat(result.latencyMs()).isGreaterThanOrEqualTo(0L);
+        assertThat(result.note()).contains("没有收录");
+    }
 }

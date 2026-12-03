@@ -9,16 +9,26 @@ import java.util.List;
  * @param lexicalHits  词法召回的条数（排查"为什么没命中"时先看这个）
  * @param vectorHits   向量召回的条数
  * @param degraded     向量那条路是否降级（没配向量模型 / PG 不可用 / 调 embedding 失败）
+ * @param fusedIds     融合后、截断前的 chunk_id 顺序（≤20）——落审计用，见 {@code kb_query_log.fused_ids}
+ *                     <p>为什么要把"没进最终结果"的候选也带出来：{@code selected_ids} 只有 3~5 个，
+ *                     光看它无法回答"明明命中了为什么不给模型"（多半是被「同文档 ≤2 块」或类目过滤裁掉）。
+ * @param topScore     融合后的最高分，没有候选时为 0
+ *                     <p>只在<b>同一次</b>检索内可比（RRF 分跨查询不可比，所以审计表里它只用于纵向观察，
+ *                     不参与任何阈值判断）。
+ * @param latencyMs    检索本体耗时（毫秒，不含落审计）
  * @param note         给模型看的一句话说明（空结果时告诉它"没收录"而不是让它硬编）
  */
 public record KbRetrieveResult(List<KbPassage> passages,
                                int lexicalHits,
                                int vectorHits,
                                boolean degraded,
+                               List<Long> fusedIds,
+                               double topScore,
+                               long latencyMs,
                                String note) {
 
     public static KbRetrieveResult empty(String note) {
-        return new KbRetrieveResult(List.of(), 0, 0, false, note);
+        return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L, note);
     }
 
     public boolean isEmpty() {

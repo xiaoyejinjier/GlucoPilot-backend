@@ -164,4 +164,34 @@ public final class AiAuditDtos {
                                  String translatedPreview,
                                  LocalDateTime updatedAt) {
     }
+
+    /**
+     * 知识库检索审计（{@code kb_query_log}，V109 建）。
+     *
+     * <p>这一行的用途是回答「为什么这次没答」：{@code lexicalHits}/{@code vectorHits} 分开记，
+     * 才能区分「两路都空（真没收录）」与「只有一路坏（通道问题）」；
+     * {@code fusedIds} 是融合后的候选、{@code selectedIds} 是最终注入的 3~5 块——
+     * 两者的差集就是「命中了但没给模型」的部分（多半被同文档 ≤2 块裁掉）。
+     *
+     * @param degraded   {@code NULL} 正常；{@code VECTOR_DOWN} 向量通道降级；{@code EMPTY} 两路皆空
+     * @param hit        1=有命中并注入模型
+     * @param threshold  **恒为空**：现在没有阈值，RRF 分跨查询不可比
+     */
+    public record KbQueryRow(long id,
+                             Long userId,
+                             Long sessionId,
+                             Long messageId,
+                             String rawQuery,
+                             String rewrittenQuery,
+                             String category,
+                             int lexicalHits,
+                             int vectorHits,
+                             String fusedIds,
+                             String selectedIds,
+                             Double topScore,
+                             String degraded,
+                             boolean hit,
+                             Integer latencyMs,
+                             LocalDateTime createdAt) {
+    }
 }

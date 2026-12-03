@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.threadfit.glucopilot.ai.business.kb.query.service.KbQueryRecorder;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
 import com.threadfit.glucopilot.ai.tool.builtin.KnowledgeSearchTools;
 import com.threadfit.glucopilot.ai.config.AiToolConfig;
@@ -216,7 +217,7 @@ class AiToolCallingWiringTest {
                 // 知识库检索工具：AiToolConfig 会为它建 Provider，缺这个 Bean 上下文直接起不来
                 .withBean(
                         KnowledgeSearchTools.class,
-                        () -> new KnowledgeSearchTools(mock(KbRetriever.class), jsonUtils))
+                        () -> new KnowledgeSearchTools(mock(KbRetriever.class), mock(KbQueryRecorder.class), jsonUtils))
                 .withUserConfiguration(AiToolConfig.class);
     }
 

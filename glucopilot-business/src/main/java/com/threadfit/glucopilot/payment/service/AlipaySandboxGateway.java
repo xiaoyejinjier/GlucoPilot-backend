@@ -1,11 +1,14 @@
 package com.threadfit.glucopilot.payment.service;
-
+// 支付宝官方 SDK
 import com.alipay.api.*;
 import com.alipay.api.domain.*;
 import com.alipay.api.internal.util.AlipayLogger;
 import com.alipay.api.internal.util.AlipaySignature;
 import com.alipay.api.request.*;
+
+// IJPay 提供的支付宝调用工具
 import com.ijpay.alipay.AliPayApi;
+
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;

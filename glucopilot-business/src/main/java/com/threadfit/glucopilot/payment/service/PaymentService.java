@@ -120,7 +120,12 @@ public class PaymentService {
                 || receipt.merchant().environment() != notification.environment() || receipt.state() == null
                 || blank(receipt.orderNo())) throw invalid();
         requireMerchant(receipt.merchant());
-        if (receipt.state() == State.SUCCESS && (receipt.amount() == null || receipt.amount().signum() <= 0 || blank(receipt.tradeNo())))
+        if (receipt.state() == State.SUCCESS &&
+                (receipt.amount() == null
+                        || receipt.amount().signum() <= 0
+                        || blank(receipt.tradeNo())
+                )
+        )
             throw invalid();
         return receipt;
     }

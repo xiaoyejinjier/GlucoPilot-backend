@@ -88,19 +88,35 @@ public class SandboxPaymentService {
         // 只有待支付订单才查；claimQuery在数据库中争取查询窗口，避免多次刷新同时请求支付宝。
         if (!"PENDING".equals(order.getStatus()) || mapper.claimQuery(orderNo) == 0)
             return;
-        var proof = paymentService.queryPayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
+        //后端向支付宝查询
+        var proof = paymentService.queryPayment(
+                PaymentService.Channel.ALIPAY,
+                paymentOrder(order)
+        );
         if (proof != null) {
             orders.settle(proof);
-            if (proof.state() != PaymentService.State.PENDING) return;
+
+            if (proof.state() != PaymentService.State.PENDING)
+                return;
         }
         // 先查单，再关闭真正未付的过期单；未知状态不会到此处，网络异常也不会改账本。
-        if (order.getExpiresAt() == null || order.getExpiresAt().isAfter(LocalDateTime.now())) return;
-        var closed = paymentService.closePayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
-        if (closed == PaymentService.CloseState.CLOSED || closed == PaymentService.CloseState.NOT_FOUND) {
+        if (order.getExpiresAt() == null ||
+                order.getExpiresAt().isAfter(LocalDateTime.now()))
+            return;
+        //已经过期：继续往下执行。
+        var closed = paymentService.closePayment(
+                PaymentService.Channel.ALIPAY,
+                paymentOrder(order)
+        );
+        if (closed == PaymentService.CloseState.CLOSED ||
+                closed == PaymentService.CloseState.NOT_FOUND) {
             orders.closeExpiredUnpaid(userId, orderNo);
         } else {
             // 关单时可能已经付款，重新核实并沿用幂等入账流程。
-            var latest = paymentService.queryPayment(PaymentService.Channel.ALIPAY, paymentOrder(order));
+            var latest = paymentService.queryPayment(
+                    PaymentService.Channel.ALIPAY,
+                    paymentOrder(order)
+            );
             if (latest != null) orders.settle(latest);
         }
     }
@@ -128,9 +144,19 @@ public class SandboxPaymentService {
         String phase = "VERIFY";
         try {
             var notification = new PaymentService.Notification(
-                    PaymentService.Environment.SANDBOX, Map.of(), parameters, null);
-            var receipt = paymentService.verifyNotification(PaymentService.Channel.ALIPAY, notification);
+                    PaymentService.Environment.SANDBOX,
+                    Map.of(),
+                    parameters,
+                    null
+            );
+            // 验证支付宝通知，得到统一支付凭据
+            var receipt = paymentService.verifyNotification(
+                    PaymentService.Channel.ALIPAY,
+                    notification
+            );
+
             phase = "SETTLE";
+            // 核对订单并完成幂等入账
             orders.settle(receipt);
             // settle的事务已经返回，包含首次入账或重复通知的幂等确认；不宣称再次增加余额。
             log.info("Alipay sandbox stage=NOTIFY orderNo={} result=SUCCESS notificationVerified=true tradeStatus={} requestId={}",

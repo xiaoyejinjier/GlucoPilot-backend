@@ -4,6 +4,7 @@ import com.threadfit.glucopilot.ai.business.chat.entity.ChatMessage;
 import com.threadfit.glucopilot.ai.business.chat.mapper.ChatMessageMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.entity.KbQueryLog;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbQueryLogMapper;
+import com.threadfit.glucopilot.ai.business.kb.chunk.support.ChunkTokens;
 import com.threadfit.glucopilot.ai.business.kb.query.dto.KbQueryRecord;
 import com.threadfit.glucopilot.ai.business.kb.query.service.KbQueryRecorder;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
@@ -92,6 +93,7 @@ public class KbQueryRecorderImpl implements KbQueryRecorder {
         row.setHit(passages.isEmpty() ? 0 : 1);
         // 低相关条数：只有"召回到了但没过下限"才 >0，用来区分"没收录"与"召回了都没用"
         row.setDroppedLowScore(result == null ? 0 : Math.max(0, result.droppedLowScore()));
+        row.setInjectedTokens(injectedTokensOf(passages));
         row.setLatencyMs(latencyOf(result));
         return row;
     }
@@ -158,5 +160,25 @@ public class KbQueryRecorderImpl implements KbQueryRecorder {
             return null;
         }
         return text.length() <= MAX_QUERY_CHARS ? text : text.substring(0, MAX_QUERY_CHARS);
+    }
+
+    /**
+     * 本次注入进 prompt 的估算 token（V121，给 {@code chat_context} 的 kb_passage 分片用）。
+     *
+     * <p>用 {@link ChunkTokens#estimate} 而不是注入 {@code TokenEstimator}：后者带 EWMA 校准状态，
+     * 属于运行期预算模块；这里只要一个"同口径的相对量"，无状态估算就够，也不必为了写一条审计
+     * 去依赖对话侧组件。
+     *
+     * <p>空列表返回 0 而不是 null：这一列有值时的语义是"确实注入了 0 token"，
+     * 与"V121 之前的历史行没有值"（null）必须区分开。
+     */
+    private static int injectedTokensOf(List<KbPassage> passages) {
+        int sum = 0;
+        for (KbPassage passage : passages) {
+            if (passage != null && passage.text() != null) {
+                sum += ChunkTokens.estimate(passage.text());
+            }
+        }
+        return sum;
     }
 }

@@ -40,7 +40,7 @@ class KbQueryRecorderImplTest {
     }
 
     private static KbPassage passage(long chunkId) {
-        return new KbPassage(6L, 1, chunkId, "二甲双胍用药说明", "MEDICAL",
+        return new KbPassage(6L, 1, chunkId, "二甲双胍用药说明", "MEDICAL", null,
                 "二甲双胍用药说明 > 用法与剂量", "起始 500mg，每日 1 次。", 0.0328, false);
     }
 

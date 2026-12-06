@@ -300,6 +300,21 @@ class KbRetrieverImplTest {
     }
 
     @Test
+    @DisplayName("说明书的适用版本要跟着命中一起带出来（引用与提示都靠它）")
+    void 版本标签随命中透传() {
+        givenLexical(row(1L, DOC, VERSION, 0.9));
+        givenVisible(visible(DOC, VERSION, "PRODUCT", "控糖助手使用手册", "v2.3"));
+        givenContents(chunk(1L, "记录血糖", "进入首页点「+」记录血糖。"));
+
+        KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of("怎么记录血糖", "PRODUCT", 3));
+
+        assertThat(result.passages()).hasSize(1);
+        KbPassage passage = result.passages().getFirst();
+        assertThat(passage.appVersionLabel()).isEqualTo("v2.3");
+        assertThat(passage.citation()).contains("控糖助手使用手册").contains("v2.3");
+    }
+
+    @Test
     @DisplayName("相关性下限：向量相似度达标时，即使文字完全不重合也保留（同义改写的场景）")
     void 向量达标即可保留() {
         KbVectorStore store = mock(KbVectorStore.class);
@@ -359,11 +374,17 @@ class KbRetrieverImplTest {
     }
 
     private static KbVisibleVersionRow visible(long docId, int version, String category, String title) {
+        return visible(docId, version, category, title, null);
+    }
+
+    private static KbVisibleVersionRow visible(long docId, int version, String category, String title,
+                                              String appVersionLabel) {
         KbVisibleVersionRow row = new KbVisibleVersionRow();
         row.setDocId(docId);
         row.setDocVersion(version);
         row.setCategory(category);
         row.setTitle(title);
+        row.setAppVersionLabel(appVersionLabel);
         return row;
     }
 

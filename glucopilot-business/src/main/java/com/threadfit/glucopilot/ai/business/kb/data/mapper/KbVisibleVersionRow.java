@@ -13,4 +13,7 @@ public class KbVisibleVersionRow {
     private String category;
 
     private String title;
+
+    /** 说明书/资料的适用版本标签（{@code kb_doc_version.app_version_label}），医学文档通常为空。 */
+    private String appVersionLabel;
 }

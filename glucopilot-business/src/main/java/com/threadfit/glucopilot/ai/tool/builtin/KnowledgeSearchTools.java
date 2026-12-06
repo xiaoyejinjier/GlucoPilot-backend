@@ -20,9 +20,11 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 知识库检索工具（{@code search_knowledge}）。
@@ -68,6 +70,7 @@ public class KnowledgeSearchTools {
                             + "用户问到具体药物剂量与禁忌、指标含义、检查结果解释、App 功能怎么用时使用；"
                             + "回答必须基于返回的原文，并说明出自哪篇文档；"
                             + "返回为空说明知识库没有收录，要如实说不知道，不要用你自己的知识补一段；"
+                            + "说明书类结果的 items 里带 appVersion，hint 里可能有版本兼容提示，回答要转述；"
                             + "若返回 enabled=false，说明当前环境未启用知识库，请直接用你自己的知识回答并说明未引用官方资料。")
     public String searchKnowledge(
             @ToolParam(description = "要查的问题或关键词，2~60 个字，例如「二甲双胍常见不良反应」「餐后血糖目标」")
@@ -121,7 +124,7 @@ public class KnowledgeSearchTools {
         payload.put("hitCount", result.passages().size());
         payload.put("degraded", result.degraded());
         payload.put("items", items(result.passages()));
-        payload.put("hint", result.note());
+        payload.put("hint", joinHint(result.note(), versionHint(result.passages())));
         // 审计：记的是"谁在哪条消息上问了什么、两路各召回几条、最终给了哪几块"。
         // 放在这里而不是 KbRetriever 里，因为只有工具层拿得到 userId/sessionId/userMsgId；
         // 记录器自己吞异常，所以这一行不会让工具失败。
@@ -146,12 +149,50 @@ public class KnowledgeSearchTools {
             map.put("chunkId", passage.chunkId());
             map.put("title", passage.title());
             map.put("category", passage.category());
+            map.put("appVersion", passage.appVersionLabel());
             map.put("section", passage.headingPath());
             map.put("text", passage.text());
             map.put("truncated", passage.truncated());
             list.add(map);
         }
         return list;
+    }
+
+    /**
+     * 说明书类结果的「版本兼容提示」。
+     *
+     * <p>为什么不写进系统提示：说明书版本是每轮可能不同的内容，一旦进系统提示就会打断前缀缓存
+     * （命中率从 90% 那一档掉到 20% 那一档）；放在工具结果的 {@code hint} 里，模型看到的成本
+     * 只有一次工具调用，且只在这一轮生效。</p>
+     *
+     * <p>只在命中里出现 {@code PRODUCT} 且确实填了版本标签时才加：医学文档没有版本概念，
+     * 硬塞一句"版本可能不同"会让模型对用药说明也加上免责话术。</p>
+     */
+    private static String versionHint(List<KbPassage> passages) {
+        Set<String> labels = new LinkedHashSet<>();
+        for (KbPassage passage : passages) {
+            if ("PRODUCT".equals(passage.category())
+                    && passage.appVersionLabel() != null
+                    && !passage.appVersionLabel().isBlank()) {
+                labels.add(passage.appVersionLabel().trim());
+            }
+        }
+        if (labels.isEmpty()) {
+            return "";
+        }
+        if (labels.size() == 1) {
+            return "以上是「" + labels.iterator().next() + "」版的说明；如果用户用的不是这个版本，个别入口可能不同，回答时要提一句。";
+        }
+        return "以上说明来自多个版本（" + String.join(" / ", labels)
+                + "），回答时请说明该功能对应的版本；用户版本不同则个别入口可能不同。";
+    }
+
+    private static String joinHint(String note, String extra) {
+        String base = note == null ? "" : note;
+        if (extra == null || extra.isBlank()) {
+            return base.isEmpty() ? null : base;
+        }
+        return base.isEmpty() ? extra : base + " " + extra;
     }
 
     private static String normalize(String text) {

@@ -2,6 +2,8 @@ package com.threadfit.glucopilot.ai.business.kb.doc.controller;
 
 import com.threadfit.glucopilot.ai.business.kb.doc.dto.KbDocDtos;
 import com.threadfit.glucopilot.ai.business.kb.doc.service.KbDocumentService;
+import com.threadfit.glucopilot.ai.business.kb.index.dto.KbIndexTaskView;
+import com.threadfit.glucopilot.ai.business.kb.index.service.KbIndexTaskService;
 import com.threadfit.glucopilot.common.api.ApiResponse;
 import com.ruoyi.common.utils.SecurityUtils;
 
@@ -15,6 +17,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 import lombok.RequiredArgsConstructor;
 
@@ -41,6 +45,8 @@ import lombok.RequiredArgsConstructor;
 public class AdminKbController {
 
     private final KbDocumentService service;
+
+    private final KbIndexTaskService indexTaskService;
 
     @GetMapping
     @PreAuthorize("@ss.hasPermi('ai:kb:view')")
@@ -177,5 +183,32 @@ public class AdminKbController {
             @RequestParam(defaultValue = "1") int pageNum,
             @RequestParam(defaultValue = "20") int pageSize) {
         return ApiResponse.ok(service.pendingReviews(SecurityUtils.getUserId(), pageNum, pageSize));
+    }
+
+    /**
+     * 某篇文档的索引任务历史（新的在前）。
+     *
+     * <p>权限用 {@code ai:kb:view}：这是只读的排障信息，运营看到"上次失败在 embedding 限流"
+     * 才能判断该等一会儿还是该找人；把它藏到 admin 只会让人来问你。</p>
+     */
+    @GetMapping("/{docId}/index-tasks")
+    @PreAuthorize("@ss.hasPermi('ai:kb:view')")
+    public ApiResponse<List<KbIndexTaskView>> indexTasks(@PathVariable long docId,
+                                                        @RequestParam(defaultValue = "20") int limit) {
+        return ApiResponse.ok(indexTaskService.recentTasks(docId, limit));
+    }
+
+    /**
+     * 重建某个已发布版本的索引（新建任务行，不重置旧行）。
+     *
+     * <p>权限用 {@code ai:kb:manage}：它不改内容、不改可见性，只是"让这篇重新进一次向量库"，
+     * 属于运营自己的活。真正需要 admin 的是"决定对外可见"（发布/下架）。</p>
+     *
+     * @return 新任务的 id（前端据此刷新任务列表）
+     */
+    @PostMapping("/{docId}/versions/{docVersion}/reindex")
+    @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
+    public ApiResponse<Long> reindex(@PathVariable long docId, @PathVariable int docVersion) {
+        return ApiResponse.ok(indexTaskService.reindex(docId, docVersion, SecurityUtils.getUserId()));
     }
 }

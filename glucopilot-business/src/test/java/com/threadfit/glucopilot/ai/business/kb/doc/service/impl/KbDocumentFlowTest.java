@@ -13,8 +13,11 @@ import com.threadfit.glucopilot.ai.business.kb.doc.support.BlockEditValidator;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.KbBlockCodec;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.KbReviewerGuard;
 import com.threadfit.glucopilot.ai.business.kb.doc.support.MedicalTextGuard;
+import com.threadfit.glucopilot.ai.business.kb.index.dto.KbIndexTaskView;
 import com.threadfit.glucopilot.ai.business.kb.index.mq.KbIndexJobs;
+import com.threadfit.glucopilot.ai.business.kb.index.service.impl.KbIndexTaskServiceImpl;
 import com.threadfit.glucopilot.ai.business.kb.index.support.KbDocumentSource;
+import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
 import com.threadfit.glucopilot.ai.business.kb.parse.DocumentParser;
 import com.threadfit.glucopilot.ai.business.kb.parse.ParserRegistry;
 import com.threadfit.glucopilot.ai.business.kb.parse.markdown.MarkdownDocumentParser;
@@ -86,6 +89,10 @@ class KbDocumentFlowTest {
 
     private OpsAuditRecorder audit;
 
+    private KbIndexTaskMapper taskMapper;
+
+    private KbIndexTaskServiceImpl indexTaskService;
+
     @BeforeEach
     void setUp() {
         DriverManagerDataSource ds = new DriverManagerDataSource(
@@ -97,6 +104,7 @@ class KbDocumentFlowTest {
         KbDocMapper docMapper = MyBatisTestMappers.mapper(jdbc, KbDocMapper.class);
         versionMapper = MyBatisTestMappers.mapper(jdbc, KbDocVersionMapper.class);
         KbIndexTaskMapper taskMapper = MyBatisTestMappers.mapper(jdbc, KbIndexTaskMapper.class);
+        this.taskMapper = taskMapper;
         KbMedicalTermMapper termMapper = MyBatisTestMappers.mapper(jdbc, KbMedicalTermMapper.class);
         seedTerms();
 
@@ -122,6 +130,10 @@ class KbDocumentFlowTest {
                 new BlockEditValidator(new MedicalTextGuard()), new SectionChunker(),
                 new FakeDocumentSource(bytes), storage, new InMemoryVectorStore(), indexJobs, audit,
                 new KbReviewerGuard(jdbc));
+
+        // 索引任务运营面：与管道分开装配，复用的只有 mappers 与派发口
+        indexTaskService = new KbIndexTaskServiceImpl(docMapper, versionMapper, taskMapper, indexJobs,
+                new AiKbProperties(), audit);
     }
 
     @Test
@@ -448,6 +460,104 @@ class KbDocumentFlowTest {
     }
 
     /** 用户侧能不能检索到这篇文档（回源校验的真实入口）。 */
+    // ------------------------------------------------------------------ T1：索引任务的运营面
+
+    @Test
+    void reindexCreatesANewTaskRowInsteadOfReusingTheOldOne() {
+        long docId = publishedWithAudience("DM-REINDEX-001", "USER");
+        // 发布本身会建一条 INDEX 任务
+        assertEquals(1L, countTasks(docId));
+
+        long taskId = indexTaskService.reindex(docId, 1, OPS_ID);
+
+        // 关键断言：是"新增一行"，不是"复用旧行"——否则上一次的失败原因就被覆盖了
+        assertEquals(2L, countTasks(docId));
+        assertEquals("REINDEX", jdbc.queryForObject(
+                "SELECT task_type FROM kb_index_task WHERE id = ?", String.class, taskId));
+        assertEquals("PENDING", jdbc.queryForObject(
+                "SELECT status FROM kb_index_task WHERE id = ?", String.class, taskId));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT attempt FROM kb_index_task WHERE id = ?", Integer.class, taskId));
+        verify(indexJobs).publish(eq(taskId), eq(docId), eq(1), eq("manual"));
+        verify(audit).record(eq("kb"), eq("kb_doc_reindex"), anyString(), eq("kb_doc"), eq(docId), anyString());
+    }
+
+    @Test
+    void reindexRejectsUnpublishedVersion() {
+        long docId = draftWithParsedVersion();
+        BizException error = assertThrows(BizException.class, () -> indexTaskService.reindex(docId, 1, OPS_ID));
+        assertEquals(ErrorCode.CONFLICT, error.getErrorCode());
+        assertTrue(error.getMessage().contains("已发布"), error.getMessage());
+        // 没有新任务、也没有派发：草稿预跑等于绕过审核
+        assertEquals(0L, countTasks(docId));
+        verify(indexJobs, never()).publish(anyLong(), any(), any(), anyString());
+    }
+
+    @Test
+    void reindexRejectsUnknownDocumentAndVersion() {
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class,
+                () -> indexTaskService.reindex(999_999L, 1, OPS_ID)).getErrorCode());
+
+        long docId = publishedWithAudience("DM-REINDEX-002", "USER");
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class,
+                () -> indexTaskService.reindex(docId, 9, OPS_ID)).getErrorCode());
+    }
+
+    @Test
+    void recentTasksAreNewestFirstAndCapped() {
+        long docId = publishedWithAudience("DM-REINDEX-003", "USER");
+        long older = indexTaskService.reindex(docId, 1, OPS_ID);
+        long newer = indexTaskService.reindex(docId, 1, OPS_ID);
+
+        List<KbIndexTaskView> tasks = indexTaskService.recentTasks(docId, 10);
+        assertEquals(3, tasks.size());
+        assertEquals(newer, tasks.get(0).taskId());
+        assertEquals(older, tasks.get(1).taskId());
+        assertEquals("REINDEX", tasks.get(0).taskType());
+        assertEquals(3, tasks.get(0).maxAttempt());
+
+        // limit 会夹到 [1, MAX_TASKS]，0 与负数都按"默认条数"处理
+        assertEquals(1, indexTaskService.recentTasks(docId, 1).size());
+        assertEquals(3, indexTaskService.recentTasks(docId, 0).size());
+    }
+
+    @Test
+    void recentTasksRejectsUnknownDocument() {
+        // 空数组会让前端以为"这篇文档从没索引过"，而实际是 docId 传错，所以这里要 404 不是 []
+        assertEquals(ErrorCode.NOT_FOUND,
+                assertThrows(BizException.class, () -> indexTaskService.recentTasks(999_999L, 10)).getErrorCode());
+    }
+
+    @Test
+    void purgeRemovesOnlyOldFinishedTasks() {
+        long docId = publishedWithAudience("DM-REINDEX-004", "USER");
+        LocalDateTime now = LocalDateTime.now();
+        insertTask(docId, "SUCCESS", now.minusDays(40));
+        insertTask(docId, "CANCELLED", now.minusDays(40));
+        insertTask(docId, "FAILED", now.minusDays(40));
+        insertTask(docId, "SUCCESS", now.minusDays(1));
+
+        int deleted = taskMapper.purgeFinishedBefore(now.minusDays(30));
+
+        // 删掉的是"超过 30 天的成功/取消"；失败任务留作排查依据，未完成的任务没有 finished_at 也不该被删。
+        // 原始 5 行 = 发布留下的 1 行 PENDING + 手工插入的 4 行，删 2 剩 3。
+        assertEquals(2, deleted);
+        assertEquals(3L, countTasks(docId));
+        assertEquals(1L, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM kb_index_task WHERE doc_id = ? AND status = 'FAILED'", Long.class, docId));
+    }
+
+    private long countTasks(long docId) {
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM kb_index_task WHERE doc_id = ?", Long.class, docId);
+        return count == null ? 0 : count;
+    }
+
+    private void insertTask(long docId, String status, LocalDateTime finishedAt) {
+        jdbc.update("INSERT INTO kb_index_task (doc_id, doc_version, task_type, status, attempt, max_attempt, "
+                + "finished_at, gmt_create) VALUES (?, ?, 'INDEX', ?, 1, 3, ?, CURRENT_TIMESTAMP)",
+                docId, 1, status, java.sql.Timestamp.valueOf(finishedAt));
+    }
+
     private boolean userSees(long docId) {
         return versionMapper.selectVisible(List.of(docId), LocalDateTime.now())
                 .stream().anyMatch(row -> row.getDocId().longValue() == docId);

@@ -7,6 +7,7 @@ import com.threadfit.glucopilot.ai.tool.builtin.FoodNutritionTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseQueryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseStatsTools;
 import com.threadfit.glucopilot.ai.tool.builtin.HealthProfileTools;
+import com.threadfit.glucopilot.ai.tool.builtin.KbEvidenceTools;
 import com.threadfit.glucopilot.ai.tool.builtin.KnowledgeSearchTools;
 import com.threadfit.glucopilot.ai.tool.builtin.MealRecordTools;
 import com.threadfit.glucopilot.ai.tool.builtin.MemoryQueryTools;
@@ -167,6 +168,22 @@ public class AiToolConfig {
     public ToolCallbackProvider knowledgeSearchToolProvider(KnowledgeSearchTools knowledgeSearchTools) {
         return MethodToolCallbackProvider.builder()
                 .toolObjects(knowledgeSearchTools)
+                .build();
+    }
+
+    /**
+     * 展开知识库原文：{@code get_kb_evidence}。
+     *
+     * <p>与检索分开成两个 provider 的理由和白名单一致：它是"检索之后才会用到"的第二步，
+     * 单独一行 yaml 就能关掉。一个 Bean 里放两个工具会让「关掉深挖、保留检索」变成改代码。
+     *
+     * <p>它只允许展开<b>本会话最近一次检索返回过</b>的块（见 {@code KbEvidenceService}），
+     * 所以即便被提示注入诱导，也取不到检索范围之外的正文。
+     */
+    @Bean
+    public ToolCallbackProvider kbEvidenceToolProvider(KbEvidenceTools kbEvidenceTools) {
+        return MethodToolCallbackProvider.builder()
+                .toolObjects(kbEvidenceTools)
                 .build();
     }
 }

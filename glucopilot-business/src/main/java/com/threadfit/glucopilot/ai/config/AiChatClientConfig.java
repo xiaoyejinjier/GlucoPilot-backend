@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.ai.config;
 import com.threadfit.glucopilot.ai.config.properties.AIProperties;
 import com.threadfit.glucopilot.ai.advisor.MedicalGuardAdvisor;
 import com.threadfit.glucopilot.ai.advisor.ChatMemoryReadAdvisor;
+import com.threadfit.glucopilot.ai.advisor.KbPrefetchAdvisor;
 import com.threadfit.glucopilot.ai.prompt.service.AiPromptTemplateService;
 import com.threadfit.glucopilot.ai.tool.runtime.AiToolRegistry;
 import lombok.RequiredArgsConstructor;
@@ -58,6 +59,7 @@ public class AiChatClientConfig {
     public ChatClient textChatClient(ChatClient.Builder autoConfiguredBuilder,
                                      AiPromptTemplateService promptTemplateService,
                                      ChatMemoryReadAdvisor chatMemoryReadAdvisor,
+                                     KbPrefetchAdvisor kbPrefetchAdvisor,
                                      AiToolRegistry toolRegistry,
                                      AIProperties aiProperties) {
         List<Advisor> advisors = new ArrayList<>();
@@ -66,6 +68,8 @@ public class AiChatClientConfig {
             advisors.add(medicalGuard);
         }
         advisors.add(chatMemoryReadAdvisor);
+        // T5：命中医学词表就先替模型查一次知识库（不靠模型自觉），结果贴在本轮用户消息之前
+        advisors.add(kbPrefetchAdvisor);
         // 顺序由 getOrder() 决定，与加入顺序无关：硬拦截 → 记忆装配；
         // 提示词不在这条链上——它由调用方在请求级 .system(...) 注入（见类注释）。
 

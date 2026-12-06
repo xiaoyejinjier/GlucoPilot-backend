@@ -180,6 +180,7 @@ public class AiToolConfig {
      * <p>它只允许展开<b>本会话最近一次检索返回过</b>的块（见 {@code KbEvidenceService}），
      * 所以即便被提示注入诱导，也取不到检索范围之外的正文。
      */
+    // 没有知识库证据工具（例如只装配部分工具的单测切片）就不注册这个回调，避免整条链缺依赖
     @Bean
     public ToolCallbackProvider kbEvidenceToolProvider(KbEvidenceTools kbEvidenceTools) {
         return MethodToolCallbackProvider.builder()

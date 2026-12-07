@@ -258,30 +258,33 @@ public class KbEvalServiceImpl implements KbEvalService {
         return BigDecimal.valueOf(numerator / denominator).setScale(4, RoundingMode.HALF_UP);
     }
 
-    private static List<Long> idsOf(String raw) {
+    /**
+     * 解析 top_ids。
+     *
+     * <p>必须按 JSON 解析而不是字符串切分：RuoYi 全局把 Long 序列化成字符串（避免前端丢精度），
+     * 所以库里实际存的是 {@code ["15", "16"]} 而不是 {@code [15, 16]}——按逗号切再 parseLong
+     * 会读到带引号的 "15" 直接抛异常，详情页的 topIds 就会一直是空数组。
+     */
+    private List<Long> idsOf(String raw) {
         if (raw == null || raw.isBlank()) {
             return List.of();
         }
-        String trimmed = raw.trim();
-        if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
-            return List.of();
-        }
-        String body = trimmed.substring(1, trimmed.length() - 1).trim();
-        if (body.isEmpty()) {
-            return List.of();
-        }
-        List<Long> ids = new ArrayList<>();
-        for (String token : body.split(",")) {
-            String value = token.trim();
-            if (!value.isEmpty()) {
-                try {
-                    ids.add(Long.parseLong(value));
-                } catch (NumberFormatException e) {
-                    return List.of();
+        try {
+            String[] tokens = jsonUtils.fromJson(raw, String[].class);
+            if (tokens == null || tokens.length == 0) {
+                return List.of();
+            }
+            List<Long> ids = new ArrayList<>(tokens.length);
+            for (String token : tokens) {
+                if (token != null && !token.isBlank()) {
+                    ids.add(Long.parseLong(token.trim()));
                 }
             }
+            return ids;
+        } catch (RuntimeException e) {
+            log.warn("评测结果的 top_ids 解析失败，按空数组处理：{}", raw);
+            return List.of();
         }
-        return ids;
     }
 
     private static RunView toView(KbEvalRun run) {

@@ -63,6 +63,32 @@ public class AiKbProperties {
          * 重合 2 组才像真的在说同一件事。查询本身短于 4 个字符时自动退化为 1（否则必然被筛空）。</p>
          */
         private int minQueryOverlap = 2;
+
+        private Rerank rerank = new Rerank();
+
+        /**
+         * 重排（listwise，用底模 flash）。
+         *
+         * <p>为什么默认开：评测显示召回已饱和（20/20），瓶颈是「名次」与「干净度」——
+         * 20 题里有 2 题首个命中排第 2，且 citationAcc 已经顶到结构上限。重排是唯一能在
+         * 不增加候选数的前提下改善名次的手段，代价是一次 flash 调用（实测 0.8~1.5 秒）。</p>
+         *
+         * <p>为什么要 {@code candidates} 比 topK 大：重排的价值来自「把排第 5 的对块提到第 1」，
+         * 手上只有 topK 条时它只能原地打转。</p>
+         */
+        @Data
+        public static class Rerank {
+
+            /** 总开关。关掉即退回纯 RRF 顺序（评测里用来对比开关效果）。 */
+            private boolean enabled = true;
+
+            /**
+             * 送进重排器的候选条数（去重后、按融合分取前 N）。
+             * <p>取 12：候选越多越准，但提示词里每条 ≈160 字，12 条约 2k 输入 token；
+             * 再往上加，延迟与费用增长快于收益。</p>
+             */
+            private int candidates = 12;
+        }
     }
 
     /** 向量化参数。 */

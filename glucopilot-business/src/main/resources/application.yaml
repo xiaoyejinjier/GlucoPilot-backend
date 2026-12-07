@@ -323,6 +323,13 @@ ai:
       # 词法路的"沾边"下限（查询与正文的字符二元组重合数）。重合 1 组常常只是共用了"血糖"这种常见词，
       # 2 组才像在说同一件事；查询短于 4 个字符时自动退化为 1，否则必然被筛空。
       min-query-overlap: ${AI_KB_MIN_QUERY_OVERLAP:2}
+      # 重排（listwise，底模 flash）。开着的时候：先取 candidates 条候选（不受同文档 2 块限制），
+      # 让模型按相关度重排，再按「同文档 2 块 + topK」裁。关掉就退回纯 RRF 顺序。
+      # 评测里两者可直接对比：开着重排主要改善 MRR（首个命中的名次），不影响召回。
+      rerank:
+        enabled: ${AI_KB_RERANK_ENABLED:true}
+        # 送进提示词的候选条数：12 条约 2k 输入 token，再加延迟与费用增长快于收益。
+        candidates: ${AI_KB_RERANK_CANDIDATES:12}
     # 离线索引管道（解析 → 切分 → 向量化 → 写 PG）。
     index:
       # 一轮处理多少块：同时是 embedding 批大小、PG upsert 批大小、置 READY 批大小。

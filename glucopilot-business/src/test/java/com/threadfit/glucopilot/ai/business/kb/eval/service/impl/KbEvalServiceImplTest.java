@@ -116,6 +116,31 @@ class KbEvalServiceImplTest {
     }
 
     @Test
+    @DisplayName("详情里的 topIds 要能吃下被序列化成字符串的长整型")
+    void detailParsesQuotedTopIds() {
+        KbEvalRun run = new KbEvalRun();
+        run.setId(9L);
+        run.setRunCode("20261207-0000-k3");
+        run.setStatus("DONE");
+        KbEvalResult row = new KbEvalResult();
+        row.setRunId(9L);
+        row.setCaseId(5L);
+        row.setHit(1);
+        row.setHitRank(1);
+        // RuoYi 的全局 Long→String 序列化，库里就是这么存的
+        row.setTopIds("[\"15\", \"16\", \"46\"]");
+        when(runMapper.selectById(9L)).thenReturn(run);
+        when(resultMapper.selectByRun(9L)).thenReturn(List.of(row));
+        when(caseMapper.selectBatchIds(any())).thenReturn(List.of(evalCase(5L, "Q5", null)));
+
+        KbEvalService.RunDetail detail = service().detail(9L);
+
+        assertThat(detail.results()).hasSize(1);
+        assertThat(detail.results().get(0).topIds()).containsExactly(15L, 16L, 46L);
+        assertThat(detail.results().get(0).caseCode()).isEqualTo("Q5");
+    }
+
+    @Test
     @DisplayName("没有启用用例时应直接报错而不是跑出一个空批次")
     void rejectsEmptyCaseSet() {
         when(caseMapper.selectEnabled()).thenReturn(List.of());

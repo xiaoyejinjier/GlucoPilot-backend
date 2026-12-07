@@ -9,6 +9,7 @@ import com.threadfit.glucopilot.ai.business.kb.embed.KbEmbeddingClient;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbReranker;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
 import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorHit;
 import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorQuery;
@@ -82,6 +83,15 @@ public class KbRetrieverImpl implements KbRetriever {
     private final ObjectProvider<KbEmbeddingClient> embeddingClientProvider;
     private final AiKbProperties kbProperties;
 
+    /**
+     * 重排器（可选能力）。
+     *
+     * <p>注入真实实现而不是 {@code ObjectProvider}：重排器自身用 {@link KbReranker#available()}
+     * 表达「这一刻能不能用」（开关 + 底模在不在），调用方据此跳过整段逻辑，
+     * 比在容器层判存在更贴近「同一进程内开关可以热改」的事实。</p>
+     */
+    private final KbReranker reranker;
+
     @Override
     public KbRetrieveResult retrieve(KbRetrieveQuery query) {
         long started = System.currentTimeMillis();
@@ -152,7 +162,14 @@ public class KbRetrieverImpl implements KbRetriever {
             relevant.add(candidate);
         }
 
-        List<Long> picked = pick(relevant, visible, categories, topK);
+        // 重排需要「比 topK 更多」的候选才有意义：同文档限额在这里先放开（授权 MAX_PER_DOC 在重排之后），
+        // 否则同一篇文档的两块被限额挡掉、重排器手里只剩一条，等于没重排。
+        boolean useRerank = reranker != null && reranker.available();
+        int candidateLimit = useRerank
+                ? Math.max(topK, kbProperties.getRetrieve().getRerank().getCandidates())
+                : topK;
+        int perDocLimit = useRerank ? Integer.MAX_VALUE : MAX_PER_DOC;
+        List<Long> picked = pick(relevant, visible, categories, candidateLimit, perDocLimit);
         Map<Long, KbChunk> contents = contentsOf(picked);
         List<KbPassage> passages = new ArrayList<>(picked.size());
         for (Long chunkId : picked) {
@@ -165,7 +182,20 @@ public class KbRetrieverImpl implements KbRetriever {
             passages.add(toPassage(row, chunk, candidate.score));
         }
 
+        // 重排：只调顺序，不增删候选；随后按「同文档限额 + topK」裁剪。
+        // 顺序反了就没意义——先裁后重排等于让重排器在已裁好的 2 条里挑，
+        // 而真正该往前排的那一块往往就是被裁掉的（同文档第 3 块、或另一篇文档的第 1 块）。
+        int reranked = 0;
+        if (useRerank) {
+            List<KbPassage> rerankedList = reranker.rerank(keyword, passages);
+            reranked = rerankedList.size();
+            passages = limitWithPerDocCap(rerankedList, topK);
+        }
+
         String note = noteOf(passages, degraded, dropped);
+        if (useRerank) {
+            note = note + "（已重排：" + reranked + " → " + passages.size() + "）";
+        }
         log.info("知识库检索 query={} 词法={} 向量={} 融合={} 低相关={} 命中={} 降级={} 耗时={}ms",
                 keyword, lexical.size(), vector.size(), fusedIds.size(), dropped, passages.size(), degraded,
                 elapsed(started));
@@ -334,11 +364,48 @@ public class KbRetrieverImpl implements KbRetriever {
         return visible;
     }
 
+    /**
+     * 按给定顺序裁剪到 {@code topK}，并保证同一篇文档最多 {@link #MAX_PER_DOC} 块。
+     *
+     * <p>重排之后再做这一层：重排器可能把同一篇文档的三块排在最前，交给模型时说三遍同一件事，
+     * 反而挤掉另一篇的关键信息。</p>
+     */
+    private static List<KbPassage> limitWithPerDocCap(List<KbPassage> ordered, int topK) {
+        List<KbPassage> result = new ArrayList<>(Math.min(topK, ordered.size()));
+        Map<Long, Integer> perDoc = new HashMap<>();
+        for (KbPassage passage : ordered) {
+            if (result.size() >= topK) {
+                break;
+            }
+            int used = perDoc.getOrDefault(passage.docId(), 0);
+            if (used >= MAX_PER_DOC) {
+                continue;
+            }
+            perDoc.put(passage.docId(), used + 1);
+            result.add(passage);
+        }
+        return result;
+    }
+
     /** 按融合分顺序挑出最终要取的块：同文档最多 {@link #MAX_PER_DOC} 块，凑满 {@code topK} 为止。 */
     private static List<Long> pick(List<Candidate> ordered,
                                    Map<String, KbVisibleVersionRow> visible,
                                    List<String> categories,
                                    int topK) {
+        return pick(ordered, visible, categories, topK, MAX_PER_DOC);
+    }
+
+    /**
+     * 同 {@link #pick(List, Map, List, int)}，但可以由调用方指定「单文档最多几块」。
+     *
+     * <p>重排路径传 {@code Integer.MAX_VALUE}：先把候选放宽到 {@code candidates} 条交给重排器，
+     * 由 {@link #limitWithPerDocCap} 在重排之后施加配额。</p>
+     */
+    private static List<Long> pick(List<Candidate> ordered,
+                                   Map<String, KbVisibleVersionRow> visible,
+                                   List<String> categories,
+                                   int topK,
+                                   int perDocLimit) {
         List<Long> ids = new ArrayList<>(topK);
         Map<Long, Integer> perDoc = new HashMap<>();
         for (Candidate candidate : ordered) {
@@ -353,7 +420,7 @@ public class KbRetrieverImpl implements KbRetriever {
                 continue;
             }
             int used = perDoc.getOrDefault(candidate.docId, 0);
-            if (used >= MAX_PER_DOC) {
+            if (used >= perDocLimit) {
                 continue;
             }
             perDoc.put(candidate.docId, used + 1);

@@ -61,7 +61,10 @@ public class KbQueryRecorderImpl implements KbQueryRecorder {
     private final JsonUtils jsonUtils;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param record 待写入的向量记录（块 ID + 向量 + 版本）
+     */
     public void record(KbQueryRecord record) {
         if (record == null) {
             return;

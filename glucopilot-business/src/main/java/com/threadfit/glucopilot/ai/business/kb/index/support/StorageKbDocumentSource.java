@@ -36,7 +36,10 @@ public class StorageKbDocumentSource implements KbDocumentSource {
     private final ObjectStorageService objectStorageService;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param version 版本号（按方法说明是内容版本还是索引代号）
+     */
     public byte[] load(KbDocVersion version) {
         String key = version.getStorageKey();
         if (key == null || key.isBlank()) {

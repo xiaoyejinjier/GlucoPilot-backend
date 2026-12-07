@@ -33,7 +33,10 @@ public class KbReviewerGuard {
 
     private final JdbcTemplate jdbc;
 
-    /** 该用户是否已通过医生认证。 */
+    /**
+     * 该用户是否已通过医生认证。
+     * @param userId 用户 ID（`user_account.id`）
+     */
     public boolean approvedDoctor(Long userId) {
         if (userId == null) {
             return false;

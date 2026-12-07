@@ -15,6 +15,8 @@ public class ParserException extends RuntimeException {
      * 构造一个解析失败。
      * @param code 失败分类（决定是否可重试、是否转 OCR）
      * @param message 人可读描述
+     * @param code 错误码或业务编码（按方法说明）
+     * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
      */
     public ParserException(ParseFailureCode code, String message) {
         super(message);
@@ -26,6 +28,9 @@ public class ParserException extends RuntimeException {
      * @param code 失败分类
      * @param message 人可读描述
      * @param cause 原始异常
+     * @param code 错误码或业务编码（按方法说明）
+     * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
+     * @param cause 原始异常（只用于归类与日志，不向上抛）
      */
     public ParserException(ParseFailureCode code, String message, Throwable cause) {
         super(message, cause);

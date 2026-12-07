@@ -36,7 +36,12 @@ public class KbQueryAuditQueryImpl implements KbQueryAuditQuery {
     private final KbQueryLogMapper queryLogMapper;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param userId 用户 ID（`user_account.id`）
+     * @param hit 单条命中（块 + 分数 + 出处）
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     */
     public PageResult<AiAuditDtos.KbQueryRow> page(Long userId, Boolean hit, PageQuery query) {
         Integer hitFlag = hit == null ? null : (hit ? 1 : 0);
         IPage<KbQueryLog> page = queryLogMapper.selectAuditPage(

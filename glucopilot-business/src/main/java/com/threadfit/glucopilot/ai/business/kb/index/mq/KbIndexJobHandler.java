@@ -54,7 +54,10 @@ public class KbIndexJobHandler implements JobHandler {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param envelope 任务信封（含 jobId / type / refId / revision / attempt）
+     */
     public boolean claim(JobEnvelope envelope) {
         Long taskId = envelope.refId();
         if (taskId == null) {
@@ -64,7 +67,10 @@ public class KbIndexJobHandler implements JobHandler {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param envelope 任务信封（含 jobId / type / refId / revision / attempt）
+     */
     public JobOutcome handle(JobEnvelope envelope) {
         KbIndexResult result = pipeline.run(envelope.refId(), "event");
         LOG.info("知识库索引任务收尾 taskId={} status={} 块={} 就绪={} outcome={} msg={}",

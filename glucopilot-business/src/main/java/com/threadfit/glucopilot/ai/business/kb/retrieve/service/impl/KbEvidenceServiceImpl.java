@@ -63,7 +63,13 @@ public class KbEvidenceServiceImpl implements KbEvidenceService {
     private final JsonUtils jsonUtils;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param userId 用户 ID（`user_account.id`）
+     * @param sessionId 会话 ID（`chat_session.id`）
+     * @param chunkId 块 ID（`kb_chunk.id`）
+     * @param citation 引用串（形如 `《标题》 小节`，用于在允许集合内反查块）
+     */
     public KbEvidenceView open(Long userId, Long sessionId, Long chunkId, String citation) {
         if (userId == null || sessionId == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少会话信息，无法展开引用原文");

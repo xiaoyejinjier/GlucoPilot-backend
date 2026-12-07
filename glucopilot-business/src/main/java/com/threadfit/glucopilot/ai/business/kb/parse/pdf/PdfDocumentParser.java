@@ -83,6 +83,7 @@ public class PdfDocumentParser implements DocumentParser {
      * 每行字号唯一）→ 算正文字号中位数 → 判标题、去页眉页脚、合并跨页段落。
      * <p>扫描页不报失败，给 {@link ParseWarning.Code#NEEDS_OCR} 警告；
      * 整篇无文本才抛 {@link ParseFailureCode#NEEDS_OCR}。</p>
+     * @param source 数据来源（`kb_doc_version.source_type`：UPLOAD / MANUAL / URL）
      */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();

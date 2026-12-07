@@ -54,6 +54,8 @@ public class SectionChunker implements Chunker {
      *   <li>末块小于 {@code minTokens} 时并入前一块，避免出现"只有一句话"的碎块；</li>
      *   <li>{@code content} 前缀写入 {@code headingPath}，且前缀 token 计入预算——召回与引用都靠它。</li>
      * </ul>
+     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
+     * @param options 切片参数（目标/上限/重叠/最小/字符硬闸），为空时用默认值
      */
     public List<DraftChunk> chunk(List<Block> blocks, ChunkOptions options) {
         if (blocks == null || blocks.isEmpty() || options == null) {
@@ -101,6 +103,8 @@ public class SectionChunker implements Chunker {
 
     /**
      * 便捷入口：解析结果直接切片，并把解析阶段的警告折算成"没有标题"的提示。
+     * @param document 解析结果（块序列 + 统计 + 警告）
+     * @param options 切片参数（目标/上限/重叠/最小/字符硬闸），为空时用默认值
      */
     public List<DraftChunk> chunk(ParsedDocument document, ChunkOptions options) {
         if (document == null) {

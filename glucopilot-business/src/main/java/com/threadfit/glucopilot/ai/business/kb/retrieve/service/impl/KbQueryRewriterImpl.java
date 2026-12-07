@@ -70,6 +70,8 @@ public class KbQueryRewriterImpl implements KbQueryRewriter {
      * @param chatMessageMapper 用来取最近几条用户消息（只回看用户说的，不看模型回答）
      * @param registry 提供底模客户端（改写用便宜的那个）
      * @param properties 知识库配置（是否启用、回看条数、超时）
+     * @param chatMessageMapper 对话消息 Mapper（只读最近若干条用户消息，用于指代改写）
+     * @param chatClientRegistry 对话客户端注册表（只取无工具的 utility client）
      */
     public KbQueryRewriterImpl(ChatMessageMapper chatMessageMapper, AiChatClientRegistry chatClientRegistry) {
         this.chatMessageMapper = chatMessageMapper;
@@ -77,7 +79,11 @@ public class KbQueryRewriterImpl implements KbQueryRewriter {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     * @param sessionId 会话 ID（`chat_session.id`）
+     */
     public String rewrite(String query, Long sessionId) {
         String raw = query == null ? "" : query.trim();
         if (raw.isEmpty() || sessionId == null || raw.length() > SHORT_QUERY_CHARS || !hasAnaphora(raw)) {

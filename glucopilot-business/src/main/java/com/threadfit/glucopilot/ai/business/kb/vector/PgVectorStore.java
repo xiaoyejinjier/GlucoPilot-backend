@@ -61,6 +61,11 @@ public class PgVectorStore implements KbVectorStore {
      * @param embedModel  本实例写入/检索使用的模型；检索只在该模型的空间里做
      * @param dim         期望向量维度，与 {@code vector(1024)} 声明一致
      * @param efSearch    HNSW 查询期召回宽度
+     * @param jdbc JDBC 模板（PG 专用，连接池独立且小）
+     * @param schema PG schema 名（`vector_store`，会做标识符白名单校验）
+     * @param embedModel 向量模型标识（与 PG 里的 `embed_model` 同值，不同模型的向量不可比较）
+     * @param dim 向量维度（与模型绑定，传入与模型不一致时抛错）
+     * @param efSearch HNSW 查询期 ef_search（越大越准越慢）
      */
     public PgVectorStore(JdbcTemplate jdbc, String schema, String embedModel, int dim, int efSearch) {
         if (schema == null || !SCHEMA_PATTERN.matcher(schema).matches()) {
@@ -117,6 +122,8 @@ public class PgVectorStore implements KbVectorStore {
      * 同一个块重跑索引时覆盖而不是报错，管道因此可以安全重放。
      * @param model 向量模型编码（同一块的向量只对同一模型有意义）
      * @param rows 待写入的向量，空列表直接返回
+     * @param model 模型配置（含端点与凭据，使用前已解密）
+     * @param rows 数据库返回行（列名已由 `@Select` 别名对齐到字段）
      */
     public void upsertAll(String model, List<KbVector> rows) {
         if (rows == null || rows.isEmpty()) {
@@ -144,7 +151,10 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     */
     public int deleteByDoc(long docId) {
         int deleted = jdbc.update("DELETE FROM " + table + " WHERE doc_id = ?", docId);
         if (deleted > 0) {
@@ -154,7 +164,11 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param keepChunkIds 需要保留的块 ID（命中内容指纹而复用的块，不删）
+     */
     public int deleteByDocExcept(long docId, Collection<Long> keepChunkIds) {
         if (keepChunkIds == null || keepChunkIds.isEmpty()) {
             return deleteByDoc(docId);
@@ -189,6 +203,7 @@ public class PgVectorStore implements KbVectorStore {
      * 检索失败应当是"查不到"，而不是让整轮对话 500。</p>
      * @param query 查询向量、模型、类目过滤与条数
      * @return 命中列表（按相似度降序）；PG 不可用时为空列表
+     * @param query 检索问句或 SQL 条件（按方法说明）
      */
     public List<KbVectorHit> search(KbVectorQuery query) {
         if (query == null) {

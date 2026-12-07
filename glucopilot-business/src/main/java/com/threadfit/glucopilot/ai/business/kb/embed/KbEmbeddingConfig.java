@@ -53,6 +53,9 @@ public class KbEmbeddingConfig {
      * @param kbProperties 知识库配置，提供维度与批量条数
      * @param observationRegistry 观测注册表，缺省时用 NOOP
      * @return 可用则返回真实客户端；地址或密钥缺失时返回 {@code available()=false} 的降级客户端
+     * @param runtimeConfig 运行时模型配置服务（提供向量模型规格）
+     * @param properties 配置对象（`ai.kb.*`）
+     * @param observationRegistry 观测注册表（无 Micrometer 时传 NOOP）
      */
     public KbEmbeddingClient kbEmbeddingClient(AiRuntimeConfigService runtimeConfig,
                                                AiKbProperties properties,

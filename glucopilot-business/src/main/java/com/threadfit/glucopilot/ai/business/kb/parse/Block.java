@@ -65,6 +65,8 @@ public sealed interface Block {
 
         /**
          * 正文块的便捷构造（无缩进标记）。{@code indent} 为 null 表示普通段落。
+         * @param text 待处理文本（已规范化或待规范化，按方法说明）
+         * @param pageNum 页码，从 1 起
          */
         public Paragraph(String text, int pageNum) {
             this(text, pageNum, "");

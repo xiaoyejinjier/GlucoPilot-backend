@@ -73,6 +73,7 @@ public class DocxDocumentParser implements DocumentParser {
      * {@code pPr.outlineLvl} → 加粗短行）→ 表格按 {@code gridSpan} 展开 →
      * 图片取 {@code wp:docPr descr} 作 alt（缺失记 {@link ParseWarning.Code#IMAGE_WITHOUT_ALT}）。
      * <p>DOCX 无页概念，所有块 {@code pageNum = 1}。</p>
+     * @param source 数据来源（`kb_doc_version.source_type`：UPLOAD / MANUAL / URL）
      */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();

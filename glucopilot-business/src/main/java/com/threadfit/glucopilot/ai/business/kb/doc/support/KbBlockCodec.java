@@ -55,6 +55,7 @@ public class KbBlockCodec {
 
     /**
      * 把块序列编码成 JSON 文本，写入 {@code kb_doc_version.blocks_json}。
+     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
      */
     public String toJson(List<Block> blocks) {
         List<Map<String, Object>> rows = new ArrayList<>(blocks.size());
@@ -69,6 +70,7 @@ public class KbBlockCodec {
      *
      * <p>未知 {@code type} 直接跳过而不是抛错：块格式将来会加类型，旧版本行里的"未来类型"
      * 在读的时候被忽略，比让整篇文档打不开要好。
+     * @param json JSON 文本（解析失败按方法说明处理，不回显原文）
      */
     public List<Block> fromJson(String json) {
         if (json == null || json.isBlank()) {
@@ -88,7 +90,10 @@ public class KbBlockCodec {
         return blocks;
     }
 
-    /** 单块的类型名（预览里前端按它选渲染分支）。 */
+    /**
+     * 单块的类型名（预览里前端按它选渲染分支）。
+     * @param block 单个块（类型由 sealed interface 区分）
+     */
     public static String typeOf(Block block) {
         if (block instanceof Block.Heading) {
             return TYPE_HEADING;

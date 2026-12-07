@@ -64,6 +64,8 @@ public class KbIndexWriter {
      * @param version 目标版本（提供 docId/docVersion）
      * @param drafts 切好的块
      * @return 落库后的块列表，顺序与 drafts 一致
+     * @param version 版本号（按方法说明是内容版本还是索引代号）
+     * @param drafts 草稿块（待落库，尚未分配数据库 ID）
      */
     public List<KbChunk> persistChunks(KbDocVersion version, List<DraftChunk> drafts) {
         long docId = version.getDocId();
@@ -129,6 +131,8 @@ public class KbIndexWriter {
      * @param chunkIds 要标记的块主键
      * @param embedModel 本次使用的向量模型编码
      * @return 实际更新的行数
+     * @param chunkIds 块 ID 列表
+     * @param embedModel 向量模型标识（与 PG 里的 `embed_model` 同值，不同模型的向量不可比较）
      */
     public int markReady(Collection<Long> chunkIds, String embedModel) {
         if (chunkIds == null || chunkIds.isEmpty()) {

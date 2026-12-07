@@ -98,6 +98,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param form 只含 {@code audience} 的表单
      * @return 更新后的文档行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<KbDocDtos.DocRow> changeAudience(@PathVariable long docId,
                                                         @RequestBody KbDocDtos.AudienceForm form) {
@@ -111,6 +113,7 @@ public class AdminKbController {
      * {@link #createVersion} 之后才存在）。
      * @param form 编码、标题、类目、风险级别、受众
      * @return 新建文档的主键
+     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<Long> create(@RequestBody KbDocDtos.DocumentForm form) {
         return ApiResponse.ok(service.create(form, SecurityUtils.getUserId()));
@@ -122,6 +125,7 @@ public class AdminKbController {
      * 查询文档详情，含编码、标题、类目、风险、受众与最新版本摘要。
      * @param docId 文档主键
      * @return 文档详情
+     * @param docId 文档 ID（`kb_doc.id`）
      */
     public ApiResponse<KbDocDtos.DocDetail> detail(@PathVariable long docId) {
         return ApiResponse.ok(service.detail(docId));
@@ -135,6 +139,9 @@ public class AdminKbController {
      * @param fileName 原始文件名，用于取扩展名并校验是否受支持
      * @param sizeBytes 客户端声明的字节数，用于提前拦截超大文件（创建版本时会再校验一次实际大小）
      * @return 一次性上传凭证（含 storageKey、上传地址、有效期）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param fileName 原始文件名（用于判定格式与展示，不做路径拼接）
+     * @param sizeBytes 字节数（客户端声明值，服务端会与存储实际大小比对）
      */
     public ApiResponse<KbDocDtos.UploadCredentialVo> uploadCredential(
             @PathVariable long docId,
@@ -150,6 +157,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param form 存储键、文件名、版本标签
      * @return 新建的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<KbDocDtos.VersionRow> createVersion(@PathVariable long docId,
                                                            @RequestBody KbDocDtos.VersionForm form) {
@@ -163,6 +172,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param docVersion 版本号
      * @return 解析预览（统计、警告、块列表）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
      */
     public ApiResponse<KbDocDtos.PreviewVo> parse(@PathVariable long docId, @PathVariable int docVersion) {
         return ApiResponse.ok(service.parse(docId, docVersion, SecurityUtils.getUserId()));
@@ -178,6 +189,11 @@ public class AdminKbController {
      * @param limit 最多返回多少块
      * @param keyword 正文关键词，空则不过滤
      * @return 预览结果，含结构树与块列表
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param offset 偏移量（0 起，用于分页或按字符位置截取）
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
+     * @param q 问句原文（用户输入，已去除首尾空白）
      */
     public ApiResponse<KbDocDtos.PreviewVo> preview(@PathVariable long docId,
                                                     @PathVariable int docVersion,
@@ -197,6 +213,9 @@ public class AdminKbController {
      * @param docVersion 版本号
      * @param form 修订请求（baseRevision、ops、reason、confirmLargeChange）
      * @return 修订结果（新修订号、改动条数、是否被打回草稿、字数与块数）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<KbDocDtos.EditResult> editBlocks(@PathVariable long docId,
                                                         @PathVariable int docVersion,
@@ -212,6 +231,9 @@ public class AdminKbController {
      * @param docVersion 版本号
      * @param limit 最多展示多少块
      * @return 切片列表与 token 汇总
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
      */
     public ApiResponse<KbDocDtos.ChunkPreviewVo> chunkPreview(@PathVariable long docId,
                                                               @PathVariable int docVersion,
@@ -226,6 +248,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param docVersion 版本号
      * @return 提交后的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
      */
     public ApiResponse<KbDocDtos.VersionRow> submit(@PathVariable long docId, @PathVariable int docVersion) {
         return ApiResponse.ok(service.submit(docId, docVersion, SecurityUtils.getUserId()));
@@ -239,6 +263,9 @@ public class AdminKbController {
      * @param docVersion 版本号
      * @param form 通过/驳回与原因
      * @return 审阅后的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<KbDocDtos.VersionRow> review(@PathVariable long docId,
                                                     @PathVariable int docVersion,
@@ -253,6 +280,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param docVersion 版本号
      * @return 下架后的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
      */
     public ApiResponse<KbDocDtos.VersionRow> archive(@PathVariable long docId, @PathVariable int docVersion) {
         return ApiResponse.ok(service.archive(docId, docVersion, SecurityUtils.getUserId()));
@@ -272,6 +301,7 @@ public class AdminKbController {
      * 不释放会导致同一编码重建失败）。
      * @param docId 文档主键
      * @return 空响应
+     * @param docId 文档 ID（`kb_doc.id`）
      */
     public ApiResponse<Void> deleteDraft(@PathVariable long docId) {
         service.deleteDraft(docId, SecurityUtils.getUserId());
@@ -294,6 +324,8 @@ public class AdminKbController {
      * @param pageNum 页码
      * @param pageSize 每页条数
      * @return 待审分页结果
+     * @param pageNum 页码，从 1 起
+     * @param pageSize 每页条数
      */
     public ApiResponse<KbDocumentService.ReviewQueue> pendingReviews(
             @RequestParam(defaultValue = "1") int pageNum,
@@ -314,6 +346,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param limit 最多返回多少条，服务端会夹到 [1, 50]
      * @return 任务列表，最新在前
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
      */
     public ApiResponse<List<KbIndexTaskView>> indexTasks(@PathVariable long docId,
                                                         @RequestParam(defaultValue = "20") int limit) {
@@ -337,6 +371,8 @@ public class AdminKbController {
      * @param docId 文档主键
      * @param docVersion 版本号
      * @return 新建任务的主键
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
      */
     public ApiResponse<Long> reindex(@PathVariable long docId, @PathVariable int docVersion) {
         return ApiResponse.ok(indexTaskService.reindex(docId, docVersion, SecurityUtils.getUserId()));

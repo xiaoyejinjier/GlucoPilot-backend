@@ -87,7 +87,11 @@ public class KbEvalServiceImpl implements KbEvalService {
     private final AiKbProperties kbProperties;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
+     * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
+     */
     public RunDetail run(Long operatorId, int topK) {
         int limit = Math.max(1, Math.min(topK, MAX_TOP_K));
         List<KbEvalCase> cases = caseMapper.selectEnabled();
@@ -124,14 +128,20 @@ public class KbEvalServiceImpl implements KbEvalService {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
+     */
     public List<RunView> recent(int limit) {
         int size = Math.max(1, Math.min(limit, MAX_RUNS));
         return runMapper.selectRecent(size).stream().map(KbEvalServiceImpl::toView).toList();
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param runId 评测批次 ID（`kb_eval_run.id`）
+     */
     public RunDetail detail(Long runId) {
         KbEvalRun run = runMapper.selectById(runId);
         if (run == null) {

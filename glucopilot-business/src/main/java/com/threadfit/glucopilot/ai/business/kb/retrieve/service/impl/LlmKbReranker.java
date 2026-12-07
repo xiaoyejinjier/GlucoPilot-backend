@@ -94,6 +94,8 @@ public class LlmKbReranker implements KbReranker {
      * @param query 用户问题（用来判断"哪一段更相关"）
      * @param candidates 候选片段
      * @return 重排后的列表（长度与入参一致，顺序可能变化）
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     * @param candidates 候选片段（已融合排序前的候选集）
      */
     public List<KbPassage> rerank(String query, List<KbPassage> candidates) {
         if (!available() || candidates == null || candidates.size() < 2) {

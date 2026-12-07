@@ -44,6 +44,7 @@ public class MarkdownDocumentParser implements DocumentParser {
      * 本格式的实现要点：解码 → 规范化 → 手写状态机扫描（围栏代码块内不识别标题）。
      * <p>标题层级取 ATX 的井号数或 setext 的 1/2 级；表格按 GFM 补齐列数；
      * 全文没有标题时补 {@link ParseWarning.Code#NO_HEADINGS}。</p>
+     * @param source 数据来源（`kb_doc_version.source_type`：UPLOAD / MANUAL / URL）
      */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();

@@ -47,6 +47,7 @@ public class AdminKbEvalController {
      * 跑一次评测：对全部启用用例各检索一遍，算四个指标并落库。
      * @param topK 每题取前几条片段，服务端夹到 [1, 5]
      * @return 本次运行的指标与逐题结果
+     * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
      */
     public ApiResponse<?> run(@RequestParam(defaultValue = "5") int topK) {
         return ApiResponse.ok(evalService.run(SecurityUtils.getUserId(), topK));
@@ -59,6 +60,7 @@ public class AdminKbEvalController {
      * 查看最近的运行记录（不含逐题明细）。
      * @param limit 最多返回几条，服务端夹到 [1, 50]
      * @return 运行列表，最新在前
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
      */
     public ApiResponse<?> recent(@RequestParam(defaultValue = "10") int limit) {
         List<KbEvalService.RunView> runs = evalService.recent(limit);
@@ -72,6 +74,7 @@ public class AdminKbEvalController {
      * 查看某次运行的逐题明细（问题、命中与否、名次、topK 的 chunkId 列表）。
      * @param runId 运行主键
      * @return 运行信息与逐题结果
+     * @param runId 评测批次 ID（`kb_eval_run.id`）
      */
     public ApiResponse<?> detail(@PathVariable Long runId) {
         return ApiResponse.ok(evalService.detail(runId));

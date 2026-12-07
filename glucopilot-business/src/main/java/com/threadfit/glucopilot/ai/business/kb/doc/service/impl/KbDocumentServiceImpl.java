@@ -157,6 +157,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param pageNum 页码，从 1 开始
      * @param pageSize 每页条数
      * @return 待审分页结果（含总数，供前端显示"共 N 条待审"）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
+     * @param pageNum 页码，从 1 起
+     * @param pageSize 每页条数
      */
     public ReviewQueue pendingReviews(Long operatorId, int pageNum, int pageSize) {
         int safePageNum = Math.max(pageNum, 1);
@@ -183,6 +186,13 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param pageNum 页码
      * @param pageSize 每页条数
      * @return 文档分页结果
+     * @param category 类目（MEDICAL / PRODUCT），空值表示不限
+     * @param riskLevel 风险级别（L1 / L2 / L3），决定块编辑的允许范围
+     * @param reviewState 审阅状态（DRAFT / IN_REVIEW / PUBLISHED / ARCHIVED）
+     * @param audience 受众（USER 用户侧 / DOCTOR 医生侧），参与可见性过滤
+     * @param keyword 关键词（用户原句或改写后的问句）
+     * @param pageNum 页码，从 1 起
+     * @param pageSize 每页条数
      */
     public KbDocPage list(String category, String riskLevel, String reviewState, String audience, String keyword,
                           int pageNum, int pageSize) {
@@ -231,6 +241,7 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 查询文档详情（含最新版本摘要）。
      * @param docId 文档主键
      * @return 文档详情；文档不存在抛 404
+     * @param docId 文档 ID（`kb_doc.id`）
      */
     public KbDocDtos.DocDetail detail(long docId) {
         KbDoc doc = requireDoc(docId);
@@ -251,6 +262,8 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param form 编码、标题、类目、风险、受众、备注
      * @param operatorId 当前操作人，写入 created_by 并进审计
      * @return 新文档主键
+     * @param form 请求体（字段校验见 DTO 上的注解）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public long create(KbDocDtos.DocumentForm form, Long operatorId) {
         if (form == null) {
@@ -317,6 +330,10 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param sizeBytes 客户端声明的大小（提前拦截超大文件）
      * @param operatorId 当前操作人
      * @return 凭证（storageKey、上传地址、有效期）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param fileName 原始文件名（用于判定格式与展示，不做路径拼接）
+     * @param sizeBytes 字节数（客户端声明值，服务端会与存储实际大小比对）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.UploadCredentialVo uploadCredential(long docId, String fileName, long sizeBytes,
                                                          Long operatorId) {
@@ -346,6 +363,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param form 存储键、文件名、版本标签
      * @param operatorId 当前操作人
      * @return 新建或复用的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param form 请求体（字段校验见 DTO 上的注解）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.VersionRow createVersion(long docId, KbDocDtos.VersionForm form, Long operatorId) {
         requireDoc(docId);
@@ -403,6 +423,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param docVersion 版本号
      * @param operatorId 当前操作人
      * @return 解析预览
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.PreviewVo parse(long docId, int docVersion, Long operatorId) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -439,6 +462,11 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param limit 最多返回块数
      * @param keyword 正文关键词，空则不过滤
      * @return 预览结果
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param offset 偏移量（0 起，用于分页或按字符位置截取）
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
+     * @param keyword 关键词（用户原句或改写后的问句）
      */
     public KbDocDtos.PreviewVo preview(long docId, int docVersion, int offset, int limit, String keyword) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -462,6 +490,10 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param form 修订请求
      * @param operatorId 当前操作人
      * @return 修订结果
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param form 请求体（字段校验见 DTO 上的注解）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.EditResult editBlocks(long docId, int docVersion, KbDocDtos.EditForm form, Long operatorId) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -508,6 +540,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param docVersion 版本号
      * @param limit 最多展示块数
      * @return 切片列表与 token 汇总
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
      */
     public KbDocDtos.ChunkPreviewVo chunkPreview(long docId, int docVersion, int limit) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -544,6 +579,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param docVersion 版本号
      * @param operatorId 当前操作人
      * @return 提交后的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.VersionRow submit(long docId, int docVersion, Long operatorId) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -572,6 +610,10 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param form 通过/驳回与原因
      * @param operatorId 当前操作人
      * @return 审阅后的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param form 请求体（字段校验见 DTO 上的注解）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.VersionRow review(long docId, int docVersion, KbDocDtos.ReviewForm form, Long operatorId) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -634,6 +676,8 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * （第二条失败时行仍占用旧编码与新编码两边，谁都建不了）。</p>
      * @param docId 文档主键
      * @param operatorId 当前操作人
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public void deleteDraft(long docId, Long operatorId) {
         KbDoc doc = requireDoc(docId);
@@ -668,6 +712,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param docVersion 版本号
      * @param operatorId 当前操作人
      * @return 下架后的版本行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId) {
         KbDocVersion version = requireVersionFull(docId, docVersion);
@@ -705,6 +752,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param form 只含 audience 的表单
      * @param operatorId 当前操作人
      * @return 更新后的文档行
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param form 请求体（字段校验见 DTO 上的注解）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.DocRow changeAudience(long docId, KbDocDtos.AudienceForm form, Long operatorId) {
         KbDoc doc = requireDoc(docId);

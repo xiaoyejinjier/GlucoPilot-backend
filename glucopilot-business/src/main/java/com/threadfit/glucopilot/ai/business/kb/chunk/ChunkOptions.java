@@ -52,7 +52,10 @@ public record ChunkOptions(
         }
     }
 
-    /** 覆盖强制策略。 */
+    /**
+     * 覆盖强制策略。
+     * @param strategy 切片策略（SECTION / TABLE / CODE）
+     */
     public ChunkOptions withForce(Strategy strategy) {
         return new ChunkOptions(targetTokens, maxTokens, overlapTokens, minTokens, maxChars, strategy);
     }

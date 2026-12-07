@@ -50,13 +50,17 @@ public class KbTriggerRulesImpl implements KbTriggerRules {
     /**
      * 构造规则实现。
      * @param termMapper 词表数据源（一次全量载入，两百条以内）
+     * @param termMapper 术语 Mapper（取启用中的术语，避免块编辑时的 N+1）
      */
     public KbTriggerRulesImpl(KbMedicalTermMapper termMapper) {
         this.termMapper = termMapper;
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public Trigger decide(String text) {
         if (text == null || text.isBlank()) {
             return Trigger.none();

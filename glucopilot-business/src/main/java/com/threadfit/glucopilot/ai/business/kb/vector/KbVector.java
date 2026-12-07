@@ -49,7 +49,10 @@ public record KbVector(long chunkId, long docId, int docVersion, String category
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param o 单个块对象
+     */
     public boolean equals(Object o) {
         return o instanceof KbVector other
                 && chunkId == other.chunkId

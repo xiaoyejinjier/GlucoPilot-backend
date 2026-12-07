@@ -46,7 +46,10 @@ public class KbIndexReconcileSource implements JobReconcileSource {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
+     */
     public List<JobEnvelope> pending(int limit) {
         List<Long> ids = taskMapper.selectReconcileCandidates(limit);
         List<JobEnvelope> jobs = new ArrayList<>(ids.size());

@@ -29,6 +29,9 @@ public record KbRetrieveQuery(String query, String category, int topK, Audience 
      * @param category 类目过滤（MEDICAL/PRODUCT），空则不限
      * @param topK 最多返回几条片段
      * @return 检索请求（受众为 USER）
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     * @param category 类目（MEDICAL / PRODUCT），空值表示不限
+     * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
      */
     public static KbRetrieveQuery of(String query, String category, int topK) {
         return new KbRetrieveQuery(query, category, topK, Audience.USER);
@@ -40,6 +43,9 @@ public record KbRetrieveQuery(String query, String category, int topK, Audience 
      * @param category 类目过滤
      * @param topK 最多返回几条
      * @return 检索请求（受众为 DOCTOR）
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     * @param category 类目（MEDICAL / PRODUCT），空值表示不限
+     * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
      */
     public static KbRetrieveQuery forDoctor(String query, String category, int topK) {
         return new KbRetrieveQuery(query, category, topK, Audience.DOCTOR);

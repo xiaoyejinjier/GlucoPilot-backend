@@ -49,6 +49,7 @@ public final class PdfTextExtractor {
      * 逐页抽取。
      *
      * @throws ParserException 加密或损坏的 PDF
+     * @param document 解析结果（块序列 + 统计 + 警告）
      */
     public static List<PageText> extract(PDDocument document) {
         List<PageText> pages = new ArrayList<>();
@@ -84,7 +85,11 @@ public final class PdfTextExtractor {
         private final List<Line> lines = new ArrayList<>();
 
         @Override
-        /** {@inheritDoc} */
+        /**
+         * {@inheritDoc}
+         * @param text 待处理文本（已规范化或待规范化，按方法说明）
+         * @param positions PDF 文本片段（含字号，用于按行判定标题）
+         */
         protected void writeString(String text, List<TextPosition> positions) {
             String line = TextNormalizer.normalizeLine(text);
             if (line.isEmpty()) {

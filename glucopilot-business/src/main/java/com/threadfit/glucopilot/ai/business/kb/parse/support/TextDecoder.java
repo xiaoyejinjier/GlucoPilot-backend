@@ -37,6 +37,7 @@ public final class TextDecoder {
      * 结果是整篇文档悄悄变成乱码——宁可失败，也不要产出看似正常的内容。</p>
      * @param bytes 原始字节
      * @return 文本、实际使用的字符集与必要时的警告
+     * @param bytes 文件内容（一次性读入内存，调用方需先校验体积上限）
      */
     public static Decoded decode(byte[] bytes) {
         byte[] body = stripBom(bytes);

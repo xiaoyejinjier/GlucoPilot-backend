@@ -36,6 +36,7 @@ public record KbRetrieveResult(List<KbPassage> passages,
      * 构造一个空结果并带上"为什么没有"的话术（"知识库未收录"之类）。
      * @param note 给用户看的说明
      * @return 空结果
+     * @param note 备注（写给运营/医生看的说明，进审计或返回体）
      */
     public static KbRetrieveResult empty(String note) {
         return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L, note, 0);

@@ -61,6 +61,11 @@ public class BlockEditValidator {
      * @param riskLevel          文档风险级（L1/L2/L3），决定要不要做医学信息比对
      * @param terms              医学词表（服务层一次查库后传入）
      * @param confirmLargeChange 运营是否已勾选"我知道这条改动很大"
+     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
+     * @param ops 块级编辑操作序列（按顺序应用，同一事务）
+     * @param riskLevel 风险级别（L1 / L2 / L3），决定块编辑的允许范围
+     * @param terms 医学术语表（DRUG / METRIC / ACTION），用于块编辑前后的关键信息比对
+     * @param confirmLargeChange 是否已二次确认「总字数变化超过 30%」（true 才允许放行）
      */
     public Outcome apply(List<Block> blocks, List<BlockOp> ops, String riskLevel, List<KbMedicalTerm> terms,
                          boolean confirmLargeChange) {
@@ -178,7 +183,10 @@ public class BlockEditValidator {
         return new Outcome(working, changed, afterChars, warning);
     }
 
-    /** 编辑理由校验（服务层在写库前调用，保证 422 与文案只在一条路径上）。 */
+    /**
+     * 编辑理由校验（服务层在写库前调用，保证 422 与文案只在一条路径上）。
+     * @param reason 操作理由（块级修订必填，≥4 字，进审计）
+     */
     public static void requireReason(String reason) {
         if (reason == null || reason.trim().length() < MIN_REASON_CHARS) {
             throw new BizException(ErrorCode.UNPROCESSABLE, "请填写修订理由（至少 " + MIN_REASON_CHARS + " 个字）");

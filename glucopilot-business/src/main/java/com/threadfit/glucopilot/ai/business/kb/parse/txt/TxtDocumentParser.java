@@ -50,6 +50,7 @@ public class TxtDocumentParser implements DocumentParser {
      * 本格式的实现要点：严格解码（UTF-8 → GBK → 报错）→ 规范化 → 按空行分段。
      * <p>刻意不做标题启发式：纯文本没有结构信号，猜出来的标题会污染面包屑；
      * 二进制特征（NUL 或大量控制字符）直接判 {@link ParseFailureCode#CORRUPTED}。</p>
+     * @param source 数据来源（`kb_doc_version.source_type`：UPLOAD / MANUAL / URL）
      */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();

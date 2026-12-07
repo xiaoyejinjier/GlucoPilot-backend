@@ -78,7 +78,10 @@ public enum KbIndexFailure {
         return retryable;
     }
 
-    /** 解析层枚举 → 管道枚举（一一对应，前缀统一为 {@code PARSE_}）。 */
+    /**
+     * 解析层枚举 → 管道枚举（一一对应，前缀统一为 {@code PARSE_}）。
+     * @param code 错误码或业务编码（按方法说明）
+     */
     public static KbIndexFailure fromParse(ParseFailureCode code) {
         return switch (code) {
             case UNSUPPORTED_FORMAT -> PARSE_UNSUPPORTED;

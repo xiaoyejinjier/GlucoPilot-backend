@@ -33,7 +33,15 @@ public record KbIndexResult(
         long elapsedMs,
         String message) {
 
-    /** 正常完成。 */
+    /**
+     * 正常完成。
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param chunkCount 切片数（落库后回写）
+     * @param readyCount 已就绪的块数（`vector_state=READY` 计数）
+     * @param elapsedMs 耗时（毫秒，只用于观测与落库，不参与判定）
+     */
     public static KbIndexResult success(long taskId, Long docId, Integer docVersion,
                                         int chunkCount, int readyCount, long elapsedMs) {
         return new KbIndexResult(taskId, docId, docVersion, "SUCCESS", null,
@@ -41,26 +49,50 @@ public record KbIndexResult(
                 "已索引 " + chunkCount + " 块，向量就绪 " + readyCount + " 块");
     }
 
-    /** 运行期发现不该继续（下架、改稿、parser 版本变化）：任务是 CANCELLED，不是失败。 */
+    /**
+     * 运行期发现不该继续（下架、改稿、parser 版本变化）：任务是 CANCELLED，不是失败。
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param reason 操作理由（块级修订必填，≥4 字，进审计）
+     * @param elapsedMs 耗时（毫秒，只用于观测与落库，不参与判定）
+     */
     public static KbIndexResult cancelled(long taskId, Long docId, Integer docVersion,
                                           String reason, long elapsedMs) {
         return new KbIndexResult(taskId, docId, docVersion, "CANCELLED",
                 KbIndexFailure.STATE_CHANGED.code(), 0, 0, false, elapsedMs, reason);
     }
 
-    /** 失败：{@code failure} 决定 error_code 与是否重试。 */
+    /**
+     * 失败：{@code failure} 决定 error_code 与是否重试。
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param failure 失败原因分类（枚举值决定是否可重试）
+     * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
+     * @param elapsedMs 耗时（毫秒，只用于观测与落库，不参与判定）
+     */
     public static KbIndexResult failed(long taskId, Long docId, Integer docVersion,
                                        KbIndexFailure failure, String message, long elapsedMs) {
         return new KbIndexResult(taskId, docId, docVersion, "FAILED", failure.code(),
                 0, 0, failure.retryable(), elapsedMs, message);
     }
 
-    /** 没抢到任务（别的实例已经领走，或状态已不是 PENDING）。 */
+    /**
+     * 没抢到任务（别的实例已经领走，或状态已不是 PENDING）。
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param reason 操作理由（块级修订必填，≥4 字，进审计）
+     */
     public static KbIndexResult skipped(long taskId, Long docId, Integer docVersion, String reason) {
         return new KbIndexResult(taskId, docId, docVersion, "SKIPPED", null, 0, 0, false, 0L, reason);
     }
 
-    /** 任务行不存在（被清理或 jobId 发错）。 */
+    /**
+     * 任务行不存在（被清理或 jobId 发错）。
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     */
     public static KbIndexResult notFound(long taskId) {
         return new KbIndexResult(taskId, null, null, "NOT_FOUND", KbIndexFailure.DOC_NOT_FOUND.code(),
                 0, 0, false, 0L, "任务不存在：" + taskId);

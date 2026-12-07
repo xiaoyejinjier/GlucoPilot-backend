@@ -112,6 +112,8 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
      * @param taskId 任务主键
      * @param trigger 触发来源（publish / reconcile / manual），只用于日志与排查
      * @return 本次执行的结果（含块数、耗时与失败分类）
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param trigger 触发方式（`publish` / `manual` / `reconcile`，只进日志与审计）
      */
     public KbIndexResult run(long taskId, String trigger) {
         long start = System.currentTimeMillis();

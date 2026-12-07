@@ -50,7 +50,11 @@ public class KbPassageShardSourceImpl implements KbPassageShardSource {
     private final KbQueryLogMapper queryLogMapper;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param userId 用户 ID（`user_account.id`）
+     * @param triggerMsgId 触发本轮的那条用户消息 ID（`chat_message.id`）
+     */
     public List<ChatContextShard> shardsFor(Long userId, Long triggerMsgId) {
         if (userId == null || triggerMsgId == null) {
             return List.of();

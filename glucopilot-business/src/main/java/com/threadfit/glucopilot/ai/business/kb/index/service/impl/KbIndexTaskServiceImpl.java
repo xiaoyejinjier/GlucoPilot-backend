@@ -59,7 +59,12 @@ public class KbIndexTaskServiceImpl implements KbIndexTaskService {
     private final OpsAuditRecorder audit;
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
+     */
     public long reindex(Long docId, Integer docVersion, Long operatorId) {
         KbDoc doc = docId == null ? null : docMapper.selectById(docId);
         if (doc == null) {
@@ -100,7 +105,11 @@ public class KbIndexTaskServiceImpl implements KbIndexTaskService {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
+     */
     public List<KbIndexTaskView> recentTasks(Long docId, int limit) {
         // 未知文档返回 404 而不是空数组：前端拿到空数组会以为"这篇文档从没索引过"，
         // 而实际可能是 docId 传错（或者文档已被物理清理），两者该给不同提示。

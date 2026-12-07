@@ -37,7 +37,11 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param embedModel 向量模型标识（与 PG 里的 `embed_model` 同值，不同模型的向量不可比较）
+     * @param rows 数据库返回行（列名已由 `@Select` 别名对齐到字段）
+     */
     public void upsertAll(String embedModel, List<KbVector> rows) {
         if (rows == null || rows.isEmpty()) {
             return;
@@ -51,7 +55,10 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     */
     public int deleteByDoc(long docId) {
         List<Long> victims = new ArrayList<>();
         byChunkId.forEach((chunkId, stored) -> {
@@ -64,7 +71,11 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param keepChunkIds 需要保留的块 ID（命中内容指纹而复用的块，不删）
+     */
     public int deleteByDocExcept(long docId, Collection<Long> keepChunkIds) {
         if (keepChunkIds == null || keepChunkIds.isEmpty()) {
             return deleteByDoc(docId);
@@ -80,7 +91,10 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
-    /** {@inheritDoc} */
+    /**
+     * {@inheritDoc}
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     */
     public List<KbVectorHit> search(KbVectorQuery query) {
         if (query == null) {
             return List.of();

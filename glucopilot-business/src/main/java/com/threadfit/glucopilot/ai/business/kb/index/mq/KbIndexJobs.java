@@ -41,6 +41,10 @@ public class KbIndexJobs {
 
     /**
      * @return {@code true} 已交给任务队列；{@code false} 通道关闭或派发失败（等补扫）
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param trigger 触发方式（`publish` / `manual` / `reconcile`，只进日志与审计）
      */
     public boolean publish(long taskId, Long docId, Integer docVersion, String trigger) {
         if (!jobProperties.isEventDriven()) {

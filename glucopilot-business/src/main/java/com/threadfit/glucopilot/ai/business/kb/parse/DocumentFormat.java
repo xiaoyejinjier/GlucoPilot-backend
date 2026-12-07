@@ -46,7 +46,10 @@ public enum DocumentFormat {
         return mediaTypes;
     }
 
-    /** 按扩展名查格式；空值或未知返回 {@link Optional#empty()}。 */
+    /**
+     * 按扩展名查格式；空值或未知返回 {@link Optional#empty()}。
+     * @param extension 扩展名（小写、不含点）
+     */
     public static Optional<DocumentFormat> byExtension(String extension) {
         if (extension == null || extension.isBlank()) {
             return Optional.empty();
@@ -63,7 +66,10 @@ public enum DocumentFormat {
         return Optional.empty();
     }
 
-    /** 按 media type 查格式（忽略 {@code ;charset=...} 之类参数）。 */
+    /**
+     * 按 media type 查格式（忽略 {@code ;charset=...} 之类参数）。
+     * @param mediaType MIME 类型（`text/markdown` 等，仅用于日志与兜底判定）
+     */
     public static Optional<DocumentFormat> byMediaType(String mediaType) {
         if (mediaType == null || mediaType.isBlank()) {
             return Optional.empty();

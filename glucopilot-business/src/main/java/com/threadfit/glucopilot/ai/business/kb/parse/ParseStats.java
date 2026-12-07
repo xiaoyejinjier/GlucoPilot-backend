@@ -27,7 +27,13 @@ public record ParseStats(
         String normalizerVersion,
         long elapsedMs) {
 
-    /** 最简构造：用于 md/txt 这类"一页、无 OCR"的格式。 */
+    /**
+     * 最简构造：用于 md/txt 这类"一页、无 OCR"的格式。
+     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
+     * @param headings 标题数（统计用）
+     * @param chars 正文字符数（按码点计）
+     * @param charset 字符集（解码时探测所得，用于回显与告警）
+     */
     public static ParseStats simple(int blocks, int headings, int chars, String charset) {
         return new ParseStats(1, headings, blocks, chars, 0, false, 0, charset,
                 TextNormalizer.VERSION, 0L);
@@ -37,6 +43,7 @@ public record ParseStats(
      * 补上耗时（解析完成后再填，所以需要一次不可变拷贝）。
      * @param elapsedMs 解析耗时（毫秒）
      * @return 带耗时的新统计对象
+     * @param elapsedMs 耗时（毫秒，只用于观测与落库，不参与判定）
      */
     public ParseStats withElapsed(long elapsedMs) {
         return new ParseStats(pages, headings, blocks, chars, skippedEmptyPages, needsOcr, ocrPages,

@@ -124,6 +124,18 @@ class AdminAiModelServiceTest {
     }
 
     @Test
+    void 向量模型标默认只清向量池的旧默认() {
+        stubInsert(7L);
+        when(mapper.selectCount(any())).thenReturn(0L);
+
+        // 2026-12-07 修：clearOtherDefaults 的 SQL 原来只区分 vision / text，
+        // 传 "embed" 时一行都不匹配 ⇒ 设第二个向量默认时第一个不会被清掉，库里出现两个默认行。
+        service.create(request("embed", true));
+
+        verify(mapper).clearOtherDefaults(7L, "embed");
+    }
+
+    @Test
     void 能力集合要按token原样保存() {
         stubInsert(7L);
         when(mapper.selectCount(any())).thenReturn(0L);

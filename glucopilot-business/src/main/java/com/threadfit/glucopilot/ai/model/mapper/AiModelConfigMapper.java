@@ -67,14 +67,23 @@ public interface AiModelConfigMapper extends BaseMapper<AiModelConfigEntity> {
      * 必须带池：文本与视觉各有一个"默认"，不分类地清会把另一个池的默认一起抹掉
      * （批次 2 之前就是这个行为——新增视觉模型标默认会顺手清掉文本默认，对话直接失去默认模型）。
      * <p>
-     * 池 = 能力集合里是否含 {@code vision}（含即视觉池），与 {@code AiModelCapability#pool()} 同一口径。
+     * 池的判定必须与 {@code AiModelCapability#pool()} 完全同口径，<b>且顺序一致</b>：
+     * 先判 {@code embed}、再判 {@code vision}、最后归 {@code text}。
+     * <p>
+     * <b>2026-12-07 修正</b>：原来只有 vision / text 两路，而 {@code pool()} 已能返回
+     * {@code embed}（向量化通道上线后）。后果不是"清错池"，而是<b>一行都不匹配</b>：
+     * 设第二个向量模型的默认时，第一个的 {@code is_default} 不会被清掉，库里出现两个
+     * 向量默认行，{@code embedSpec()} 取哪个取决于查询顺序。同口径的教训是——多加一个池，
+     * 就要把三处（能力 token、Java 的 pool()、这条 SQL）一起改。
+     * <p>
      * 用 {@code LIKE '%vision%'} 而不是等值比较：{@code capability} 是逗号分隔集合，
-     * token 只有 text/vision/tool/stream 四个小写词，不会出现"词里含 vision"的误判；
+     * token 只有 text/vision/tool/stream/embed 五个小写词，不会出现"词里含 vision"的误判；
      * NULL 行（历史数据）按文本池处理。
      */
     @Update("UPDATE ai_model_config SET is_default = 0, config_version = config_version + 1 "
             + "WHERE is_deleted = 0 AND is_default = 1 AND id <> #{id} "
-            + "AND (CASE WHEN capability LIKE '%vision%' THEN 'vision' ELSE 'text' END) = #{pool}")
+            + "AND (CASE WHEN capability LIKE '%embed%' THEN 'embed' "
+            + "WHEN capability LIKE '%vision%' THEN 'vision' ELSE 'text' END) = #{pool}")
     int clearOtherDefaults(@Param("id") Long id, @Param("pool") String pool);
 
     /**

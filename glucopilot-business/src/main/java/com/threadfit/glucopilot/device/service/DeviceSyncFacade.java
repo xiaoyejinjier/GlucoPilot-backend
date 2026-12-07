@@ -157,6 +157,7 @@ public class DeviceSyncFacade {
         }
 
         // 7. 仅当请求指定了绑定设备时，才刷新最后同步时间并写同步日志
+        Long syncLogId = null;
         if (bound != null) {
             bound.setLastSyncAt(LocalDateTime.now());
             userDeviceMapper.updateById(bound);
@@ -172,6 +173,7 @@ public class DeviceSyncFacade {
             log.setCreatedCount(createdCount);
             log.setRemark("sync " + items.size() + " samples, created " + createdCount);
             deviceSyncLogMapper.insert(log);
+            syncLogId = log.getId();
             persistSyncSamples(log.getId(), userId, bound.getId(), samples);
         }
 
@@ -179,6 +181,7 @@ public class DeviceSyncFacade {
         return DeviceDtos.SyncResponse.builder()
                 .provider(provider)
                 .items(items)
+                .syncLogId(syncLogId == null ? null : String.valueOf(syncLogId))
                 .build();
     }
 
@@ -213,6 +216,28 @@ public class DeviceSyncFacade {
             row.setGlucoseValue(value);
             deviceSyncSampleMapper.insert(row);
         }
+    }
+
+    /**
+     * 无血糖样本时仍落一条同步流水，供体征快照挂靠（cloud-pull 手表等场景）。
+     */
+    @Transactional
+    public Long openSyncLog(Long userId, Long deviceId, String provider, int sampleCount, int createdCount) {
+        UserDevice device = userDeviceMapper.selectById(deviceId);
+        if (device == null || device.getUserId() == null || !device.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.BIZ_REJECTED, "设备未绑定当前用户");
+        }
+        device.setLastSyncAt(LocalDateTime.now());
+        userDeviceMapper.updateById(device);
+        DeviceSyncLog log = new DeviceSyncLog();
+        log.setUserId(userId);
+        log.setDeviceId(deviceId);
+        log.setProvider(DeviceProviders.normalize(provider));
+        log.setSampleCount(sampleCount);
+        log.setCreatedCount(createdCount);
+        log.setRemark("sync " + sampleCount + " samples, created " + createdCount);
+        deviceSyncLogMapper.insert(log);
+        return log.getId();
     }
 
     private UserDevice resolveBoundDevice(Long userId, String deviceSn, String provider) {

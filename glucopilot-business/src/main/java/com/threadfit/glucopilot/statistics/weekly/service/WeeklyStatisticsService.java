@@ -1,7 +1,8 @@
 package com.threadfit.glucopilot.statistics.weekly.service;
 
+import com.threadfit.glucopilot.glucose.device.service.GlucoseDeviceQueryService;
 import com.threadfit.glucopilot.glucose.dto.GlucoseDtos;
-import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
+import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
 import com.threadfit.glucopilot.glucose.trend.service.GlucoseTrendService;
 import com.threadfit.glucopilot.statistics.dto.StatisticsDtos;
 
@@ -25,10 +26,15 @@ public class WeeklyStatisticsService {
     private static final String WEEK_LABELS = "一二三四五六日";
     private static final int ONE_DECIMAL = 1;
 
-    private final GlucoseRecordService glucoseRecordService;
+    private final GlucoseDeviceQueryService glucoseDeviceQueryService;
     private final GlucoseTrendService glucoseTrendService;
 
     public StatisticsDtos.WeekView week(Long userId, LocalDate startDate, LocalDate endDate) {
+        return week(userId, startDate, endDate, null);
+    }
+
+    public StatisticsDtos.WeekView week(
+            Long userId, LocalDate startDate, LocalDate endDate, Long deviceId) {
         LocalDate from;
         LocalDate to;
         if (startDate == null && endDate == null) {
@@ -39,9 +45,9 @@ public class WeeklyStatisticsService {
             to = endDate != null ? endDate : from.plusDays(6);
         }
 
-        List<GlucoseDtos.TrendPoint> series =
-                glucoseTrendService.dailySeries(
-                        glucoseRecordService.listRange(userId, from, to), from, to);
+        List<GlucoseRecord> records =
+                glucoseDeviceQueryService.listLatestByDeviceAsRecords(userId, from, to, deviceId);
+        List<GlucoseDtos.TrendPoint> series = glucoseTrendService.dailySeries(records, from, to);
 
         List<StatisticsDtos.WeekPoint> points =
                 series.stream()

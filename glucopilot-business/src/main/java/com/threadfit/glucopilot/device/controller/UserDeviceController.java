@@ -58,4 +58,12 @@ public class UserDeviceController {
         return ApiResponse.ok(
                 userDeviceService.listSyncSamples(RequestContext.requireUserId(), id, logId));
     }
+
+    /** 本人某次同步的体征样本快照（只读）。 */
+    @GetMapping("/{id:\\d+}/sync-logs/{logId:\\d+}/vital-samples")
+    public ApiResponse<DeviceDtos.VitalSyncSamplesResponse> vitalSyncSamples(
+            @PathVariable Long id, @PathVariable Long logId) {
+        return ApiResponse.ok(
+                userDeviceService.listVitalSyncSamples(RequestContext.requireUserId(), id, logId));
+    }
 }

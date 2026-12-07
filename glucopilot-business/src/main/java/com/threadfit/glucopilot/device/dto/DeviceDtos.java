@@ -41,6 +41,8 @@ public final class DeviceDtos {
     public static class SyncResponse {
         private String provider;
         private List<SyncResultItem> items;
+        /** 绑定设备同步时写入的流水 ID，可空 */
+        private String syncLogId;
     }
 
     /** C 端设备列表项（已归属当前用户）。 */
@@ -90,6 +92,8 @@ public final class DeviceDtos {
         private String deviceId;
         private String provider;
         private Integer itemCount;
+        private Integer vitalSampleCount;
+        private Integer vitalCreatedCount;
     }
 
     @Data
@@ -98,6 +102,35 @@ public final class DeviceDtos {
         private String provider;
         private List<SyncResultItem> items;
         private List<CloudPullDeviceSummary> devices;
+        /** 本轮体征样本条数（只增字段，无则为 0） */
+        private Integer vitalSampleCount;
+        /** 本轮新写入体征条数（只增字段，无则为 0） */
+        private Integer vitalCreatedCount;
+    }
+
+    @Data
+    @Builder
+    public static class VitalSyncSamplePoint {
+        private String metricType;
+        private LocalDateTime recordedAt;
+        private String displayValue;
+        private String unit;
+        private BigDecimal systolic;
+        private BigDecimal diastolic;
+        private BigDecimal hrBpm;
+        private BigDecimal spo2Pct;
+        private BigDecimal weightKg;
+        private BigDecimal bmi;
+        private BigDecimal bodyFatPct;
+        private Integer sleepTotalMin;
+    }
+
+    @Data
+    @Builder
+    public static class VitalSyncSamplesResponse {
+        private LocalDateTime syncedAt;
+        private Integer sampleCount;
+        private List<VitalSyncSamplePoint> points;
     }
 
     /** 自助绑定：SN + provider，名称/类型/型号可选。 */

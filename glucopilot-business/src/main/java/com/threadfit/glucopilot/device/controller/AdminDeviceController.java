@@ -5,6 +5,7 @@ import com.threadfit.glucopilot.common.api.PageQuery;
 import com.threadfit.glucopilot.common.api.PageResult;
 import com.threadfit.glucopilot.common.constant.PermCodes;
 import com.threadfit.glucopilot.device.dto.AdminDeviceDtos;
+import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.service.AdminDeviceService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -83,6 +84,13 @@ public class AdminDeviceController {
     public ApiResponse<AdminDeviceDtos.SyncSamplesResponse> syncSamples(
             @PathVariable Long id, @PathVariable Long logId) {
         return ApiResponse.ok(adminDeviceService.listSyncSamples(id, logId));
+    }
+
+    @GetMapping("/{id:\\d+}/sync-logs/{logId:\\d+}/vital-samples")
+    @PreAuthorize("@ss.hasPermi('" + PermCodes.DEVICE_MANAGE + "')")
+    public ApiResponse<DeviceDtos.VitalSyncSamplesResponse> vitalSyncSamples(
+            @PathVariable Long id, @PathVariable Long logId) {
+        return ApiResponse.ok(adminDeviceService.listVitalSyncSamples(id, logId));
     }
 
     @GetMapping("/{id:\\d+}/cloud-auth")

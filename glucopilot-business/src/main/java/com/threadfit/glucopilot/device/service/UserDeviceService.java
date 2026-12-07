@@ -7,13 +7,16 @@ import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.device.adapter.support.DeviceCategories;
 import com.threadfit.glucopilot.device.adapter.support.DeviceCategoryHints;
 import com.threadfit.glucopilot.device.adapter.support.DeviceProviders;
+import com.threadfit.glucopilot.device.adapter.support.VitalDisplay;
 import com.threadfit.glucopilot.device.cloud.DeviceCloudCredentialService;
 import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.entity.DeviceSyncLog;
 import com.threadfit.glucopilot.device.entity.DeviceSyncSample;
+import com.threadfit.glucopilot.device.entity.DeviceSyncVitalSample;
 import com.threadfit.glucopilot.device.entity.UserDevice;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncLogMapper;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncSampleMapper;
+import com.threadfit.glucopilot.device.mapper.DeviceSyncVitalSampleMapper;
 import com.threadfit.glucopilot.device.mapper.UserDeviceMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -46,6 +49,8 @@ public class UserDeviceService {
 
     /** 同步血糖样本快照 Mapper。 */
     private final DeviceSyncSampleMapper deviceSyncSampleMapper;
+
+    private final DeviceSyncVitalSampleMapper deviceSyncVitalSampleMapper;
 
     private final DeviceCloudCredentialService deviceCloudCredentialService;
 
@@ -279,6 +284,39 @@ public class UserDeviceService {
         return DeviceDtos.SyncSamplesResponse.builder()
                 .syncedAt(log.getGmtCreate())
                 .sampleCount(log.getSampleCount() == null ? points.size() : log.getSampleCount())
+                .points(points)
+                .build();
+    }
+
+    /** 本人某次同步的体征样本快照（只读）。 */
+    public DeviceDtos.VitalSyncSamplesResponse listVitalSyncSamples(Long userId, Long deviceId, Long logId) {
+        UserDevice row = userDeviceMapper.selectById(deviceId);
+        if (row == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
+        if (row.getUserId() == null || !row.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.BIZ_REJECTED, "只能查看本人设备同步记录");
+        }
+        DeviceSyncLog log = deviceSyncLogMapper.selectById(logId);
+        if (log == null
+                || !deviceId.equals(log.getDeviceId())
+                || log.getUserId() == null
+                || !log.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "同步流水不存在");
+        }
+        List<DeviceDtos.VitalSyncSamplePoint> points = deviceSyncVitalSampleMapper.selectList(
+                        new LambdaQueryWrapper<DeviceSyncVitalSample>()
+                                .eq(DeviceSyncVitalSample::getSyncLogId, logId)
+                                .eq(DeviceSyncVitalSample::getDeviceId, deviceId)
+                                .eq(DeviceSyncVitalSample::getUserId, userId)
+                                .orderByAsc(DeviceSyncVitalSample::getRecordedAt)
+                                .orderByAsc(DeviceSyncVitalSample::getId))
+                .stream()
+                .map(VitalDisplay::toPoint)
+                .toList();
+        return DeviceDtos.VitalSyncSamplesResponse.builder()
+                .syncedAt(log.getGmtCreate())
+                .sampleCount(points.size())
                 .points(points)
                 .build();
     }

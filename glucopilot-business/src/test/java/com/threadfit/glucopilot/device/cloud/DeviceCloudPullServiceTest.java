@@ -2,11 +2,13 @@ package com.threadfit.glucopilot.device.cloud;
 
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.device.adapter.HuaweiVitalAdapter;
 import com.threadfit.glucopilot.device.adapter.support.DeviceProviders;
 import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.entity.DeviceCloudCredential;
 import com.threadfit.glucopilot.device.entity.UserDevice;
 import com.threadfit.glucopilot.device.service.DeviceSyncFacade;
+import com.threadfit.glucopilot.device.service.VitalIngestService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -39,6 +41,8 @@ class DeviceCloudPullServiceTest {
 
     @Mock DeviceCloudCredentialService credentialService;
     @Mock HuaweiHealthCloudClient healthCloudClient;
+    @Mock HuaweiVitalAdapter huaweiVitalAdapter;
+    @Mock VitalIngestService vitalIngestService;
     @Mock DeviceSyncFacade deviceSyncFacade;
     @Mock StringRedisTemplate redisTemplate;
     @Mock ValueOperations<String, String> valueOperations;
@@ -55,7 +59,13 @@ class DeviceCloudPullServiceTest {
         properties.setHuawei(huawei);
         org.mockito.Mockito.lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         service = new DeviceCloudPullService(
-                credentialService, healthCloudClient, deviceSyncFacade, properties, redisTemplate);
+                credentialService,
+                healthCloudClient,
+                huaweiVitalAdapter,
+                vitalIngestService,
+                deviceSyncFacade,
+                properties,
+                redisTemplate);
     }
 
     @Test
@@ -93,9 +103,16 @@ class DeviceCloudPullServiceTest {
         ObjectNode payload = mapper.createObjectNode();
         payload.putArray("samplePoints");
         when(healthCloudClient.fetchGlucoseSamplePoints("access", 7)).thenReturn(payload);
+        ObjectNode vitalPayload = mapper.createObjectNode();
+        vitalPayload.putArray("vitals");
+        when(healthCloudClient.fetchVitalPayload("access", 7)).thenReturn(vitalPayload);
+        when(huaweiVitalAdapter.adapt(vitalPayload)).thenReturn(List.of());
+        when(vitalIngestService.ingest(eq(1L), eq(9L), eq(DeviceProviders.HUAWEI), any(), any()))
+                .thenReturn(new VitalIngestService.IngestStats(0, 0));
 
         DeviceDtos.SyncResponse syncResponse = DeviceDtos.SyncResponse.builder()
                 .provider(DeviceProviders.HUAWEI)
+                .syncLogId("88")
                 .items(List.of(DeviceDtos.SyncResultItem.builder()
                         .nodeCode("before_breakfast")
                         .recordId("11")
@@ -109,11 +126,14 @@ class DeviceCloudPullServiceTest {
         assertEquals(1, response.getItems().size());
         assertEquals(1, response.getDevices().size());
         assertEquals("9", response.getDevices().getFirst().getDeviceId());
+        assertEquals(0, response.getVitalSampleCount());
+        assertEquals(0, response.getVitalCreatedCount());
 
         ArgumentCaptor<DeviceDtos.SyncRequest> captor = ArgumentCaptor.forClass(DeviceDtos.SyncRequest.class);
         verify(deviceSyncFacade).sync(eq(1L), captor.capture());
         assertEquals("HW-001", captor.getValue().getDeviceSn());
         assertEquals(DeviceProviders.HUAWEI, captor.getValue().getProvider());
+        verify(healthCloudClient).fetchVitalPayload("access", 7);
     }
 
     @Test

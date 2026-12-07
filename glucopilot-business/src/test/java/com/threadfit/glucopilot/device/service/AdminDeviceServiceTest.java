@@ -12,6 +12,7 @@ import com.threadfit.glucopilot.device.entity.DeviceSyncLog;
 import com.threadfit.glucopilot.device.entity.UserDevice;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncLogMapper;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncSampleMapper;
+import com.threadfit.glucopilot.device.mapper.DeviceSyncVitalSampleMapper;
 import com.threadfit.glucopilot.device.mapper.UserDeviceMapper;
 import com.threadfit.glucopilot.user.mapper.UserAccountMapper;
 import com.threadfit.glucopilot.user.mapper.UserProfileMapper;
@@ -49,6 +50,8 @@ class AdminDeviceServiceTest {
     private DeviceSyncLogMapper deviceSyncLogMapper;
     @Mock
     private DeviceSyncSampleMapper deviceSyncSampleMapper;
+    @Mock
+    private DeviceSyncVitalSampleMapper deviceSyncVitalSampleMapper;
     @Mock
     private DeviceCloudCredentialService deviceCloudCredentialService;
 

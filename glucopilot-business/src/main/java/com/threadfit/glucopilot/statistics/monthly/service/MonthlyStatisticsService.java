@@ -1,7 +1,7 @@
 package com.threadfit.glucopilot.statistics.monthly.service;
 
+import com.threadfit.glucopilot.glucose.device.service.GlucoseDeviceQueryService;
 import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
-import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
 import com.threadfit.glucopilot.glucose.trend.service.GlucoseTrendService;
 import com.threadfit.glucopilot.meal.entity.MealRecord;
 import com.threadfit.glucopilot.meal.service.MealRecordService;
@@ -34,14 +34,18 @@ public class MonthlyStatisticsService {
     private static final int LEVEL_B_MIN = 4;
     private static final int TWO_DECIMALS = 2;
 
-    private final GlucoseRecordService glucoseRecordService;
+    private final GlucoseDeviceQueryService glucoseDeviceQueryService;
     private final MealRecordService mealRecordService;
 
     public StatisticsDtos.CalendarView calendar(Long userId, int year, int month) {
+        return calendar(userId, year, month, null);
+    }
+
+    public StatisticsDtos.CalendarView calendar(Long userId, int year, int month, Long deviceId) {
         YearMonth yearMonth = YearMonth.of(year, month);
         List<GlucoseRecord> records =
-                glucoseRecordService.listRange(
-                        userId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
+                glucoseDeviceQueryService.listLatestByDeviceAsRecords(
+                        userId, yearMonth.atDay(1), yearMonth.atEndOfMonth(), deviceId);
         List<MealRecord> meals =
                 mealRecordService.listRange(userId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
         Map<Integer, Long> countByDay =
@@ -69,10 +73,14 @@ public class MonthlyStatisticsService {
     }
 
     public StatisticsDtos.MonthStats monthStats(Long userId, int year, int month) {
+        return monthStats(userId, year, month, null);
+    }
+
+    public StatisticsDtos.MonthStats monthStats(Long userId, int year, int month, Long deviceId) {
         YearMonth yearMonth = YearMonth.of(year, month);
         List<GlucoseRecord> records =
-                glucoseRecordService.listRange(
-                        userId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
+                glucoseDeviceQueryService.listLatestByDeviceAsRecords(
+                        userId, yearMonth.atDay(1), yearMonth.atEndOfMonth(), deviceId);
         List<MealRecord> meals =
                 mealRecordService.listRange(userId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
 

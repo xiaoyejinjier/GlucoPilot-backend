@@ -2,11 +2,14 @@ package com.threadfit.glucopilot.device.cloud;
 
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.device.adapter.HuaweiVitalAdapter;
 import com.threadfit.glucopilot.device.adapter.support.DeviceProviders;
 import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.entity.DeviceCloudCredential;
 import com.threadfit.glucopilot.device.entity.UserDevice;
+import com.threadfit.glucopilot.device.model.UnifiedVitalSample;
 import com.threadfit.glucopilot.device.service.DeviceSyncFacade;
+import com.threadfit.glucopilot.device.service.VitalIngestService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -25,6 +28,8 @@ public class DeviceCloudPullService {
 
     private final DeviceCloudCredentialService credentialService;
     private final HuaweiHealthCloudClient healthCloudClient;
+    private final HuaweiVitalAdapter huaweiVitalAdapter;
+    private final VitalIngestService vitalIngestService;
     private final DeviceSyncFacade deviceSyncFacade;
     private final DeviceCloudProperties cloudProperties;
     private final StringRedisTemplate redisTemplate;
@@ -45,6 +50,8 @@ public class DeviceCloudPullService {
 
         List<DeviceDtos.SyncResultItem> allItems = new ArrayList<>();
         List<DeviceDtos.CloudPullDeviceSummary> summaries = new ArrayList<>();
+        int vitalSampleTotal = 0;
+        int vitalCreatedTotal = 0;
 
         for (DeviceCloudCredential credential : targets) {
             if (credential.getDeviceId() == null) {
@@ -60,22 +67,56 @@ public class DeviceCloudPullService {
             assertNotThrottled(userId, device.getId());
 
             String accessToken = credentialService.resolveAccessToken(credential);
-            JsonNode payload = healthCloudClient.fetchGlucoseSamplePoints(accessToken, 7);
+            JsonNode glucosePayload = healthCloudClient.fetchGlucoseSamplePoints(accessToken, 7);
 
             DeviceDtos.SyncRequest request = new DeviceDtos.SyncRequest();
             request.setProvider(DeviceProviders.HUAWEI);
             request.setDeviceSn(device.getDeviceSn());
-            request.setPayload(payload);
+            request.setPayload(glucosePayload);
 
-            DeviceDtos.SyncResponse syncResponse = deviceSyncFacade.sync(userId, request);
+            DeviceDtos.SyncResponse syncResponse;
+            try {
+                syncResponse = deviceSyncFacade.sync(userId, request);
+            } catch (BizException ex) {
+                // 手表等设备可能无血糖样本；仍继续拉体征
+                String msg = ex.getMessage() == null ? "" : ex.getMessage();
+                if (!msg.contains("无有效血糖") && !msg.contains("不能为空")) {
+                    throw ex;
+                }
+                Long logId = deviceSyncFacade.openSyncLog(userId, device.getId(), DeviceProviders.HUAWEI, 0, 0);
+                syncResponse = DeviceDtos.SyncResponse.builder()
+                        .provider(DeviceProviders.HUAWEI)
+                        .items(List.of())
+                        .syncLogId(String.valueOf(logId))
+                        .build();
+            }
             List<DeviceDtos.SyncResultItem> items = syncResponse.getItems() == null
                     ? List.of()
                     : syncResponse.getItems();
             allItems.addAll(items);
+
+            Long syncLogId = null;
+            if (StringUtils.hasText(syncResponse.getSyncLogId())) {
+                try {
+                    syncLogId = Long.valueOf(syncResponse.getSyncLogId());
+                } catch (NumberFormatException ignored) {
+                    syncLogId = null;
+                }
+            }
+
+            JsonNode vitalPayload = healthCloudClient.fetchVitalPayload(accessToken, 7);
+            List<UnifiedVitalSample> vitals = huaweiVitalAdapter.adapt(vitalPayload);
+            VitalIngestService.IngestStats vitalStats =
+                    vitalIngestService.ingest(userId, device.getId(), DeviceProviders.HUAWEI, vitals, syncLogId);
+            vitalSampleTotal += vitalStats.sampleCount();
+            vitalCreatedTotal += vitalStats.createdCount();
+
             summaries.add(DeviceDtos.CloudPullDeviceSummary.builder()
                     .deviceId(String.valueOf(device.getId()))
                     .provider(DeviceProviders.HUAWEI)
                     .itemCount(items.size())
+                    .vitalSampleCount(vitalStats.sampleCount())
+                    .vitalCreatedCount(vitalStats.createdCount())
                     .build());
             markThrottled(userId, device.getId());
         }
@@ -84,6 +125,8 @@ public class DeviceCloudPullService {
                 .provider(DeviceProviders.HUAWEI)
                 .items(allItems)
                 .devices(summaries)
+                .vitalSampleCount(vitalSampleTotal)
+                .vitalCreatedCount(vitalCreatedTotal)
                 .build();
     }
 
@@ -97,7 +140,6 @@ public class DeviceCloudPullService {
     }
 
     private void markThrottled(Long userId, Long deviceId) {
-        // setIfAbsent already set TTL on success path; no-op if key exists
         if (!StringUtils.hasText(redisTemplate.opsForValue().get(THROTTLE_KEY + userId + ":" + deviceId))) {
             int seconds = Math.max(1, cloudProperties.getPullMinIntervalSeconds());
             redisTemplate.opsForValue()

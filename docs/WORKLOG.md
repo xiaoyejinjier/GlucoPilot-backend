@@ -1,4 +1,10 @@
-# 拆仓工作记录
+﻿# 拆仓工作记录
+
+## 2026-12-07 多体征与血糖设备切换合入独立仓
+
+- 对照 CI/CD：先 `fetch/rebase origin/main`；本仓已有 V98 `device_sync_sample` 与云拉取，新增迁移顺延为 **V122**（体征表）/ **V123**（快照索引），避免与远端 V99–V121 撞号。
+- 落地 `GET /vitals/summary|day`、`GET /glucose/device-day`、summary `deviceId`、cloud-pull 体征计数与管理端 `vital-samples`；华为 `HuaweiVitalAdapter` + `VitalIngestService`。
+- 本地需跑 `MigrationFilesTest` 与 vitals/device-day/统计相关单测后再推送。
 
 ## 2026-12-07 上传启动修复并合入知识库更新
 

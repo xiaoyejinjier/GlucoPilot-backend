@@ -1,4 +1,22 @@
-# API 契约
+﻿# API 契约
+
+## 2026-12-07 多体征与血糖按设备切换（合入独立仓）
+
+- **主页不变**：记录页九时段仍只读 `glucose_record`（全设备最后一次成功同步覆盖写入）；不改 `(user_id, record_date, node_code)` 唯一键。
+- **新只读**：`GET /api/v1/glucose/device-day?date=yyyy-MM-dd&deviceId?`
+  - `deviceId` 空：`nodes` 来自当日 `glucose_record`；`deviceOptions` 为当日在 `device_sync_sample` 有血糖快照的设备。
+  - `deviceId` 有值：从该设备当日快照按 `node_code` 取最新一条；无样本 `nodes=[]`；所选设备不在可选列表时回退最新汇览。
+  - 返回 `{ date, selectedDeviceId, source: LATEST|DEVICE_SYNC, deviceOptions:[{ deviceId, deviceName, deviceCategory }], nodes:[{ nodeCode, glucoseValue, recordedAt }], overview:{ completed, avg } }`。
+- **扩展**：`GET /api/v1/glucose-records/summary` 增加可选 `deviceId`；有值时周曲线实测点/相关日历热力中的实测部分按该设备 `device_sync_sample` 聚合；正餐/预测仍走原 meal 逻辑；空则行为与现网一致。
+- **索引**：迁移 `V123__device_sync_sample_user_device_time_idx.sql` 增加 `(user_id, device_id, recorded_at)`。
+- **新表**：`health_vital_record`、`device_sync_vital_sample`；迁移 `V122__health_vital_and_sync_sample.sql`。
+- **metricType 闭集**：`BP` / `HR` / `SPO2` / `WEIGHT` / `SLEEP`。
+- **主源规则**：同用户同 `record_date` 同 `metricType` 取「更新且字段完整」一条为 `isPrimary=true`；备源保留在按设备明细中。
+- **C 端只读**：
+  - `GET /api/v1/vitals/summary?date=yyyy-MM-dd&deviceId?`：记录页第 2 屏；`deviceId` 空=主源汇览，有值=该设备当日最新各指标。返回 `{ date, selectedDeviceId, devices, metrics }`；无数据 `metrics=[]`。
+  - `GET /api/v1/vitals/day?date=yyyy-MM-dd&deviceCategory?&deviceId?`：统计页「设备类型」；**CGM/BGM 不进本接口**。返回含 `deviceOptions` / `overview` / `devices[].fields`。
+- **cloud-pull 扩展**：`POST /api/v1/devices/cloud-pull` 在原有血糖拉取后追加华为多指标；响应只增 `vitalSampleCount` / `vitalCreatedCount`（无数据为 0）。
+- **管理端只读**：`GET /admin/v1/devices/{id}/sync-logs/{logId}/vital-samples` → `{ syncedAt, sampleCount, points:[...] }`；旧流水无快照时 `points=[]`。
 
 ## 2026-12-02 支付宝回调验签参数兼容修复
 
@@ -1173,9 +1191,11 @@ AI 识别食品优先使用用户上传的餐食实拍图作为管理端预览�
 | GET /api/v1/devices/cloud/huawei/callback | 匿名（华为回调） | code + state；换 token 后 302 回跳小程序 |
 | GET /api/v1/devices/{id}/cloud-auth | C 端登录 | { linked, expiresAt, scopes? } |
 | DELETE /api/v1/devices/{id}/cloud-auth | C 端登录 | 撤销云授权 |
-| POST /api/v1/devices/cloud-pull | C 端登录 | { deviceId? }；服务端拉 samplePoints 后复用适配器入库；同用户+设备最短间隔 60s |
+| POST /api/v1/devices/cloud-pull | C 端登录 | { deviceId? }；服务端拉血糖 samplePoints 后复用适配器入库，并追加多体征拉取入库；同用户+设备最短间隔 60s |
 
-cloud-pull 成功：{ provider, items, devices? }（items 同 SyncResponse；devices 为按设备汇总可选列表）。
+cloud-pull 成功：{ provider, items, devices?, vitalSampleCount, vitalCreatedCount }（items 同 SyncResponse；devices 为按设备汇总可选列表；vital* 为体征样本计数，无则为 0）。
+
+| GET /admin/v1/devices/{id}/sync-logs/{logId}/vital-samples | device:manage | 某次同步的体征样本快照（只读）；旧流水无快照时 points 为空数组 |
 
 ## 管理端设备档案
 

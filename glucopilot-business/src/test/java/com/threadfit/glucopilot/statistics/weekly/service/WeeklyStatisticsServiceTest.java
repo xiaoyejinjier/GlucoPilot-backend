@@ -6,8 +6,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
+import com.threadfit.glucopilot.glucose.device.service.GlucoseDeviceQueryService;
 import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
-import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
 import com.threadfit.glucopilot.glucose.trend.service.GlucoseTrendService;
 import com.threadfit.glucopilot.statistics.dto.StatisticsDtos;
 
@@ -24,19 +24,19 @@ import java.util.List;
 @ExtendWith(MockitoExtension.class)
 class WeeklyStatisticsServiceTest {
 
-    @Mock private GlucoseRecordService glucoseRecordService;
+    @Mock private GlucoseDeviceQueryService glucoseDeviceQueryService;
 
     private WeeklyStatisticsService service;
 
     @BeforeEach
     void setUp() {
         // 按天聚合是真实计算，用真的 GlucoseTrendService 才能覆盖补点逻辑
-        service = new WeeklyStatisticsService(glucoseRecordService, new GlucoseTrendService());
+        service = new WeeklyStatisticsService(glucoseDeviceQueryService, new GlucoseTrendService());
     }
 
     @Test
     void weekFillsMissingDaysAndComputesExtremes() {
-        when(glucoseRecordService.listRange(eq(1L), any(), any()))
+        when(glucoseDeviceQueryService.listLatestByDeviceAsRecords(eq(1L), any(), any(), eq(null)))
                 .thenReturn(
                         List.of(
                                 record(LocalDate.of(2026, 9, 21), "6.0"),
@@ -61,7 +61,8 @@ class WeeklyStatisticsServiceTest {
 
     @Test
     void weekWithoutRecordsYieldsNullAverages() {
-        when(glucoseRecordService.listRange(eq(1L), any(), any())).thenReturn(List.of());
+        when(glucoseDeviceQueryService.listLatestByDeviceAsRecords(eq(1L), any(), any(), eq(null)))
+                .thenReturn(List.of());
 
         StatisticsDtos.WeekView week =
                 service.week(1L, LocalDate.of(2026, 9, 21), LocalDate.of(2026, 9, 27));
@@ -70,6 +71,19 @@ class WeeklyStatisticsServiceTest {
         assertNull(week.getAvg());
         assertNull(week.getMax());
         assertNull(week.getMin());
+    }
+
+    @Test
+    void weekPassesDeviceIdToQuery() {
+        when(glucoseDeviceQueryService.listLatestByDeviceAsRecords(
+                        eq(1L), any(), any(), eq(9L)))
+                .thenReturn(List.of(record(LocalDate.of(2026, 9, 21), "6.0")));
+
+        StatisticsDtos.WeekView week =
+                service.week(1L, LocalDate.of(2026, 9, 21), LocalDate.of(2026, 9, 27), 9L);
+
+        assertEquals(7, week.getPoints().size());
+        assertEquals(new BigDecimal("6.0"), week.getPoints().get(0).getAvg());
     }
 
     private static GlucoseRecord record(LocalDate date, String value) {

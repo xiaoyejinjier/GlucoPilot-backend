@@ -11,6 +11,7 @@ import com.threadfit.glucopilot.device.controller.UserDeviceController;
 import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncLogMapper;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncSampleMapper;
+import com.threadfit.glucopilot.device.mapper.DeviceSyncVitalSampleMapper;
 import com.threadfit.glucopilot.device.mapper.UserDeviceMapper;
 import org.mockito.Mockito;
 import org.apache.ibatis.mapping.Environment;
@@ -45,15 +46,22 @@ class UserDeviceServiceTest {
         config.addMapper(UserDeviceMapper.class);
         config.addMapper(DeviceSyncLogMapper.class);
         config.addMapper(DeviceSyncSampleMapper.class);
+        config.addMapper(DeviceSyncVitalSampleMapper.class);
         try(var statement=schemaConnection.createStatement()){
             statement.execute("CREATE TABLE device_sync_log(id BIGINT PRIMARY KEY AUTO_INCREMENT,user_id BIGINT,device_id BIGINT,provider VARCHAR(32),sample_count INT,created_count INT,remark VARCHAR(255),created_by BIGINT,gmt_create TIMESTAMP(3),updated_by BIGINT,gmt_modified TIMESTAMP(3),deleted_by BIGINT,deleted_at TIMESTAMP(3),is_deleted INT DEFAULT 0)");
             statement.execute("CREATE TABLE device_sync_sample(id BIGINT PRIMARY KEY AUTO_INCREMENT,sync_log_id BIGINT,user_id BIGINT,device_id BIGINT,recorded_at TIMESTAMP(3),node_code VARCHAR(32),glucose_value DECIMAL(4,1),created_by BIGINT,gmt_create TIMESTAMP(3),updated_by BIGINT,gmt_modified TIMESTAMP(3),deleted_by BIGINT,deleted_at TIMESTAMP(3),is_deleted INT DEFAULT 0)");
+            statement.execute("CREATE TABLE device_sync_vital_sample(id BIGINT PRIMARY KEY AUTO_INCREMENT,sync_log_id BIGINT,user_id BIGINT,device_id BIGINT,metric_type VARCHAR(16),recorded_at TIMESTAMP(3),systolic DECIMAL(5,1),diastolic DECIMAL(5,1),hr_bpm DECIMAL(5,1),spo2_pct DECIMAL(5,1),weight_kg DECIMAL(5,1),bmi DECIMAL(4,1),body_fat_pct DECIMAL(4,1),sleep_total_min INT,sleep_deep_min INT,sleep_rem_min INT,sleep_light_min INT,sleep_awake_min INT,created_by BIGINT,gmt_create TIMESTAMP(3),updated_by BIGINT,gmt_modified TIMESTAMP(3),deleted_by BIGINT,deleted_at TIMESTAMP(3),is_deleted INT DEFAULT 0)");
         }
         var sqlSession=new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         DeviceCloudCredentialService cloudCredentials=Mockito.mock(DeviceCloudCredentialService.class);
         Mockito.when(cloudCredentials.linkedDeviceIds(Mockito.anyLong(),Mockito.anyList())).thenReturn(Set.of());
         Mockito.when(cloudCredentials.findActiveByDevice(Mockito.anyLong(),Mockito.anyLong())).thenReturn(null);
-        service=new UserDeviceService(sqlSession.getMapper(UserDeviceMapper.class),sqlSession.getMapper(DeviceSyncLogMapper.class),sqlSession.getMapper(DeviceSyncSampleMapper.class),cloudCredentials);
+        service=new UserDeviceService(
+                sqlSession.getMapper(UserDeviceMapper.class),
+                sqlSession.getMapper(DeviceSyncLogMapper.class),
+                sqlSession.getMapper(DeviceSyncSampleMapper.class),
+                sqlSession.getMapper(DeviceSyncVitalSampleMapper.class),
+                cloudCredentials);
     }
     @AfterEach void cleanup() throws Exception {RequestContext.clear();try{jdbc.execute("DROP ALL OBJECTS");}finally{schemaConnection.close();}}
     DeviceDtos.BindRequest request(String sn){var r=new DeviceDtos.BindRequest();r.setDeviceSn(sn);r.setProvider("HUAWEI");r.setDeviceName("我的设备");return r;}

@@ -1,8 +1,8 @@
 package com.threadfit.glucopilot.statistics.trend.service;
 
+import com.threadfit.glucopilot.glucose.device.service.GlucoseDeviceQueryService;
 import com.threadfit.glucopilot.glucose.dto.GlucoseDtos;
 import com.threadfit.glucopilot.glucose.period.service.GlucosePeriodService;
-import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
 import com.threadfit.glucopilot.glucose.trend.service.GlucoseTrendService;
 
 import lombok.RequiredArgsConstructor;
@@ -23,11 +23,16 @@ public class TrendStatisticsService {
     public static final int DEFAULT_TREND_DAYS = 14;
     public static final int MAX_TREND_DAYS = 90;
 
-    private final GlucoseRecordService glucoseRecordService;
+    private final GlucoseDeviceQueryService glucoseDeviceQueryService;
     private final GlucoseTrendService glucoseTrendService;
     private final GlucosePeriodService glucosePeriodService;
 
     public List<GlucoseDtos.TrendPoint> trend(Long userId, LocalDate endDate, Integer trendDays) {
+        return trend(userId, endDate, trendDays, null);
+    }
+
+    public List<GlucoseDtos.TrendPoint> trend(
+            Long userId, LocalDate endDate, Integer trendDays, Long deviceId) {
         int days =
                 trendDays == null
                         ? DEFAULT_TREND_DAYS
@@ -35,10 +40,18 @@ public class TrendStatisticsService {
         LocalDate to = endDate == null ? LocalDate.now() : endDate;
         LocalDate from = to.minusDays(days - 1L);
         return glucoseTrendService.dailySeries(
-                glucoseRecordService.listRange(userId, from, to), from, to);
+                glucoseDeviceQueryService.listLatestByDeviceAsRecords(userId, from, to, deviceId),
+                from,
+                to);
     }
 
     public List<GlucoseDtos.SlotStat> slotStats(Long userId, LocalDate from, LocalDate to) {
-        return glucosePeriodService.slotStats(glucoseRecordService.listRange(userId, from, to));
+        return slotStats(userId, from, to, null);
+    }
+
+    public List<GlucoseDtos.SlotStat> slotStats(
+            Long userId, LocalDate from, LocalDate to, Long deviceId) {
+        return glucosePeriodService.slotStats(
+                glucoseDeviceQueryService.listLatestByDeviceAsRecords(userId, from, to, deviceId));
     }
 }

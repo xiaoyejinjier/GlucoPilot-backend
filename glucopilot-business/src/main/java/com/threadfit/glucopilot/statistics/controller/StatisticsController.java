@@ -42,7 +42,8 @@ public class StatisticsController {
                     LocalDate startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
                     LocalDate endDate,
-            @RequestParam(required = false) Integer trendDays) {
+            @RequestParam(required = false) Integer trendDays,
+            @RequestParam(required = false) Long deviceId) {
         Long userId = RequestContext.requireUserId();
         YearMonth current = YearMonth.now();
         int resolvedYear = year == null ? current.getYear() : year;
@@ -59,21 +60,24 @@ public class StatisticsController {
                 "startDate 不能晚于 endDate");
         YearMonth target = YearMonth.of(resolvedYear, resolvedMonth);
 
-        StatisticsDtos.WeekView week = weeklyStatisticsService.week(userId, startDate, endDate);
+        StatisticsDtos.WeekView week =
+                weeklyStatisticsService.week(userId, startDate, endDate, deviceId);
         List<GlucoseDtos.SlotStat> slotStats =
-                trendStatisticsService.slotStats(userId, target.atDay(1), target.atEndOfMonth());
+                trendStatisticsService.slotStats(
+                        userId, target.atDay(1), target.atEndOfMonth(), deviceId);
 
         return ApiResponse.ok(
                 StatisticsDtos.Summary.builder()
                         .calendar(
                                 monthlyStatisticsService.calendar(
-                                        userId, resolvedYear, resolvedMonth))
+                                        userId, resolvedYear, resolvedMonth, deviceId))
                         .monthStats(
                                 monthlyStatisticsService.monthStats(
-                                        userId, resolvedYear, resolvedMonth))
+                                        userId, resolvedYear, resolvedMonth, deviceId))
                         .week(week)
                         .slotStats(slotStats)
-                        .trend(trendStatisticsService.trend(userId, LocalDate.now(), trendDays))
+                        .trend(trendStatisticsService.trend(
+                                userId, LocalDate.now(), trendDays, deviceId))
                         .checkIn(dailyStatisticsService.checkIn(userId, LocalDate.now()))
                         .build());
     }

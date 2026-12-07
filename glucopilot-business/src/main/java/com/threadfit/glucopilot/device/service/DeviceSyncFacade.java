@@ -6,6 +6,7 @@ import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.enums.CodeEnum;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.device.adapter.DevicePayloadAdapter;
+import com.threadfit.glucopilot.device.adapter.HuaweiVitalAdapter;
 import com.threadfit.glucopilot.device.adapter.support.DeviceProviders;
 import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.entity.DeviceSyncLog;
@@ -15,6 +16,7 @@ import com.threadfit.glucopilot.device.mapper.DeviceSyncLogMapper;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncSampleMapper;
 import com.threadfit.glucopilot.device.mapper.UserDeviceMapper;
 import com.threadfit.glucopilot.device.model.UnifiedGlucoseSample;
+import com.threadfit.glucopilot.device.model.UnifiedVitalSample;
 import com.threadfit.glucopilot.device.port.GlucoseIngestPort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -61,6 +63,12 @@ public class DeviceSyncFacade {
     /** 同步样本快照 Mapper（管理端只读曲线）。 */
     private final DeviceSyncSampleMapper deviceSyncSampleMapper;
 
+    /** 体征归一（复用 vitals 数组格式，演示同步与云拉取共用）。 */
+    private final HuaweiVitalAdapter huaweiVitalAdapter;
+
+    /** 体征入库。 */
+    private final VitalIngestService vitalIngestService;
+
     /**
      * 构造器注入。
      *
@@ -76,13 +84,17 @@ public class DeviceSyncFacade {
      * @param userDeviceMapper       用户设备 Mapper
      * @param deviceSyncLogMapper    同步日志 Mapper
      * @param deviceSyncSampleMapper 同步样本快照 Mapper
+     * @param huaweiVitalAdapter     体征适配器
+     * @param vitalIngestService     体征入库
      */
     public DeviceSyncFacade(
             List<DevicePayloadAdapter> adapterList,
             GlucoseIngestPort glucoseIngestPort,
             UserDeviceMapper userDeviceMapper,
             DeviceSyncLogMapper deviceSyncLogMapper,
-            DeviceSyncSampleMapper deviceSyncSampleMapper) {
+            DeviceSyncSampleMapper deviceSyncSampleMapper,
+            HuaweiVitalAdapter huaweiVitalAdapter,
+            VitalIngestService vitalIngestService) {
         // 将适配器列表转为 Map：key 统一大写，value 为适配器本身；
         // 若两个适配器声明了同一 provider，保留先出现的（(a, b) -> a），避免 toMap 抛重复 key 异常。
         this.adapters = adapterList.stream()
@@ -94,6 +106,8 @@ public class DeviceSyncFacade {
         this.userDeviceMapper = userDeviceMapper;
         this.deviceSyncLogMapper = deviceSyncLogMapper;
         this.deviceSyncSampleMapper = deviceSyncSampleMapper;
+        this.huaweiVitalAdapter = huaweiVitalAdapter;
+        this.vitalIngestService = vitalIngestService;
     }
 
     /**
@@ -177,11 +191,21 @@ public class DeviceSyncFacade {
             persistSyncSamples(log.getId(), userId, bound.getId(), samples);
         }
 
-        // 8. 回填响应：规范化后的 provider + 逐条结果
+        // 8. 可选体征：payload.vitals 与血糖同事务入库（演示同步/模拟数据）
+        List<UnifiedVitalSample> vitals = huaweiVitalAdapter.adapt(payload);
+        VitalIngestService.IngestStats vitalStats = new VitalIngestService.IngestStats(0, 0);
+        if (!vitals.isEmpty()) {
+            Long deviceId = bound == null ? null : bound.getId();
+            vitalStats = vitalIngestService.ingest(userId, deviceId, provider, vitals, syncLogId);
+        }
+
+        // 9. 回填响应：规范化后的 provider + 逐条结果 + 体征计数
         return DeviceDtos.SyncResponse.builder()
                 .provider(provider)
                 .items(items)
                 .syncLogId(syncLogId == null ? null : String.valueOf(syncLogId))
+                .vitalSampleCount(vitalStats.sampleCount())
+                .vitalCreatedCount(vitalStats.createdCount())
                 .build();
     }
 

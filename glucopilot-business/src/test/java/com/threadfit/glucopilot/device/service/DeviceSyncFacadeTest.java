@@ -4,6 +4,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.device.adapter.HuaweiVitalAdapter;
 import com.threadfit.glucopilot.device.adapter.MockDeviceAdapter;
 import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.entity.DeviceSyncLog;
@@ -42,6 +43,8 @@ class DeviceSyncFacadeTest {
     private DeviceSyncLogMapper deviceSyncLogMapper;
     @Mock
     private DeviceSyncSampleMapper deviceSyncSampleMapper;
+    @Mock
+    private VitalIngestService vitalIngestService;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private DeviceSyncFacade facade;
@@ -53,7 +56,9 @@ class DeviceSyncFacadeTest {
                 glucoseIngestPort,
                 userDeviceMapper,
                 deviceSyncLogMapper,
-                deviceSyncSampleMapper);
+                deviceSyncSampleMapper,
+                new HuaweiVitalAdapter(),
+                vitalIngestService);
     }
 
     @Test
@@ -73,8 +78,35 @@ class DeviceSyncFacadeTest {
                 ArgumentCaptor.forClass(GlucoseIngestPort.IngestCommand.class);
         verify(glucoseIngestPort).upsertByNode(captor.capture());
         assertEquals("device:MOCK", captor.getValue().remark());
+        assertEquals(java.time.LocalDateTime.of(2026, 10, 14, 7, 30), captor.getValue().recordedAt());
         verify(userDeviceMapper, never()).updateById(any(UserDevice.class));
         verify(deviceSyncLogMapper, never()).insert(any(DeviceSyncLog.class));
+        verify(vitalIngestService, never()).ingest(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void syncIngestsVitalsWhenPresent() {
+        when(glucoseIngestPort.upsertByNode(any())).thenReturn(new GlucoseIngestPort.IngestResult(1L, true));
+        when(vitalIngestService.ingest(any(), any(), any(), any(), any()))
+                .thenReturn(new VitalIngestService.IngestStats(2, 2));
+
+        ObjectNode payload = mockPayload();
+        var vitals = payload.putArray("vitals");
+        ObjectNode bp = vitals.addObject();
+        bp.put("metricType", "BP");
+        bp.put("recordedAt", "2026-10-14T08:10:00");
+        bp.put("systolic", 120);
+        bp.put("diastolic", 80);
+        bp.put("externalId", "sim-bp-1");
+
+        DeviceDtos.SyncRequest request = new DeviceDtos.SyncRequest();
+        request.setProvider("MOCK");
+        request.setPayload(payload);
+
+        DeviceDtos.SyncResponse response = facade.sync(3L, request);
+        assertEquals(2, response.getVitalSampleCount());
+        assertEquals(2, response.getVitalCreatedCount());
+        verify(vitalIngestService).ingest(any(), any(), any(), any(), any());
     }
 
     @Test

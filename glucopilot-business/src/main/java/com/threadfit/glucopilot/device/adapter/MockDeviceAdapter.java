@@ -18,7 +18,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * MOCK：payload = { "readings": [ { recordDate, nodeCode, value, unit, externalRecordId } ] }
+ * MOCK：payload = { "readings": [ { recordDate, nodeCode, value, unit, recordedAt?, externalRecordId } ], "vitals"? }
+ * recordedAt 可选；缺省时按节点默认时刻落在 recordDate 上（不再一律用 now）。
  */
 @Component
 public class MockDeviceAdapter implements DevicePayloadAdapter {
@@ -51,7 +52,8 @@ public class MockDeviceAdapter implements DevicePayloadAdapter {
             String unit = textOrNull(row, "unit");
             BigDecimal mmol = UnitConversion.toMmolL(value, unit);
             String externalId = textOrNull(row, "externalRecordId");
-            samples.add(new UnifiedGlucoseSample(recordDate, nodeCode, mmol, LocalDateTime.now(), externalId));
+            LocalDateTime recordedAt = parseRecordedAt(row, recordDate, nodeCode);
+            samples.add(new UnifiedGlucoseSample(recordDate, nodeCode, mmol, recordedAt, externalId));
         }
         if (samples.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "MOCK readings 不能为空");
@@ -65,6 +67,38 @@ public class MockDeviceAdapter implements DevicePayloadAdapter {
         } catch (DateTimeParseException ex) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法日期: " + raw);
         }
+    }
+
+    private static LocalDateTime parseRecordedAt(JsonNode row, LocalDate recordDate, String nodeCode) {
+        String raw = textOrNull(row, "recordedAt");
+        if (raw == null) {
+            return recordDate.atTime(defaultTimeForNode(nodeCode));
+        }
+        try {
+            return LocalDateTime.parse(raw);
+        } catch (DateTimeParseException ignored) {
+            // fall through
+        }
+        try {
+            return java.time.OffsetDateTime.parse(raw).toLocalDateTime();
+        } catch (DateTimeParseException ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "非法记录时间: " + raw);
+        }
+    }
+
+    private static java.time.LocalTime defaultTimeForNode(String nodeCode) {
+        return switch (nodeCode) {
+            case "before_breakfast" -> java.time.LocalTime.of(7, 30);
+            case "after_breakfast" -> java.time.LocalTime.of(9, 0);
+            case "before_lunch" -> java.time.LocalTime.of(11, 30);
+            case "after_lunch" -> java.time.LocalTime.of(13, 30);
+            case "before_dinner" -> java.time.LocalTime.of(17, 30);
+            case "after_dinner" -> java.time.LocalTime.of(19, 30);
+            case "before_sleep" -> java.time.LocalTime.of(22, 0);
+            case "midnight" -> java.time.LocalTime.of(0, 30);
+            case "dawn" -> java.time.LocalTime.of(3, 0);
+            default -> java.time.LocalTime.of(12, 0);
+        };
     }
 
     private static BigDecimal parseValue(String raw) {

@@ -1,5 +1,8 @@
 ﻿# 拆仓工作记录
 
+## 2026-12-07 模拟同步按时段写入多体征
+
+- Mock/演示同步支持 payload.vitals 与按时段 recordedAt；DeviceSyncFacade 入库 VitalIngestService。
 ## 2026-12-07 多体征与血糖设备切换合入独立仓
 
 - 对照 CI/CD：先 `fetch/rebase origin/main`；本仓已有 V98 `device_sync_sample` 与云拉取，新增迁移顺延为 **V122**（体征表）/ **V123**（快照索引），避免与远端 V99–V121 撞号。

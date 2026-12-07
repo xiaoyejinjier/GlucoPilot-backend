@@ -1,0 +1,311 @@
+package com.threadfit.glucopilot.ai.business.kb.eval.service.impl;
+
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDoc;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCase;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalResult;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
+import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
+import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.common.util.JsonUtils;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.threadfit.glucopilot.common.api.ErrorCode.BAD_REQUEST;
+import static com.threadfit.glucopilot.common.api.ErrorCode.NOT_FOUND;
+
+/**
+ * 评测实现：一条用例 = 一次检索，结论落库。
+ *
+ * <p><b>为什么把"允许集合"写成 doc_code 并在运行时解析成 id</b>：doc_id 每套环境都不一样
+ * （本机 / dev / prod），种子用例写死 id 等于把评测绑定到某一台库；写 code 则同一份种子
+ * 可以在任何环境跑。纯数字仍按 id 解释，方便临时用例直接贴 id。
+ *
+ * <p><b>为什么允许集合为空时不算 citationAcc/unsupported</b>：没有白名单就没有"引错"这个概念，
+ * 硬算会把"不限文档"的用例算成 100%，把整体指标稀释成好看的数字。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class KbEvalServiceImpl implements KbEvalService {
+
+    /** 检索条数上限：RRF 与重排的收益在 5 以内最明显，再多只是噪声。 */
+    private static final int MAX_TOP_K = 5;
+
+    private static final int MAX_RUNS = 50;
+
+    private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
+
+    private static final DateTimeFormatter RUN_CODE = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm");
+
+    private final KbEvalCaseMapper caseMapper;
+
+    private final KbEvalRunMapper runMapper;
+
+    private final KbEvalResultMapper resultMapper;
+
+    private final KbDocMapper docMapper;
+
+    private final KbChunkMapper chunkMapper;
+
+    private final KbRetriever retriever;
+
+    private final JsonUtils jsonUtils;
+
+    private final AiKbProperties kbProperties;
+
+    @Override
+    public RunDetail run(Long operatorId, int topK) {
+        int limit = Math.max(1, Math.min(topK, MAX_TOP_K));
+        List<KbEvalCase> cases = caseMapper.selectEnabled();
+        if (cases.isEmpty()) {
+            throw new BizException(BAD_REQUEST, "还没有启用的评测用例，先在 kb_eval_case 里补几条再跑");
+        }
+        KbEvalRun run = new KbEvalRun();
+        run.setRunCode(LocalDateTime.now().format(RUN_CODE) + "-k" + limit);
+        run.setEmbedModel(kbProperties.getEmbed().getModel());
+        run.setChunkConfig("{\"topK\":" + limit + "}");
+        run.setCaseCount(cases.size());
+        run.setChunkCount(chunkMapper.countReadyAll());
+        run.setStatus("RUNNING");
+        run.setStartedAt(LocalDateTime.now());
+        run.setCreatedBy(operatorId);
+        runMapper.insert(run);
+        try {
+            Accumulator acc = evaluate(run, cases, limit);
+            fill(run, acc, cases.size());
+            run.setStatus("DONE");
+            run.setFinishedAt(LocalDateTime.now());
+            runMapper.updateById(run);
+            log.info("知识库评测完成 runCode={} 用例={} recall@" + limit + "={} mrr={} 引用准确率={} 越界用例={}",
+                    run.getRunCode(), cases.size(), percent(run.getRecall5()), run.getMrr(),
+                    percent(run.getCitationAcc()), acc.outOfScopeCases);
+            return detail(run.getId());
+        } catch (RuntimeException e) {
+            // 失败也要留下痕迹：留一个永远 RUNNING 的批次比报错更难排查
+            run.setStatus("FAILED");
+            run.setFinishedAt(LocalDateTime.now());
+            runMapper.updateById(run);
+            throw e;
+        }
+    }
+
+    @Override
+    public List<RunView> recent(int limit) {
+        int size = Math.max(1, Math.min(limit, MAX_RUNS));
+        return runMapper.selectRecent(size).stream().map(KbEvalServiceImpl::toView).toList();
+    }
+
+    @Override
+    public RunDetail detail(Long runId) {
+        KbEvalRun run = runMapper.selectById(runId);
+        if (run == null) {
+            throw new BizException(NOT_FOUND, "评测批次不存在：" + runId);
+        }
+        List<KbEvalResult> rows = resultMapper.selectByRun(runId);
+        Map<Long, KbEvalCase> byId = new HashMap<>();
+        if (!rows.isEmpty()) {
+            caseMapper.selectBatchIds(rows.stream().map(KbEvalResult::getCaseId).toList())
+                    .forEach(c -> byId.put(c.getId(), c));
+        }
+        List<CaseResultView> results = new ArrayList<>(rows.size());
+        for (KbEvalResult row : rows) {
+            KbEvalCase evalCase = byId.get(row.getCaseId());
+            results.add(new CaseResultView(
+                    evalCase == null ? null : evalCase.getCaseCode(),
+                    evalCase == null ? null : evalCase.getQuestion(),
+                    evalCase == null ? null : evalCase.getCategory(),
+                    evalCase == null ? null : evalCase.getDifficulty(),
+                    row.getHit() != null && row.getHit() == 1,
+                    row.getHitRank(),
+                    idsOf(row.getTopIds())));
+        }
+        return new RunDetail(toView(run), results);
+    }
+
+    private Accumulator evaluate(KbEvalRun run, List<KbEvalCase> cases, int limit) {
+        Accumulator acc = new Accumulator();
+        for (KbEvalCase evalCase : cases) {
+            Set<Long> allowed = resolveAllowed(evalCase.getAllowedDocIds());
+            // null = 不限文档；空集 = 白名单写了但一个都没匹配到（此时任何片段都不算命中）
+            boolean unlimited = allowed == null;
+            KbRetrieveResult result = retriever.retrieve(
+                    KbRetrieveQuery.of(evalCase.getQuestion(), evalCase.getCategory(), limit));
+            List<KbPassage> passages = result.passages();
+            Integer hitRank = null;
+            boolean outOfScope = false;
+            for (int i = 0; i < passages.size(); i++) {
+                KbPassage passage = passages.get(i);
+                boolean inScope = unlimited || allowed.contains(passage.docId());
+                if (inScope && hitRank == null) {
+                    hitRank = i + 1;
+                }
+                if (!unlimited) {
+                    acc.passages++;
+                    if (inScope) {
+                        acc.inScopePassages++;
+                    } else {
+                        outOfScope = true;
+                    }
+                }
+            }
+            if (hitRank != null) {
+                acc.hits++;
+                acc.mrrSum += 1.0 / hitRank;
+            }
+            if (outOfScope) {
+                acc.outOfScopeCases++;
+            }
+            KbEvalResult row = new KbEvalResult();
+            row.setRunId(run.getId());
+            row.setCaseId(evalCase.getId());
+            row.setHit(hitRank == null ? 0 : 1);
+            row.setHitRank(hitRank);
+            row.setTopIds(jsonUtils.toJson(passages.stream().map(KbPassage::chunkId).toList()));
+            row.setJudgedBy("HUMAN");
+            row.setNote(unlimited ? "不限文档：只看是否召回" : null);
+            resultMapper.insert(row);
+            acc.cases++;
+        }
+        return acc;
+    }
+
+    /**
+     * 解析白名单：`["DM-MET-003"]` 与 `[15, 16]` 都接受。
+     *
+     * <p>返回 {@code null} 表示"不限文档"（字段为空或不是合法 JSON）；返回空集表示
+     * "白名单写了，但里面的编码在库里一个都找不到"——这两种情况必须区分开：
+     * 把写错的编码当成"不限"，会让这条用例永远命中，把命中率虚抬上去。
+     *
+     * <p>找不到的编码只 WARN 不报错：那一轮的数字会明显掉下来，比接口直接失败更容易被发现。
+     */
+    private Set<Long> resolveAllowed(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String[] tokens;
+        try {
+            tokens = jsonUtils.fromJson(raw, String[].class);
+        } catch (RuntimeException e) {
+            log.warn("评测用例的 allowed_doc_ids 不是合法 JSON 数组，按不限文档处理：{}", raw);
+            return null;
+        }
+        if (tokens == null || tokens.length == 0) {
+            // 显式写 [] 与不写一样，都表示"不限文档"（与 V111 的列注释一致）
+            return null;
+        }
+        Set<Long> ids = new HashSet<>();
+        List<String> codes = new ArrayList<>();
+        for (String token : tokens) {
+            String value = token == null ? "" : token.trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            if (value.chars().allMatch(Character::isDigit)) {
+                ids.add(Long.parseLong(value));
+            } else {
+                codes.add(value);
+            }
+        }
+        if (!codes.isEmpty()) {
+            Set<String> resolved = new HashSet<>();
+            for (KbDoc doc : docMapper.selectByCodes(codes)) {
+                ids.add(doc.getId());
+                resolved.add(doc.getDocCode());
+            }
+            List<String> missing = codes.stream().filter(code -> !resolved.contains(code)).toList();
+            if (!missing.isEmpty()) {
+                log.warn("评测用例的 allowed_doc_ids 有编码在库里找不到（这些文档永远不会被判命中）：{}", missing);
+            }
+        }
+        return ids;
+    }
+
+    private void fill(KbEvalRun run, Accumulator acc, int caseCount) {
+        run.setRecall5(ratio(acc.hits, caseCount));
+        run.setMrr(ratio(acc.mrrSum, caseCount));
+        run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inScopePassages, acc.passages));
+        run.setUnsupported(ratio(acc.outOfScopeCases, caseCount));
+    }
+
+    private static BigDecimal ratio(double numerator, int denominator) {
+        if (denominator <= 0) {
+            return null;
+        }
+        return BigDecimal.valueOf(numerator / denominator).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static List<Long> idsOf(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
+            return List.of();
+        }
+        String body = trimmed.substring(1, trimmed.length() - 1).trim();
+        if (body.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = new ArrayList<>();
+        for (String token : body.split(",")) {
+            String value = token.trim();
+            if (!value.isEmpty()) {
+                try {
+                    ids.add(Long.parseLong(value));
+                } catch (NumberFormatException e) {
+                    return List.of();
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static RunView toView(KbEvalRun run) {
+        return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getCaseCount(),
+                run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
+                run.getStatus(), run.getStartedAt(), run.getFinishedAt());
+    }
+
+    private static String percent(BigDecimal value) {
+        return value == null ? "n/a" : value.multiply(HUNDRED).setScale(1, RoundingMode.HALF_UP) + "%";
+    }
+
+    private static final class Accumulator {
+
+        private int cases;
+
+        private int hits;
+
+        private double mrrSum;
+
+        private int passages;
+
+        private int inScopePassages;
+
+        private int outOfScopeCases;
+    }
+}

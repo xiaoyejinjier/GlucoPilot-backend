@@ -227,6 +227,19 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
     }
 
     /**
+     * {@code effective_from} 与数据库当前时间比较时容许的误差（秒）。
+     *
+     * <h2>为什么要容差（真实事故）</h2>
+     * 发布时 {@code kb_doc_version.effective_from} 写的是 {@code NOW(3)}（毫秒精度），
+     * 而 {@code SELECT CURRENT_TIMESTAMP} 在 DATETIME(0) 上会被截断到秒——同一秒内
+     * 「生效时间 09:17:14.293」对比「现在 09:17:14」永远是"还没到生效时间"，
+     * 于是发布后立刻跑的索引任务被判 {@code CANCELLED}（终态，不会重试），
+     * 文档停在 PUBLISHED 却永远没有向量、检索里查不到。
+     * 实测 10 篇语料里有 4 篇就是这样丢的。
+     */
+    private static final long EFFECTIVE_TOLERANCE_SECONDS = 5;
+
+    /**
      * 任务与版本是否还对得上；返回非 null 即应当取消。
      *
      * <p>三项都比：<b>版本号</b>（任务是不是这一版）、<b>审核状态</b>（还该不该上线）、
@@ -243,8 +256,9 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
                     + " → 版本 " + version.getParsedRevision() + "）";
         }
         LocalDateTime now = taskMapper.selectDbNow();
-        if (version.getEffectiveFrom() != null && version.getEffectiveFrom().isAfter(now)) {
-            return "版本尚未到生效时间 " + version.getEffectiveFrom();
+        LocalDateTime effectiveFrom = version.getEffectiveFrom();
+        if (effectiveFrom != null && effectiveFrom.isAfter(now.plusSeconds(EFFECTIVE_TOLERANCE_SECONDS))) {
+            return "版本尚未到生效时间 " + effectiveFrom;
         }
         if (version.getEffectiveTo() != null && !version.getEffectiveTo().isAfter(now)) {
             return "版本已过有效期 " + version.getEffectiveTo();

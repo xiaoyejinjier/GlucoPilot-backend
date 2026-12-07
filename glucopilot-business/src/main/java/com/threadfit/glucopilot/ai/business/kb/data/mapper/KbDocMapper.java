@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 文档身份（{@code kb_doc}）的读写。
@@ -32,6 +33,18 @@ public interface KbDocMapper extends BaseMapper<KbDoc> {
     /** 取风险级别（L1/L2/L3）：块级编辑能改什么由它决定。 */
     @Select("SELECT risk_level FROM kb_doc WHERE id = #{docId}")
     String selectRiskLevelById(@Param("docId") long docId);
+
+    /**
+     * 按编码批量取 id（评测用例的白名单存的是 doc_code，跑的时候要换成 id 才能比对命中）。
+     *
+     * <p>手写 SQL 而不是在服务层拼 {@code LambdaQueryWrapper}：评测与切片都在纯函数层里被单测覆盖，
+     * 一旦服务层用上 lambda wrapper，凡是不带 Spring/MyBatis 初始化的单测都会因为
+     * "can not find lambda cache for this entity" 而炸——读路径写死 SQL 反而更好测。
+     */
+    @Select("<script>SELECT id, doc_code FROM kb_doc WHERE is_deleted = 0 AND doc_code IN "
+            + "<foreach collection='codes' item='code' open='(' separator=',' close=')'>#{code}</foreach>"
+            + "</script>")
+    List<KbDoc> selectByCodes(@Param("codes") List<String> codes);
 
     /**
      * 改受众（USER / DOCTOR / BOTH）。

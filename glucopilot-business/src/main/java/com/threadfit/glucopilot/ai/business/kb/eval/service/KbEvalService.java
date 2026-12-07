@@ -1,0 +1,47 @@
+package com.threadfit.glucopilot.ai.business.kb.eval.service;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 知识库评测：把「同一套用例跑一遍」做成可复现、可对比的一件正经事。
+ *
+ * <p>只评<b>检索层</b>（召回 / 引用范围），不评答案生成——生成评测需要裁判，噪声大且贵；
+ * 而"该召回的没召回"是下游怎么生成都救不回来的硬伤，先把这一层测准收益最高。
+ *
+ * <p>四个指标各自回答一个问题：
+ * <ul>
+ *   <li>{@code recall5}：前 5 名里有没有相关块（命中率，最关心）。</li>
+ *   <li>{@code mrr}：相关块排得靠不靠前（名次质量）。</li>
+ *   <li>{@code citationAcc}：返回的片段里有多少比例属于"该引用的文档"（引对没引对）。</li>
+ *   <li>{@code unsupported}：有多少比例的用例出现了越界文档引用（最大的风险信号）。</li>
+ * </ul>
+ */
+public interface KbEvalService {
+
+    /** 一轮评测的摘要（列表页用）。 */
+    record RunView(Long id, String runCode, String embedModel, Integer caseCount, Integer chunkCount,
+                   BigDecimal recall5, BigDecimal mrr, BigDecimal citationAcc, BigDecimal unsupported,
+                   String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
+    }
+
+    /** 单个用例的结果（详情页用）。 */
+    record CaseResultView(String caseCode, String question, String category, Integer difficulty,
+                          boolean hit, Integer hitRank, List<Long> topIds) {
+    }
+
+    record RunDetail(RunView run, List<CaseResultView> results) {
+    }
+
+    /**
+     * 跑一轮评测。
+     *
+     * @param topK 检索条数，夹到 [1, 5]——RRF 与重排的收益在 5 以内最明显，再多只是噪声
+     */
+    RunDetail run(Long operatorId, int topK);
+
+    List<RunView> recent(int limit);
+
+    RunDetail detail(Long runId);
+}

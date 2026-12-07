@@ -1,0 +1,21 @@
+package com.threadfit.glucopilot.ai.business.kb.eval.data.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
+
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Select;
+
+import java.util.List;
+
+/**
+ * 评测批次读取（{@code kb_eval_run}）。
+ */
+@Mapper
+public interface KbEvalRunMapper extends BaseMapper<KbEvalRun> {
+
+    @Select("SELECT id, run_code, embed_model, chunk_config, chunk_count, case_count, recall5, mrr,"
+            + " citation_acc, unsupported, status, started_at, finished_at, created_by"
+            + " FROM kb_eval_run ORDER BY id DESC LIMIT #{limit}")
+    List<KbEvalRun> selectRecent(int limit);
+}

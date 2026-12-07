@@ -1,0 +1,174 @@
+package com.threadfit.glucopilot.ai.business.kb.eval.service.impl;
+
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDoc;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
+import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCase;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalResult;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
+import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
+import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.common.util.JsonUtils;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 评测指标的算法单测：不碰库、不调模型，只验证"名次与白名单怎么变成四个数字"。
+ *
+ * <p>这一层的错误最隐蔽——指标算错了，后面所有调参都建立在假数字上。
+ */
+class KbEvalServiceImplTest {
+
+    private final KbEvalCaseMapper caseMapper = mock(KbEvalCaseMapper.class);
+
+    private final KbEvalRunMapper runMapper = mock(KbEvalRunMapper.class);
+
+    private final KbEvalResultMapper resultMapper = mock(KbEvalResultMapper.class);
+
+    private final KbDocMapper docMapper = mock(KbDocMapper.class);
+
+    private final KbChunkMapper chunkMapper = mock(KbChunkMapper.class);
+
+    private final KbRetriever retriever = mock(KbRetriever.class);
+
+    private final JsonUtils jsonUtils = new JsonUtils(new tools.jackson.databind.json.JsonMapper());
+
+    private final AiKbProperties kbProperties = new AiKbProperties();
+
+    @Test
+    @DisplayName("命中名次与白名单应换算成 recall / mrr / 引用准确率 / 越界率")
+    void computesMetrics() {
+        List<KbEvalCase> cases = List.of(
+                evalCase(1L, "Q1", "[\"DM-M-01\"]"),
+                evalCase(2L, "Q2", "[\"DM-M-02\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01"), doc(12L, "DM-M-02")));
+        // 第 1 题：命中在第 1 名，且掺了一个越界文档；第 2 题：只回了越界文档
+        when(retriever.retrieve(any())).thenReturn(
+                result(passage(101L, 11L), passage(102L, 22L)),
+                result(passage(103L, 22L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().caseCount()).isEqualTo(2);
+        assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
+        assertThat(detail.run().mrr()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
+        // 3 个片段里只有 1 个属于允许集合
+        assertThat(detail.run().citationAcc()).isEqualByComparingTo(new BigDecimal("0.3333"));
+        // 两题都出现了越界引用
+        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().status()).isEqualTo("DONE");
+        ArgumentCaptor<KbEvalResult> saved = ArgumentCaptor.forClass(KbEvalResult.class);
+        verify(resultMapper, org.mockito.Mockito.times(2)).insert(saved.capture());
+        assertThat(saved.getAllValues()).extracting(KbEvalResult::getHit).containsExactly(1, 0);
+        assertThat(saved.getAllValues().get(0).getHitRank()).isEqualTo(1);
+        assertThat(saved.getAllValues().get(1).getHitRank()).isNull();
+    }
+
+    @Test
+    @DisplayName("白名单为空表示不限文档：有召回就算命中，也不算引用准确率")
+    void unlimitedWhenAllowedBlank() {
+        when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(3L, "Q3", null)));
+        when(retriever.retrieve(any())).thenReturn(result(passage(201L, 33L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 3);
+
+        assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().citationAcc()).isNull();
+        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    @DisplayName("白名单里的编码在库里找不到时不能退化成不限文档")
+    void unknownCodeNeverHits() {
+        when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(4L, "Q4", "[\"NOPE-404\"]")));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of());
+        when(retriever.retrieve(any())).thenReturn(result(passage(301L, 44L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+    }
+
+    @Test
+    @DisplayName("没有启用用例时应直接报错而不是跑出一个空批次")
+    void rejectsEmptyCaseSet() {
+        when(caseMapper.selectEnabled()).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service().run(7L, 5))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("评测用例");
+    }
+
+    private KbEvalServiceImpl service() {
+        return new KbEvalServiceImpl(caseMapper, runMapper, resultMapper, docMapper, chunkMapper, retriever,
+                jsonUtils, kbProperties);
+    }
+
+    /** 让 insert 分配自增 id，selectById 返回同一行（run() 结束时会回读一次做 detail）。 */
+    private void captureRun() {
+        when(runMapper.insert(any(KbEvalRun.class))).thenAnswer(inv -> {
+            KbEvalRun run = inv.getArgument(0);
+            run.setId(99L);
+            inserted = run;
+            return 1;
+        });
+        when(runMapper.updateById(any(KbEvalRun.class))).thenReturn(1);
+        when(runMapper.selectById(anyLong())).thenAnswer(inv -> inserted);
+        when(resultMapper.selectByRun(anyLong())).thenReturn(new ArrayList<>());
+        when(caseMapper.selectBatchIds(any())).thenReturn(List.of());
+    }
+
+    private KbEvalRun inserted;
+
+    private KbEvalCase evalCase(Long id, String code, String allowed) {
+        KbEvalCase evalCase = new KbEvalCase();
+        evalCase.setId(id);
+        evalCase.setCaseCode(code);
+        evalCase.setCategory("MEDICAL");
+        evalCase.setQuestion("问 " + code);
+        evalCase.setAllowedDocIds(allowed);
+        evalCase.setDifficulty(1);
+        return evalCase;
+    }
+
+    private KbDoc doc(Long id, String code) {
+        KbDoc doc = new KbDoc();
+        doc.setId(id);
+        doc.setDocCode(code);
+        return doc;
+    }
+
+    private KbPassage passage(Long chunkId, Long docId) {
+        return new KbPassage(docId, 1, chunkId, "标题", "MEDICAL", null, "小节", "正文", 0.9, false);
+    }
+
+    private KbRetrieveResult result(KbPassage... passages) {
+        return new KbRetrieveResult(List.of(passages), 1, 1, false, List.of(), 0.9, 5L, null, 0);
+    }
+}

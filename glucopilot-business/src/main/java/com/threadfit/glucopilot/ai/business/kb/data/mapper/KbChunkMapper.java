@@ -101,6 +101,14 @@ public interface KbChunkMapper extends BaseMapper<KbChunk> {
      * 不需要分词服务；但分数会随语料规模整体缩放（实测 2 块语料时分数是 5.7e-9），
      * 因此调用方<b>只能用名次，不能拿分数当阈值</b>。
      */
+    /**
+     * 全库已就绪的向量块数。
+     *
+     * <p>评测批次要记这个数：两轮指标不同时，先看是不是"库里的东西变了"，
+     * 否则会把"文档多了"误读成"检索变差了"。
+     */
+    @Select("SELECT COUNT(*) FROM kb_chunk WHERE vector_state = 'READY'")
+    int countReadyAll();
     @Select("SELECT id AS chunkId, doc_id AS docId, doc_version AS docVersion, "
             + "MATCH(content) AGAINST(#{query}) AS score FROM kb_chunk "
             + "WHERE chunk_state = 'ACTIVE' AND MATCH(content) AGAINST(#{query}) "

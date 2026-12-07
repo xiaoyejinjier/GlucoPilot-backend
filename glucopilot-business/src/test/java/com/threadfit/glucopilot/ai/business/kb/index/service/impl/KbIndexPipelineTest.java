@@ -227,6 +227,21 @@ class KbIndexPipelineTest {
     }
 
     @Test
+    void indexesDespiteSubSecondClockSkewOnEffectiveFrom() {
+        // 回归（2026-12-07 真库事故）：发布写的是 NOW(3)（毫秒），而 selectDbNow() 的
+        // CURRENT_TIMESTAMP 在 DATETIME(0) 上被截断到秒；同一秒内比较会把"刚发布"误判成
+        // "还没到生效时间"，任务被置 CANCELLED（终态、不会重试），文档从此没有向量。
+        jdbc.update("UPDATE kb_doc_version SET effective_from = DATEADD('MILLISECOND', 400, CURRENT_TIMESTAMP) "
+                + "WHERE doc_id = ?", DOC_ID);
+
+        KbIndexResult result = pipeline.run(taskId, "event");
+
+        assertEquals("SUCCESS", result.status(), result.message());
+        assertTrue(result.readyCount() > 0, "几百毫秒的时钟截断不该阻止索引");
+        assertEquals(0, count("SELECT COUNT(*) FROM kb_chunk WHERE vector_state <> 'READY'"));
+    }
+
+    @Test
     void cancelsWhenEffectiveWindowHasPassed() {
         jdbc.update("UPDATE kb_doc_version SET effective_to = DATEADD('DAY', -1, CURRENT_TIMESTAMP) "
                 + "WHERE doc_id = ?", DOC_ID);

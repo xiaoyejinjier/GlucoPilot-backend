@@ -1,0 +1,59 @@
+package com.threadfit.glucopilot.ai.business.kb.eval.data.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+/**
+ * 知识库评测批次（{@code kb_eval_run}）。
+ *
+ * <p>一次「同一套配置跑一遍全部用例」就是一行。为什么坚持落库而不是打日志：
+ * 调切片参数、换 embedding 模型之后，唯一能回答"变好了还是变坏了"的就是两轮数字的对比；
+ * 日志会被轮转，数字不会。
+ */
+@Data
+@TableName("kb_eval_run")
+public class KbEvalRun {
+
+    @TableId(type = IdType.AUTO)
+    private Long id;
+
+    /** 如 20261207-1530-k5-rrf，人工可读且唯一。 */
+    private String runCode;
+
+    private String embedModel;
+
+    /** {"topK":5} —— 只记影响结果的配置，其余配置在代码里是常量。 */
+    private String chunkConfig;
+
+    /** 跑这一轮时库内已就绪的向量块数（口径，便于解释两轮差异）。 */
+    private Integer chunkCount;
+
+    private Integer caseCount;
+
+    /** 命中率（Recall@5）：有相关块进前 5 的用例占比。 */
+    private BigDecimal recall5;
+
+    /** 平均倒数名次（MRR）：1/首个命中名次 的均值。 */
+    private BigDecimal mrr;
+
+    /** 引用准确率：返回片段中属于允许集合的比例（衡量"引对"而不是"引到"）。 */
+    private BigDecimal citationAcc;
+
+    /** 无依据引用率：出现越界文档引用的用例占比。 */
+    private BigDecimal unsupported;
+
+    /** RUNNING / DONE / FAILED。 */
+    private String status;
+
+    private LocalDateTime startedAt;
+
+    private LocalDateTime finishedAt;
+
+    private Long createdBy;
+}

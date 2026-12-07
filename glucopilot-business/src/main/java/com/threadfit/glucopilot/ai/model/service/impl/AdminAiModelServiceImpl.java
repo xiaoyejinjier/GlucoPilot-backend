@@ -300,7 +300,11 @@ public class AdminAiModelServiceImpl implements AdminAiModelService {
         entity.setProviderCode(request.getProviderCode());
         // 能力是 V46 新增的字段：留空按「只有 text」（旧前端不传）；非法值走 400 而不是 500——
         // DTO 上只有长度约束，取值校验在这里做，才能给出"只能是 text/vision/tool/stream"的提示
-        entity.setCapability(requireCapability(request.getCapability()).value());
+        AiModelCapability capability = requireCapability(request.getCapability());
+        entity.setCapability(capability.value());
+        // 维度只对向量模型有意义：勾了向量才落库，取消勾选时清空——
+        // 留着上一轮的 1024 会让"这条模型声明了维度"这句话变成假话。
+        entity.setEmbeddingDim(capability.embedding() ? request.getEmbeddingDim() : null);
         entity.setApiBaseUrl(blankToNull(request.getApiBaseUrl()));
         entity.setModelEndpoint(request.getModelEndpoint().trim());
         entity.setTemperature(request.getTemperature());
@@ -345,6 +349,7 @@ public class AdminAiModelServiceImpl implements AdminAiModelService {
                 .providerText(PROVIDER_TEXT.getOrDefault(provider, "其他"))
                 .capability(capabilityOf(entity).value())
                 .capabilityText(capabilityOf(entity).displayText())
+                .embeddingDim(entity.getEmbeddingDim())
                 .apiBaseUrl(entity.getApiBaseUrl())
                 .modelEndpoint(entity.getModelEndpoint())
                 .temperature(entity.getTemperature())

@@ -15,7 +15,7 @@
 
 | # | 表 | 中文说明 | 首次创建 | 后续改动 | 开发库行数 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `ai_model_config` | AI 模型配置表 | V1 | V13（运行期配置：`config_version`/`thinking`/`top_p`/`extra_params`/测试结果列/`cipher_algo`/`key_version`）、V48（`capability` 模型能力集合，取代 V45 的 `model_type`）、V50（逻辑删除 `default_chat` 占位行）、V51（`verify_skipped_reason`：保存时跳过连通性校验的原因） | 3 |
+| 1 | `ai_model_config` | AI 模型配置表 | V1 | V13（运行期配置：`config_version`/`thinking`/`top_p`/`extra_params`/测试结果列/`cipher_algo`/`key_version`）、V48（`capability` 模型能力集合，取代 V45 的 `model_type`）、V50（逻辑删除 `default_chat` 占位行）、V51（`verify_skipped_reason`：保存时跳过连通性校验的原因）、V126（`embedding_dim` 向量维度） | 3 |
 | 2 | `ai_prompt_template` | AI 提示词模板表 | V1 | V18（管理面：`variables_json`/`change_note`/`config_version`）、V50（逻辑删除 3 条 legacy 行） | 8 |
 | 3 | `ai_scene_config` | 场景 → 模型与场景级参数 | V19 | V49（`MEAL_ANALYSIS` 的 `max_tokens` 从 `ai.meal.max-tokens` 搬入）、V77（新增 `SUMMARY` 行绑 `deepseek-v4-flash`） | 5 |
 | 4 | `chat_session` | 聊天会话（含滚动摘要与窗口参数） | V1 | V11（`active_user_id` 生成列）、V21（生命周期）、V76（`summary_updated_at`：摘要写入时间，间隔门判据） | 102 |
@@ -96,32 +96,33 @@ community_comment(1) ──< community_moderation_hit(target_type='COMMENT', tar
 | 3 | `model_name` | varchar(64) | NO | — | 后台展示名称 |
 | 4 | `provider_code` | tinyint unsigned | NO | 1 | 厂商：1 自研、2 OpenAI 兼容、3 通义、4 文心、5 其他；`ChatModelFactory` 据此选构建器 |
 | 5 | `capability` | varchar(64) | YES | — | **模型能力集合**（V48 新增）：逗号分隔的 `text` / `vision` / `tool` / `stream`。**NULL 或空串视为只有 `text`**。判定规则：`AiModelCapability.pool()` 把「含 vision」的模型归视觉池、其余归文本池；`matches(required)` 要求模型能力是场景要求的超集。与 `provider_code`（协议）正交：同一厂商可以既有文本又有视觉模型 |
-| 6 | `api_base_url` | varchar(512) | YES | — | API Base URL；空则用 SDK 默认 |
-| 7 | `api_key_cipher` | varchar(512) | YES | — | API Key 密文（AES-256-GCM），**禁止明文**；`AiModelCipher.decryptOrNull` 解 |
-| 8 | `model_endpoint` | varchar(128) | YES | — | 真正发给厂商的模型名/部署名（如 `deepseek-chat`、`qwen3-vl-plus`） |
-| 9 | `temperature` | decimal(3,2) | NO | 0.70 | 采样温度 |
-| 10 | `max_tokens` | int unsigned | NO | 2048 | 最大输出 token |
-| 11 | `timeout_ms` | int unsigned | NO | 30000 | 单次调用超时（毫秒） |
-| 12 | `is_default` | tinyint unsigned | NO | 0 | 是否默认模型：**按用途各有一个**（文本一个、视觉一个），默认标记是同用途通道默认判定的第一优先级 |
-| 13 | `is_enabled` | tinyint unsigned | NO | 1 | 是否启用；停用行不进快照 |
-| 14 | `remark` | varchar(255) | YES | — | 备注 |
-| 15 | `created_by` | bigint unsigned | NO | 0 | 创建人 |
-| 16 | `gmt_create` | datetime(3) | NO | CURRENT_TIMESTAMP(3) | 创建时间 |
-| 17 | `updated_by` | bigint unsigned | NO | 0 | 更新人 |
-| 18 | `gmt_modified` | datetime(3) | NO | CURRENT_TIMESTAMP(3) | 修改时间（autoupdate） |
-| 19 | `deleted_by` | bigint unsigned | YES | — | 删除人 |
-| 20 | `deleted_at` | datetime(3) | YES | — | 删除时间 |
-| 21 | `is_deleted` | tinyint unsigned | NO | 0 | 逻辑删除 |
-| 22 | `cipher_algo` | varchar(32) | YES | — | 密钥加密算法（如 `AES-GCM`）；NULL = 明文遗留或未配置 |
-| 23 | `key_version` | int unsigned | YES | — | 加密主密钥版本，支持轮换（`AiModelCipher.currentKeyVersion()`） |
-| 24 | `top_p` | decimal(3,2) | YES | — | 核采样；NULL = 用 provider 默认 |
-| 25 | `thinking` | tinyint(1) | YES | — | 是否开推理链（厂商私有扩展：DeepSeek 的 `thinking`，协议统一后走 `extraBody`）；NULL = 不显式设置（这里是**可空三态**，不是 0/1）；视觉模型没有这个入参，填了不生效 |
-| 26 | `extra_params` | json | YES | — | 厂商特有参数，避免为每家加列 |
-| 27 | `config_version` | bigint unsigned | NO | 1 | 配置版本：乐观锁 + 缓存失效判据 |
-| 28 | `last_test_at` | datetime(3) | YES | — | 最近一次连通性测试时间 |
-| 29 | `last_test_ok` | tinyint(1) | YES | — | 最近一次测试是否成功（NULL = 从没测过） |
-| 30 | `last_test_message` | varchar(512) | YES | — | 测试结果摘要（脱敏，不含密钥；`ChatModelFactory.classify` 的可读分类写这里） |
-| 31 | `verify_skipped_reason` | varchar(255) | YES | — | 保存时跳过了连通性校验的原因（V51）。NULL = 保存时校验过（或早于本列的历史行）；非 NULL = 那次保存没测，这里是人填的理由 |
+| 6 | `embedding_dim` | int unsigned | YES | — | **向量维度**（V126 新增）：只有能力含 `embed` 的模型才有值，其余情况一律 NULL。读取优先级：本列 > `ai.kb.embed.dim`（yaml 兜底）。与 PG 的 `kb_chunk_vec.embedding vector(N)` 列宽不一致时**启动期报错并拒绝向量化**，不做静默截断——换维度必须先迁列宽并全量重嵌 |
+| 7 | `api_base_url` | varchar(512) | YES | — | API Base URL；空则用 SDK 默认 |
+| 8 | `api_key_cipher` | varchar(512) | YES | — | API Key 密文（AES-256-GCM），**禁止明文**；`AiModelCipher.decryptOrNull` 解 |
+| 9 | `model_endpoint` | varchar(128) | YES | — | 真正发给厂商的模型名/部署名（如 `deepseek-chat`、`qwen3-vl-plus`） |
+| 10 | `temperature` | decimal(3,2) | NO | 0.70 | 采样温度 |
+| 11 | `max_tokens` | int unsigned | NO | 2048 | 最大输出 token |
+| 12 | `timeout_ms` | int unsigned | NO | 30000 | 单次调用超时（毫秒） |
+| 13 | `is_default` | tinyint unsigned | NO | 0 | 是否默认模型：**按用途各有一个**（文本一个、视觉一个），默认标记是同用途通道默认判定的第一优先级 |
+| 14 | `is_enabled` | tinyint unsigned | NO | 1 | 是否启用；停用行不进快照 |
+| 15 | `remark` | varchar(255) | YES | — | 备注 |
+| 16 | `created_by` | bigint unsigned | NO | 0 | 创建人 |
+| 17 | `gmt_create` | datetime(3) | NO | CURRENT_TIMESTAMP(3) | 创建时间 |
+| 18 | `updated_by` | bigint unsigned | NO | 0 | 更新人 |
+| 19 | `gmt_modified` | datetime(3) | NO | CURRENT_TIMESTAMP(3) | 修改时间（autoupdate） |
+| 20 | `deleted_by` | bigint unsigned | YES | — | 删除人 |
+| 21 | `deleted_at` | datetime(3) | YES | — | 删除时间 |
+| 22 | `is_deleted` | tinyint unsigned | NO | 0 | 逻辑删除 |
+| 23 | `cipher_algo` | varchar(32) | YES | — | 密钥加密算法（如 `AES-GCM`）；NULL = 明文遗留或未配置 |
+| 24 | `key_version` | int unsigned | YES | — | 加密主密钥版本，支持轮换（`AiModelCipher.currentKeyVersion()`） |
+| 25 | `top_p` | decimal(3,2) | YES | — | 核采样；NULL = 用 provider 默认 |
+| 26 | `thinking` | tinyint(1) | YES | — | 是否开推理链（厂商私有扩展：DeepSeek 的 `thinking`，协议统一后走 `extraBody`）；NULL = 不显式设置（这里是**可空三态**，不是 0/1）；视觉模型没有这个入参，填了不生效 |
+| 27 | `extra_params` | json | YES | — | 厂商特有参数，避免为每家加列 |
+| 28 | `config_version` | bigint unsigned | NO | 1 | 配置版本：乐观锁 + 缓存失效判据 |
+| 29 | `last_test_at` | datetime(3) | YES | — | 最近一次连通性测试时间 |
+| 30 | `last_test_ok` | tinyint(1) | YES | — | 最近一次测试是否成功（NULL = 从没测过） |
+| 31 | `last_test_message` | varchar(512) | YES | — | 测试结果摘要（脱敏，不含密钥；`ChatModelFactory.classify` 的可读分类写这里） |
+| 32 | `verify_skipped_reason` | varchar(255) | YES | — | 保存时跳过了连通性校验的原因（V51）。NULL = 保存时校验过（或早于本列的历史行）；非 NULL = 那次保存没测，这里是人填的理由 |
 
 **当前开发库的 3 行**（V50 起 `default_chat` 占位模型已逻辑删除；`api_key_cipher` 全为 NULL：这个环境的密钥走 yaml/环境变量，不走库存密文）：
 

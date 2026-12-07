@@ -28,7 +28,8 @@ public interface AiModelConfigMapper extends BaseMapper<AiModelConfigEntity> {
      * 并发保护；显式写在 SQL 里，行为一眼可见：{@code config_version} 不匹配时返回 0 行，调用方据此报冲突。
      */
     @Update("UPDATE ai_model_config SET "
-            + "model_name = #{e.modelName}, provider_code = #{e.providerCode}, capability = #{e.capability}, "
+            + "model_name = #{e.modelName}, provider_code = #{e.providerCode}, capability = #{e.capability}, " 
+            + "embedding_dim = #{e.embeddingDim}, "
             + "api_base_url = #{e.apiBaseUrl}, "
             + "model_endpoint = #{e.modelEndpoint}, temperature = #{e.temperature}, top_p = #{e.topP}, "
             + "max_tokens = #{e.maxTokens}, thinking = #{e.thinking}, timeout_ms = #{e.timeoutMs}, "
@@ -46,6 +47,18 @@ public interface AiModelConfigMapper extends BaseMapper<AiModelConfigEntity> {
                           @Param("keyVersion") Integer keyVersion);
 
     /** 单条切换启停 / 默认（也走版本号，避免与并发的整体保存互相踩）。 */
+    /**
+     * 取某条模型的向量维度（{@code capability} 含 embed 时才有值）。
+     *
+     * <p>为什么单独一个查询、而不是塞进 {@code AiModelSpec}：维度只影响<b>启动期</b>构建向量客户端
+     * 那一次（base-url / 模型名同样是启动期快照），运行期每轮对话都用不到它；
+     * 塞进规格记录会让 20 多处构造点跟着改，收益不抵成本。</p>
+     *
+     * @param modelCode 模型编码（引用键，唯一）
+     * @return 该行声明的维度；行不存在或未声明时为 {@code null}
+     */
+    @Select("SELECT embedding_dim FROM ai_model_config WHERE model_code = #{modelCode} AND is_deleted = 0")
+    Integer selectEmbeddingDim(@Param("modelCode") String modelCode);
     @Update("UPDATE ai_model_config SET is_enabled = #{enabled}, config_version = config_version + 1 "
             + "WHERE id = #{id} AND is_deleted = 0")
     int updateEnabled(@Param("id") Long id, @Param("enabled") int enabled);

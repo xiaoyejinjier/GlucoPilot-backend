@@ -50,11 +50,24 @@ public class KbEmbeddingConfig {
      */
     @Bean
     public KbEmbeddingClient kbEmbeddingClient(AiRuntimeConfigService runtimeConfig,
+                                               com.threadfit.glucopilot.ai.model.mapper.AiModelConfigMapper modelConfigMapper,
                                                AiKbProperties properties,
                                                ObjectProvider<ObservationRegistry> observationRegistry) {
         AiModelSpec spec = runtimeConfig.embedSpec();
-        int dim = properties.getEmbed().getDim();
+        // 维度首选模型自己声明的（ai_model_config.embedding_dim）：换模型时不必改 yaml；
+        // ai.kb.embed.dim 只做兜底，同时代表 PG 里 vector(N) 的列宽。
+        Integer declaredDim = modelConfigMapper.selectEmbeddingDim(spec.modelCode());
+        int columnDim = properties.getEmbed().getDim();
+        int dim = declaredDim == null ? columnDim : declaredDim;
         int textsPerRequest = properties.getEmbed().getTextsPerRequest();
+        if (declaredDim != null && declaredDim != columnDim) {
+            // 不一致不能"取其一"：写进 vector(1024) 会失败，截断到 1024 又会得到一个与模型语义不符的向量。
+            log.error("向量维度冲突：模型 {} 声明 {} 维，但 PG 列宽是 {} 维；向量化不启动。"
+                    + "请登记一个与列宽一致的模型，或先迁移 kb_chunk_vec 的列宽并全量重嵌",
+                    spec.modelCode(), declaredDim, columnDim);
+            return new SpringAiKbEmbeddingClient(null, spec.modelEndpoint(), columnDim, textsPerRequest);
+        }
+        log.info("向量维度取值：{} 维（来源：{}）", dim, declaredDim == null ? "ai.kb.embed.dim 兜底" : "模型配置 embedding_dim");
 
         if (!StringUtils.hasText(spec.baseUrl()) || !StringUtils.hasText(spec.apiKey())) {
             log.warn("知识库向量通道未配置（base-url 或 api-key 为空），向量化不可用；"

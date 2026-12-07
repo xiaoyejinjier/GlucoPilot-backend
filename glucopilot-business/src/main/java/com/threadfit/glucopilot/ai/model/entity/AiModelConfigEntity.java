@@ -40,6 +40,15 @@ public class AiModelConfigEntity {
      */
     private String capability;
 
+    /**
+     * 向量维度（仅 {@code capability} 含 {@code embed} 的行有效）。
+     *
+     * <p>NULL 表示"没在这里声明"，由 {@code ai.kb.embed.dim} 兜底。非空时它是这条模型的自报维度，
+     * 必须与 PG 里 {@code vector(N)} 的列宽一致——不一致时启动期会拒绝构建向量客户端，
+     * 而不是让 PG 在批量插入时回一句看不懂的错。</p>
+     */
+    private Integer embeddingDim;
+
     private String apiBaseUrl;
 
     /** 密钥密文（AES-GCM）。为空表示"沿用环境变量/yaml 里的密钥"。 */

@@ -173,7 +173,7 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      * <p>一次 {@code IN} 查询（候选 ≤20 个文档，主键级），代价 &lt;1ms，换来"下架必定生效"。
      */
     @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, "
-            + "d.title AS title FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+            + "d.title AS title, v.app_version_label AS appVersionLabel " + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
             + "WHERE v.doc_id IN "
             + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
             + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "
@@ -191,7 +191,7 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      * 比在 SQL 里做 DEFAULT 更难被误用——医生侧漏掉 BOTH 会让人以为"库里有却搜不到"。</p>
      */
     @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, "
-            + "d.title AS title FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+            + "d.title AS title, v.app_version_label AS appVersionLabel " + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
             + "WHERE v.doc_id IN "
             + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
             + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "

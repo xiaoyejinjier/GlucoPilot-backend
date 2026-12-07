@@ -40,7 +40,7 @@ class KbQueryRecorderImplTest {
     }
 
     private static KbPassage passage(long chunkId) {
-        return new KbPassage(6L, 1, chunkId, "二甲双胍用药说明", "MEDICAL",
+        return new KbPassage(6L, 1, chunkId, "二甲双胍用药说明", "MEDICAL", null,
                 "二甲双胍用药说明 > 用法与剂量", "起始 500mg，每日 1 次。", 0.0328, false);
     }
 
@@ -73,6 +73,24 @@ class KbQueryRecorderImplTest {
         assertThat(row.getLatencyMs()).isEqualTo(37);
         assertThat(row.getSessionId()).isEqualTo(19L);
         assertThat(row.getMessageId()).isEqualTo(MESSAGE_ID);
+        // V121：注入 token 是 chat_context 的 kb_passage 分片的成本来源，
+        // 口径是"真正进 prompt 的那 400 字截断后"的估算，不是 chunk 全文
+        assertThat(row.getInjectedTokens()).isPositive();
+    }
+
+    @Test
+    void 空命中的注入token记为零而不是空() {
+        KbQueryLogMapper mapper = mock(KbQueryLogMapper.class);
+        ChatMessageMapper chatMapper = mock(ChatMessageMapper.class);
+        when(chatMapper.selectById(MESSAGE_ID)).thenReturn(null);
+
+        new KbQueryRecorderImpl(mapper, chatMapper, json()).record(new KbQueryRecord(
+                7L, 19L, MESSAGE_ID, "二甲双胍", null, KbRetrieveResult.empty("没收录")));
+
+        ArgumentCaptor<KbQueryLog> captor = ArgumentCaptor.forClass(KbQueryLog.class);
+        verify(mapper).insert(captor.capture());
+        // 有值且为 0 表示"确实没注入"，与 V121 之前历史行的 null 区分开
+        assertThat(captor.getValue().getInjectedTokens()).isZero();
     }
 
     @Test

@@ -3,11 +3,14 @@ package com.threadfit.glucopilot.ai.business.chat.service.impl;
 import com.threadfit.glucopilot.ai.business.chat.entity.ChatContextEntity;
 import com.threadfit.glucopilot.ai.business.chat.mapper.ChatContextMapper;
 import com.threadfit.glucopilot.ai.business.chat.dto.ChatContextShard;
+import com.threadfit.glucopilot.ai.business.chat.service.KbPassageShardSource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.List;
 import com.threadfit.glucopilot.ai.business.chat.service.ChatCompletionService;
 import com.threadfit.glucopilot.ai.business.chat.service.ChatContextRecorder;
@@ -46,6 +49,15 @@ public class ChatContextRecorderImpl implements ChatContextRecorder {
     private final ChatContextMapper chatContextMapper;
 
     /**
+     * 知识库片段分片（可选依赖）。
+     *
+     * <p>用 {@code ObjectProvider} 而不是直接注入：{@code ai.kb.enabled=false} 的部署里没有知识库，
+     * 这里就是空；绑死构造参数会让 chat 的每个测试与"只开对话"的环境都得准备一个 kb Bean。
+     * 缺省即"这一轮没有知识库片段"，与"查了但没命中"在分片层是同一件事——都不写行。
+     */
+    private final ObjectProvider<KbPassageShardSource> kbPassageShardSource;
+
+    /**
      * 写入一轮的分片元数据。
      *
      * @param userId         当前用户
@@ -65,7 +77,7 @@ public class ChatContextRecorderImpl implements ChatContextRecorder {
         int round = contextRound == null || contextRound < 1 ? 1 : contextRound;
         String model = truncate(modelCode, MODEL_CODE_MAX);
         try {
-            for (ChatContextShard shard : shards) {
+            for (ChatContextShard shard : withKbPassages(userId, triggerMsgId, shards)) {
                 if (shard == null) {
                     continue;
                 }
@@ -105,6 +117,43 @@ public class ChatContextRecorderImpl implements ChatContextRecorder {
         } catch (RuntimeException e) {
             log.warn("分片元数据落库失败（不影响本轮回复）sessionId={} round={} 条数={}",
                     sessionId, round, shards.size(), e);
+        }
+    }
+
+    /**
+     * 装配阶段的固定分片 + 收尾阶段才查得到的知识库片段。
+     *
+     * <h2>为什么 kb_passage 要在这里补</h2>
+     * 知识库命中是通过工具调用进 prompt 的，<b>装配阶段并不知道这一轮会查库</b>——
+     * 工具是模型自己决定调的。等到收尾时 {@code kb_query_log} 已经写好了（工具执行时就写了），
+     * 按"触发本轮的用户消息 id"回查即可，不需要在工具线程里搞 ThreadLocal 收集。
+     *
+     * <h2>为什么失败要吞</h2>
+     * 与主流程同一条纪律：少一片观测 <b>不能</b> 让整批分片写不进去——那会把"这一轮的 token 去哪了"
+     * 从"少一行"变成"什么都没有"。所以单独 try/catch，失败就当没有知识库片段。
+     *
+     * <h2>为什么追加在末尾</h2>
+     * {@code sort_no} 由各工厂方法给定（知识库片段是 5，排在历史之后），与列表顺序无关；
+     * 追加在末尾只是让"调用方传进来的分片序"保持原样，不在这里重排。
+     */
+    private List<ChatContextShard> withKbPassages(Long userId, Long triggerMsgId, List<ChatContextShard> shards) {
+        KbPassageShardSource source = kbPassageShardSource == null ? null : kbPassageShardSource.getIfAvailable();
+        if (source == null) {
+            return shards;
+        }
+        try {
+            List<ChatContextShard> extra = source.shardsFor(userId, triggerMsgId);
+            if (extra == null || extra.isEmpty()) {
+                return shards;
+            }
+            List<ChatContextShard> merged = new ArrayList<>(shards.size() + extra.size());
+            merged.addAll(shards);
+            merged.addAll(extra);
+            return merged;
+        } catch (RuntimeException e) {
+            log.warn("回填知识库片段分片失败（不影响本轮回复）sessionId 未知 userId={} msgId={}",
+                    userId, triggerMsgId, e);
+            return shards;
         }
     }
 

@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.ai.business.kb.data.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.entity.KbIndexTask;
 
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -88,4 +89,27 @@ public interface KbIndexTaskMapper extends BaseMapper<KbIndexTask> {
     @Update("UPDATE kb_index_task SET status = 'CANCELLED', error_code = #{errorCode}, error_msg = #{errorMsg}, "
             + "finished_at = CURRENT_TIMESTAMP(3), lease_owner = NULL, lease_until = NULL WHERE id = #{id}")
     int cancel(@Param("id") long id, @Param("errorCode") String errorCode, @Param("errorMsg") String errorMsg);
+
+    /**
+     * 某篇文档的任务历史（新的在前），供管理端「索引」页签展示。
+     *
+     * <p>刻意按 {@code doc_id} 而不是按状态查：运营关心的是"这篇文档上次为什么没进去"，
+     * 而不是"全库有多少失败任务"——后者会把人引向批量重试，而那正是设计里不鼓励的动作。</p>
+     */
+    @Select("SELECT id, doc_id AS docId, doc_version AS docVersion, parsed_revision AS parsedRevision, "
+            + "task_type AS taskType, status, attempt, max_attempt AS maxAttempt, "
+            + "error_code AS errorCode, error_msg AS errorMsg, started_at AS startedAt, "
+            + "finished_at AS finishedAt, gmt_create AS gmtCreate "
+            + "FROM kb_index_task WHERE doc_id = #{docId} ORDER BY id DESC LIMIT #{limit}")
+    List<KbIndexTask> selectByDoc(@Param("docId") Long docId, @Param("limit") int limit);
+
+    /**
+     * 清理终态任务行（保留策略：{@code SUCCESS}/{@code CANCELLED} 存 30 天）。
+     *
+     * <p>为什么不带 {@code LIMIT}：MySQL 的 {@code DELETE ... LIMIT} 在 H2（单测）里不支持，
+     * 而这张表的行数是"每篇文档每次发布/重建一行"，量级在千级，一次全删比批量循环简单且可重入。
+     * {@code FAILED} 与 {@code PENDING} 永不删——前者是排查依据，后者还在队列里。</p>
+     */
+    @Delete("DELETE FROM kb_index_task WHERE status IN ('SUCCESS', 'CANCELLED') AND finished_at < #{before}")
+    int purgeFinishedBefore(@Param("before") LocalDateTime before);
 }

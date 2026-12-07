@@ -53,7 +53,7 @@ class KnowledgeSearchToolsTest {
     void 命中时返回原文与出处() {
         KbRetriever retriever = mock(KbRetriever.class);
         when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
-                List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL",
+                List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL", null,
                         "二甲双胍用药说明 > 常见不良反应", "胃肠道反应最常见。", 0.032, false)),
                 2, 1, false, List.of(11L), 0.032, 12L, "以下内容来自知识库原文", 0));
 
@@ -69,6 +69,40 @@ class KnowledgeSearchToolsTest {
         assertThat(item.get("chunkId").asLong()).isEqualTo(11L);
         assertThat(item.get("text").asString()).contains("胃肠道");
         assertThat(root.get("hint").asString()).contains("知识库原文");
+    }
+
+    @Test
+    void 说明书命中要带上版本兼容提示和条目的版本() {
+        KbRetriever retriever = mock(KbRetriever.class);
+        when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
+                List.of(new KbPassage(9L, 3, 21L, "控糖助手使用手册", "PRODUCT", "v2.3",
+                        "记录血糖", "进入首页点「+」记录血糖。", 0.041, false)),
+                1, 1, false, List.of(21L), 0.041, 21L, "以下内容来自知识库原文", 0));
+
+        String out = tools(retriever, mock(KbQueryRecorder.class))
+                .searchKnowledge("怎么记录血糖", "PRODUCT", 3, CONTEXT);
+
+        JsonNode root = parse(mapper, out);
+        JsonNode item = root.get("items").get(0);
+        assertThat(item.get("appVersion").asString()).isEqualTo("v2.3");
+        assertThat(root.get("hint").asString())
+                .contains("知识库原文")
+                .contains("v2.3")
+                .contains("个别入口可能不同");
+    }
+
+    @Test
+    void 医学命中不带版本提示() {
+        KbRetriever retriever = mock(KbRetriever.class);
+        when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
+                List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL", null,
+                        "常见不良反应", "胃肠道反应最常见。", 0.032, false)),
+                1, 1, false, List.of(11L), 0.032, 12L, "以下内容来自知识库原文", 0));
+
+        String out = tools(retriever, mock(KbQueryRecorder.class))
+                .searchKnowledge("二甲双胍不良反应", "MEDICAL", 3, CONTEXT);
+
+        assertThat(parse(mapper, out).get("hint").asString()).doesNotContain("个别入口可能不同");
     }
 
     @Test
@@ -137,7 +171,7 @@ class KnowledgeSearchToolsTest {
         KbRetriever retriever = mock(KbRetriever.class);
         KbQueryRecorder recorder = mock(KbQueryRecorder.class);
         when(retriever.retrieve(any())).thenReturn(new KbRetrieveResult(
-                List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL",
+                List.of(new KbPassage(6L, 1, 11L, "二甲双胍用药说明", "MEDICAL", null,
                         "二甲双胍用药说明 > 常见不良反应", "胃肠道反应最常见。", 0.032, false)),
                 5, 5, false, List.of(11L, 12L), 0.032, 21L, "以下内容来自知识库原文", 0));
         ToolContext context =

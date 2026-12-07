@@ -11,11 +11,13 @@ import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.threadfit.glucopilot.ai.business.chat.entity.ChatContextEntity;
 import com.threadfit.glucopilot.ai.business.chat.mapper.ChatContextMapper;
 import com.threadfit.glucopilot.ai.business.chat.dto.ChatContextShard;
+import com.threadfit.glucopilot.ai.business.chat.service.KbPassageShardSource;
 import com.threadfit.glucopilot.common.mybatis.AuditMetaObjectHandler;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.mockito.ArgumentCaptor;
 
 import javax.sql.DataSource;
@@ -30,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import com.threadfit.glucopilot.ai.business.chat.service.impl.ChatContextRecorderImpl;
@@ -73,7 +76,7 @@ class ChatContextRecorderTest {
     void 每条分片落一行且两个内容列为空() {
         ChatContextMapper mapper = mock(ChatContextMapper.class);
 
-        new ChatContextRecorderImpl(mapper).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
+        new ChatContextRecorderImpl(mapper, null).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
                 "deepseek-v4-pro", 3, shards());
 
         ArgumentCaptor<ChatContextEntity> captor = ArgumentCaptor.forClass(ChatContextEntity.class);
@@ -108,7 +111,7 @@ class ChatContextRecorderTest {
     void 空分片时一次库都不写() {
         ChatContextMapper mapper = mock(ChatContextMapper.class);
 
-        new ChatContextRecorderImpl(mapper).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
+        new ChatContextRecorderImpl(mapper, null).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
                 "m", 1, List.of());
 
         verify(mapper, never()).insert(any(ChatContextEntity.class));
@@ -118,7 +121,7 @@ class ChatContextRecorderTest {
     @Test
     void 缺用户或会话时跳过写入() {
         ChatContextMapper mapper = mock(ChatContextMapper.class);
-        ChatContextRecorder recorder = new ChatContextRecorderImpl(mapper);
+        ChatContextRecorder recorder = new ChatContextRecorderImpl(mapper, null);
 
         recorder.record(null, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID, "m", 1, shards());
         recorder.record(USER_ID, null, TRIGGER_MSG_ID, ASSISTANT_MSG_ID, "m", 1, shards());
@@ -136,7 +139,7 @@ class ChatContextRecorderTest {
         doThrow(new IllegalStateException("chat_context 表不可用"))
                 .when(mapper).insert(any(ChatContextEntity.class));
 
-        assertDoesNotThrow(() -> new ChatContextRecorderImpl(mapper)
+        assertDoesNotThrow(() -> new ChatContextRecorderImpl(mapper, null)
                 .record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID, "m", 1, shards()));
 
         verify(mapper).insert(any(ChatContextEntity.class));
@@ -165,7 +168,7 @@ class ChatContextRecorderTest {
             createContextTable(session.getConnection(), false);
             ChatContextMapper mapper = session.getMapper(ChatContextMapper.class);
 
-            new ChatContextRecorderImpl(mapper).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
+            new ChatContextRecorderImpl(mapper, null).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
                     "deepseek-v4-pro", 2, shards());
 
             List<ChatContextEntity> rows = mapper.selectList(new LambdaQueryWrapper<ChatContextEntity>()
@@ -183,6 +186,57 @@ class ChatContextRecorderTest {
         }
     }
 
+    // ---------------------------------------------------------------- kb_passage（T6）
+
+    /**
+     * 知识库片段由收尾阶段回填：按「触发本轮的用户消息」查到几条就补几行，追加在装配分片之后。
+     *
+     * <p>它守的是 T6 的核心语义：{@code kb_passage} 不是装配期算出来的，而是收尾时按
+     * {@code kb_query_log} 回查出来的——所以这条用例喂的是一个只会返回两片的假来源，
+     * 断言「多出两行、键带 kb_query_log.id、sort_no 是 5」。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void 知识库片段在收尾时回填并且排在装配分片之后() {
+        ChatContextMapper mapper = mock(ChatContextMapper.class);
+        KbPassageShardSource source = mock(KbPassageShardSource.class);
+        when(source.shardsFor(USER_ID, TRIGGER_MSG_ID)).thenReturn(List.of(
+                ChatContextShard.kbPassage("77", 120),
+                ChatContextShard.kbPassage("78", 80)));
+        ObjectProvider<KbPassageShardSource> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(source);
+
+        new ChatContextRecorderImpl(mapper, provider)
+                .record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID, "m", 1, shards());
+
+        ArgumentCaptor<ChatContextEntity> captor = ArgumentCaptor.forClass(ChatContextEntity.class);
+        verify(mapper, times(shards().size() + 2)).insert(captor.capture());
+        List<ChatContextEntity> rows = captor.getAllValues();
+        ChatContextEntity kb = rows.get(rows.size() - 2);
+        assertEquals(ChatContextShard.TYPE_KB_PASSAGE, kb.getContextType());
+        assertEquals("kb_passage:77", kb.getContextKey());
+        assertEquals(120, kb.getTokenEstimate());
+        assertEquals(ChatContextShard.SORT_KB_PASSAGE, kb.getSortNo());
+    }
+
+    /**
+     * 回填失败不影响其它分片：分片是旁路观测，少一片是「少一行」，不是「什么都没有」。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void 知识库片段回填失败时其它分片照常落库() {
+        ChatContextMapper mapper = mock(ChatContextMapper.class);
+        KbPassageShardSource source = mock(KbPassageShardSource.class);
+        when(source.shardsFor(any(), any())).thenThrow(new IllegalStateException("kb_query_log 不可用"));
+        ObjectProvider<KbPassageShardSource> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(source);
+
+        assertDoesNotThrow(() -> new ChatContextRecorderImpl(mapper, provider)
+                .record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID, "m", 1, shards()));
+
+        verify(mapper, times(shards().size())).insert(any(ChatContextEntity.class));
+    }
+
     /**
      * 窗口账本只挂在历史分片上（V81）：带账本时两列有值，其余分片仍为 NULL。
      *
@@ -198,7 +252,7 @@ class ChatContextRecorderTest {
             createContextTable(session.getConnection(), false);
             ChatContextMapper mapper = session.getMapper(ChatContextMapper.class);
 
-            new ChatContextRecorderImpl(mapper).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
+            new ChatContextRecorderImpl(mapper, null).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
                     "deepseek-v4-pro", 1, List.of(
                             ChatContextShard.systemPrompt(1500),
                             ChatContextShard.historyMessages(900, true, 20)));
@@ -233,7 +287,7 @@ class ChatContextRecorderTest {
             ChatContextMapper mapper = session.getMapper(ChatContextMapper.class);
 
             // Recorder 吞异常，所以这里不会抛：只能靠"一行都没写进去"暴露失败
-            new ChatContextRecorderImpl(mapper).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
+            new ChatContextRecorderImpl(mapper, null).record(USER_ID, SESSION_ID, TRIGGER_MSG_ID, ASSISTANT_MSG_ID,
                     "m", 1, shards());
 
             assertEquals(0, mapper.selectCount(new LambdaQueryWrapper<ChatContextEntity>()
@@ -273,7 +327,9 @@ class ChatContextRecorderTest {
                     + "updated_by BIGINT NOT NULL DEFAULT 0, "
                     + "gmt_modified TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), "
                     + "deleted_by BIGINT NULL, deleted_at TIMESTAMP(3) NULL, is_deleted TINYINT NOT NULL DEFAULT 0, "
-                    + "CONSTRAINT chk_cc_type CHECK (context_type IN (1, 2, 3, 4, 5, 6))"
+                    // V121 把取值从 1~6 扩到 1~8（8 = kb_passage），这里必须跟着扩，
+                    // 否则真库用例会报 23514 而不是被测代码的问题
+                    + "CONSTRAINT chk_cc_type CHECK (context_type IN (1, 2, 3, 4, 5, 6, 7, 8))"
                     + payload + ")");
         }
     }

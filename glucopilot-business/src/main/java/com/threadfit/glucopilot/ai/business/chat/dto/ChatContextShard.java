@@ -61,18 +61,31 @@ public record ChatContextShard(int contextType, String contextKey, int tokenEsti
      */
     public static final int TYPE_OTHER = 6;
 
+    /**
+     * DDL：8 知识库片段（V121 扩的取值）。
+     *
+     * <p>它和 {@link #TYPE_TOOL_RESULT} 不同：工具结果说的是"模型调了什么工具、返回了什么摘要"，
+     * 而这一片说的是"这一轮 prompt 里注入了哪几段知识库原文"。两者都要留，
+     * 否则"模型答错了"这件事分不清是没查、查到了没用上、还是查到了但原文本身就错。
+     */
+    public static final int TYPE_KB_PASSAGE = 8;
+
     /** sort_no 的五档顺序：越靠前的分片越"基础"。 */
     public static final int SORT_SYSTEM_PROMPT = 0;
     public static final int SORT_LONG_TERM_MEMORY = 1;
     public static final int SORT_CONTEXT_SUMMARY = 2;
     public static final int SORT_TOOL_DIGEST = 3;
     public static final int SORT_HISTORY_MESSAGES = 4;
+    /** 知识库片段排在历史之后：它属于"这一轮临时拿到的东西"，比历史更靠后。 */
+    public static final int SORT_KB_PASSAGE = 5;
 
     public static final String KEY_SYSTEM_PROMPT = "system_prompt";
     public static final String KEY_LONG_TERM_MEMORY = "long_term_memory";
     public static final String KEY_CONTEXT_SUMMARY = "context_summary";
     public static final String KEY_TOOL_DIGEST = "tool_digest";
     public static final String KEY_HISTORY_MESSAGES = "history_messages";
+    /** 知识库片段的分片键前缀，后面接 {@code kb_query_log.id}（一次检索一片）。 */
+    public static final String KEY_KB_PASSAGE_PREFIX = "kb_passage:";
 
     /** 系统提示（含工具定义与消息骨架的固定开销）。 */
     public static ChatContextShard systemPrompt(int tokens) {
@@ -114,5 +127,21 @@ public record ChatContextShard(int contextType, String contextKey, int tokenEsti
     public static ChatContextShard historyMessages(int tokens, boolean windowShifted, int windowMessages) {
         return new ChatContextShard(TYPE_OTHER, KEY_HISTORY_MESSAGES, Math.max(tokens, 0), SORT_HISTORY_MESSAGES,
                 windowShifted, Math.max(windowMessages, 0));
+    }
+
+    /**
+     * 一次知识库检索注入的片段（一次检索一片，{@code suffix} 为 {@code kb_query_log.id}）。
+     *
+     * <p>为什么按"检索"分片而不是按"chunk"分片：一次检索注入 3 段正文，拆成 3 行只会让
+     * 「上下文构成」图多出三条 100 token 的细条，而真正想知道的是"这一轮为了查资料多花了多少"。
+     * 逐块的明细在 {@code kb_query_log.selected_ids} 里，那边才是查证据的地方。
+     *
+     * <p>{@code suffix} 为空时退回不带下标的键：宁可两片重名，也不要落一条 {@code kb_passage:null}。
+     */
+    public static ChatContextShard kbPassage(String suffix, int tokens) {
+        String key = suffix == null || suffix.isBlank()
+                ? KEY_KB_PASSAGE_PREFIX.substring(0, KEY_KB_PASSAGE_PREFIX.length() - 1)
+                : KEY_KB_PASSAGE_PREFIX + suffix;
+        return new ChatContextShard(TYPE_KB_PASSAGE, key, Math.max(tokens, 0), SORT_KB_PASSAGE);
     }
 }

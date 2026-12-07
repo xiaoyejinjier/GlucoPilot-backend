@@ -74,6 +74,13 @@ public class KbQueryLog {
      */
     private Integer droppedLowScore;
 
+    /**
+     * 注入进 prompt 的估算 token 之和（V121）。
+     *
+     * <p>接口契约里的 {@code KbPassage.text} 最多 400 字，所以这里记的是"截断后真正进 prompt 的那部分"，
+     * 不是 chunk 全文的 token —— 成本归因要算的是前者。
+     */
+    private Integer injectedTokens;
     private Integer latencyMs;
 
     private LocalDateTime gmtCreate;

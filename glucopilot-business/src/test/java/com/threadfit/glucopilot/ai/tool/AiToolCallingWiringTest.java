@@ -10,7 +10,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.threadfit.glucopilot.ai.business.kb.query.service.KbQueryRecorder;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbEvidenceService;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
+import com.threadfit.glucopilot.ai.tool.builtin.KbEvidenceTools;
 import com.threadfit.glucopilot.ai.tool.builtin.KnowledgeSearchTools;
 import com.threadfit.glucopilot.ai.config.AiToolConfig;
 import com.threadfit.glucopilot.ai.config.properties.AIProperties;
@@ -218,6 +220,10 @@ class AiToolCallingWiringTest {
                 .withBean(
                         KnowledgeSearchTools.class,
                         () -> new KnowledgeSearchTools(mock(KbRetriever.class), mock(KbQueryRecorder.class), jsonUtils))
+                // 展开知识库原文：同上，AiToolConfig 为它单独建 Provider（get_kb_evidence）
+                .withBean(
+                        KbEvidenceTools.class,
+                        () -> new KbEvidenceTools(mock(KbEvidenceService.class), jsonUtils))
                 .withUserConfiguration(AiToolConfig.class);
     }
 

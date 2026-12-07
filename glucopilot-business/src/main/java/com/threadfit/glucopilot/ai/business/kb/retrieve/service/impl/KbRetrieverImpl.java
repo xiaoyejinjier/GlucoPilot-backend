@@ -384,6 +384,7 @@ public class KbRetrieverImpl implements KbRetriever {
                 chunk.getId(),
                 version.getTitle(),
                 version.getCategory(),
+                version.getAppVersionLabel(),
                 chunk.getHeadingPath(),
                 text,
                 score,

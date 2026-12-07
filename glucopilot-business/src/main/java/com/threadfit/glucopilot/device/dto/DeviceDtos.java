@@ -43,6 +43,9 @@ public final class DeviceDtos {
         private List<SyncResultItem> items;
         /** 绑定设备同步时写入的流水 ID，可空 */
         private String syncLogId;
+        /** payload.vitals 入库计数；无体征时为 0 */
+        private Integer vitalSampleCount;
+        private Integer vitalCreatedCount;
     }
 
     /** C 端设备列表项（已归属当前用户）。 */

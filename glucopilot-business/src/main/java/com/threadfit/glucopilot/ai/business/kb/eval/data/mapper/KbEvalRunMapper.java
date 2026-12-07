@@ -12,6 +12,9 @@ import java.util.List;
  * 评测批次读取（{@code kb_eval_run}）。
  */
 @Mapper
+    /**
+     * <p>{@code kb_eval_run} 的数据访问：取最近的运行记录。</p>
+     */
 public interface KbEvalRunMapper extends BaseMapper<KbEvalRun> {
 
     @Select("SELECT id, run_code, embed_model, chunk_config, chunk_count, case_count, recall5, mrr,"

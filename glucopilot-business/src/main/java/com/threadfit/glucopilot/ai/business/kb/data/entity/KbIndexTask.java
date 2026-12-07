@@ -24,6 +24,14 @@ import lombok.Data;
  */
 @Data
 @TableName("kb_index_task")
+    /**
+     * <p>索引任务：一次"把某版本切块并写向量"的批次记录。</p>
+     * <p>它同时是三件东西：批次状态机（PENDING/RUNNING/SUCCESS/FAILED/CANCELLED）、
+     * 补扫真相源（没成功的任务会被定时扫到重投）、重试凭证（{@code attempt} 与
+     * {@code error_code} 是排查依据）。重试必须<b>新建一行</b>，复用旧行会覆盖掉历史证据。</p>
+     * <p>{@code lease_owner}/{@code lease_until} 用于僵尸回收：实例崩溃后任务会卡在 RUNNING，
+     * 过了租约才允许别人接手。</p>
+     */
 public class KbIndexTask {
 
     @TableId(type = IdType.AUTO)

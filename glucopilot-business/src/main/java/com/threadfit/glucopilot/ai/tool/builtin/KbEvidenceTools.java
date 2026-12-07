@@ -37,6 +37,11 @@ import java.util.Map;
 @Slf4j
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>给模型用的"展开证据"工具：把上一轮检索到的一块取回全文。</p>
+     * <p>入参与 {@code search_knowledge} 的返回对齐（{@code chunkId} 或 {@code citation}），
+     * 让模型可以"照抄出处"再深挖，而不需要自己拼 id。</p>
+     */
 public class KbEvidenceTools {
 
     /** 引用串上限（与 {@code KbEvidenceServiceImpl} 对齐）。 */
@@ -51,6 +56,13 @@ public class KbEvidenceTools {
                     + "只有当 search_knowledge 返回的片段不够用、用户追问原文细节或你要核对剂量/阈值时才调用；"
                     + "chunkId 用检索结果里的 items[].chunkId，不要自己编。"
                     + "返回内容仍然必须标出处，不得超出原文推断。")
+    /**
+     * 展开一条知识库证据。
+     * @param chunkId 片段主键（可选）
+     * @param citation 引用串，如「《标题》 小节（v1）」（可选，与 chunkId 至少给一个）
+     * @param toolContext Spring AI 的工具上下文，用来取当前用户与会话
+     * @return JSON 字符串：片段正文、出处、是否截断；取不到时返回可读的错误说明
+     */
     public String getKbEvidence(
             @ToolParam(required = false, description = "要展开的块 id，取自 search_knowledge 结果的 items[].chunkId")
             Integer chunkId,

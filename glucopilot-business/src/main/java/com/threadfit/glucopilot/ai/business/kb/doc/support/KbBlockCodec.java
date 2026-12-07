@@ -26,6 +26,12 @@ import tools.jackson.databind.json.JsonMapper;
  * 改块之后它们就不再成立（块数变了）。所以 JSON 里只存块序列，stats 每次预览按块现算。
  */
 @Component
+    /**
+     * <p>{@code Block} 序列与 {@code blocks_json} 之间的编解码。</p>
+     * <p>手写 Map 编解码而不是直接序列化 sealed interface：块的六个实现是内部类型，
+     * 序列化器会写进 {@code @class} 之类的东西，跨版本升级就炸；手写只依赖 {@code type} 字段，
+     * 新增块类型时旧数据仍可读（读到未知 type 跳过而不是抛错）。</p>
+     */
 public class KbBlockCodec {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -47,6 +53,9 @@ public class KbBlockCodec {
 
     public static final String TYPE_PAGE_BREAK = "PAGE_BREAK";
 
+    /**
+     * 把块序列编码成 JSON 文本，写入 {@code kb_doc_version.blocks_json}。
+     */
     public String toJson(List<Block> blocks) {
         List<Map<String, Object>> rows = new ArrayList<>(blocks.size());
         for (Block block : blocks) {
@@ -65,6 +74,9 @@ public class KbBlockCodec {
         if (json == null || json.isBlank()) {
             return List.of();
         }
+        /**
+         * 块的类型标识，写入 JSON 的 {@code type} 字段，也是解码时的分派依据。
+         */
         List<Map<String, Object>> rows = MAPPER.readValue(json, ROW_LIST);
         List<Block> blocks = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {

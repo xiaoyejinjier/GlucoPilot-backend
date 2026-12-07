@@ -28,6 +28,17 @@ import java.util.regex.Pattern;
  * 值来自配置里校验过的整数，不拼接字符串。
  */
 @Slf4j
+    /**
+     * <p>PG + pgvector 的向量存储：一张 {@code vector_store.kb_chunk_vec}，余弦距离 + HNSW 索引。</p>
+     * <p>这里只存"chunkId → 向量"与几个冗余过滤列（doc_id/category/embed_model/doc_version）。
+     * 正文、审阅状态、有效期都不在这里——它们留在 MySQL，检索后由上层回源校验。
+     * 这就是"PG 是索引副本、MySQL 是真相"的分工。</p>
+     * <p>两个实现细节：<ul>
+     *   <li>每次查询前 {@code set_config('hnsw.ef_search', ...)}：连接来自池子，
+     *       会话级参数不设就可能是别人的值；</li>
+     *   <li>可用性探测带 30 秒缓存：PG 挂掉时不要让每次检索都等一次连接超时。</li>
+     * </ul></p>
+     */
 public class PgVectorStore implements KbVectorStore {
 
     /** schema 会被拼进 SQL，只允许标识符字符，防止配置写错时变成注入点。 */
@@ -67,6 +78,11 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 探测 PG 是否可用。结果缓存 30 秒：PG 挂掉时不要让每次检索都等一次连接超时。
+     * @return 探测语句成功返回 true
+     */
     public boolean available() {
         long now = System.currentTimeMillis();
         long due = nextProbeAt.get();
@@ -95,6 +111,13 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 批量写入向量。用 {@code ON CONFLICT (chunk_id, embed_model) DO UPDATE} 实现幂等：
+     * 同一个块重跑索引时覆盖而不是报错，管道因此可以安全重放。
+     * @param model 向量模型编码（同一块的向量只对同一模型有意义）
+     * @param rows 待写入的向量，空列表直接返回
+     */
     public void upsertAll(String model, List<KbVector> rows) {
         if (rows == null || rows.isEmpty()) {
             return;
@@ -121,6 +144,7 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
     public int deleteByDoc(long docId) {
         int deleted = jdbc.update("DELETE FROM " + table + " WHERE doc_id = ?", docId);
         if (deleted > 0) {
@@ -130,6 +154,7 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
     public int deleteByDocExcept(long docId, Collection<Long> keepChunkIds) {
         if (keepChunkIds == null || keepChunkIds.isEmpty()) {
             return deleteByDoc(docId);
@@ -156,6 +181,15 @@ public class PgVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 近邻查询：{@code 1 - (embedding <=> ?)} 作为余弦相似度，按距离升序取 limit 条。
+     * <p>每次先 {@code set_config('hnsw.ef_search', ...)}：连接来自池子，
+     * 会话级参数不设就可能是别人的值。异常一律吞掉返回空列表并标记不健康——
+     * 检索失败应当是"查不到"，而不是让整轮对话 500。</p>
+     * @param query 查询向量、模型、类目过滤与条数
+     * @return 命中列表（按相似度降序）；PG 不可用时为空列表
+     */
     public List<KbVectorHit> search(KbVectorQuery query) {
         if (query == null) {
             return List.of();

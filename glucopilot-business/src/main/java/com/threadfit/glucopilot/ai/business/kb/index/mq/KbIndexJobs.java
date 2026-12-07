@@ -26,6 +26,11 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>索引任务的投递口：先落库（插入 {@code PENDING} 任务行），再投 MQ。</p>
+     * <p>顺序不能反：先投递后落库，消费端可能在行还不存在时就抢不到任务；
+     * 投递失败也不要紧——行已经在了，补扫会在 5 分钟内捡起来。这就是"业务表当 outbox"。</p>
+     */
 public class KbIndexJobs {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexJobs.class);

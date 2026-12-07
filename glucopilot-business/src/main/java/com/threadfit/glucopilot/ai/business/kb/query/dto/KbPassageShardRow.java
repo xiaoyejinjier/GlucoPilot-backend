@@ -10,6 +10,9 @@ import lombok.Data;
  * 把检索词或 chunk 列表抄进 chat_context 等于给用户数据又加一份副本。
  */
 @Data
+    /**
+     * <p>「上下文构成」里一个 {@code kb_passage} 分片的数据行：哪一块、来自哪篇文档、多少 token。</p>
+     */
 public class KbPassageShardRow {
 
     /** {@code kb_query_log.id}。 */

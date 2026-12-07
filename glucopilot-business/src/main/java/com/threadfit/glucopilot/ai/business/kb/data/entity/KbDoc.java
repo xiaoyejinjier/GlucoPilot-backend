@@ -22,6 +22,13 @@ import lombok.EqualsAndHashCode;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @TableName("kb_doc")
+    /**
+     * <p>文档身份：编码、标题、类目、风险级别、受众。正文与版本历史的真相在
+     * {@link KbDocVersion}，这里只放"不随版本变的东西"。</p>
+     * <p>可以继承 {@code BaseEntity}：本表确实带 {@code is_deleted} 与删除三件套。
+     * 注意唯一键是 {@code (doc_code, is_deleted)}，删除是"软删 + 释放编码"两步合一的
+     * 一条 UPDATE（见 {@code KbDocMapper#releaseCodeAndDelete}）。</p>
+     */
 public class KbDoc extends BaseEntity {
 
     /** 文档编码：运营可读的稳定标识（如 DIABETES-DIET-001），删除后仍占用（唯一键含 is_deleted）。 */

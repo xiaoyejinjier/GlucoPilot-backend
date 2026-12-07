@@ -33,6 +33,12 @@ import java.util.Set;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>块级修订的校验与应用器：把一组 op 应用到块序列上，并挡住不该发生的修改。</p>
+     * <p>为什么要集中在这里而不是散在 Service：五条规则彼此有关（层级跳级、单块长度、
+     * 总字数变化、医学文本锁、越界 op），任何一条漏掉都会让"审阅"这道闸形同虚设。
+     * 其中医学文本锁（L2/L3 的"数字+单位"与药名集合不许变）是防运营手滑改剂量的最后一道墙。</p>
+     */
 public class BlockEditValidator {
 
     public static final int MAX_BLOCK_CHARS = 8000;

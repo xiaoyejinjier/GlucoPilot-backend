@@ -33,6 +33,11 @@ public record ParseStats(
                 TextNormalizer.VERSION, 0L);
     }
 
+    /**
+     * 补上耗时（解析完成后再填，所以需要一次不可变拷贝）。
+     * @param elapsedMs 解析耗时（毫秒）
+     * @return 带耗时的新统计对象
+     */
     public ParseStats withElapsed(long elapsedMs) {
         return new ParseStats(pages, headings, blocks, chars, skippedEmptyPages, needsOcr, ocrPages,
                 charset, normalizerVersion, elapsedMs);

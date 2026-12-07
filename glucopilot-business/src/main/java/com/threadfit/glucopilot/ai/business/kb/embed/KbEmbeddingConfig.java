@@ -33,6 +33,13 @@ import org.springframework.util.StringUtils;
  */
 @Configuration
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
+    /**
+     * <p>向量化客户端的装配：读 {@code ai.channels.embed} 与 {@code ai.kb.embed}，构造
+     * {@link org.springframework.ai.openai.OpenAiEmbeddingModel}（带 baseUrl/apiKey/model/维度/超时）。</p>
+     * <p>两个刻意的选择：不把 {@code EmbeddingModel} 注册成 Bean（避免与自动装配互相干扰，
+     * 也让"没配向量化"不影响应用启动）；配置缺失时返回一个 {@code available()=false} 的客户端，
+     * 由调用方决定降级语义，而不是让容器启动失败。</p>
+     */
 public class KbEmbeddingConfig {
 
     private static final Logger log = LoggerFactory.getLogger(KbEmbeddingConfig.class);
@@ -40,6 +47,13 @@ public class KbEmbeddingConfig {
     private static final int MAX_RETRIES = 3;
 
     @Bean
+    /**
+     * 构造向量化客户端。
+     * @param runtimeConfig 运行时模型配置，用来解析"向量通道"的 baseUrl/apiKey/model
+     * @param kbProperties 知识库配置，提供维度与批量条数
+     * @param observationRegistry 观测注册表，缺省时用 NOOP
+     * @return 可用则返回真实客户端；地址或密钥缺失时返回 {@code available()=false} 的降级客户端
+     */
     public KbEmbeddingClient kbEmbeddingClient(AiRuntimeConfigService runtimeConfig,
                                                AiKbProperties properties,
                                                ObjectProvider<ObservationRegistry> observationRegistry) {

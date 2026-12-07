@@ -30,6 +30,11 @@ import java.util.List;
 @RestController
 @RequestMapping("/admin/v1/ai/kb/eval")
 @RequiredArgsConstructor
+    /**
+     * <p>评测接口：跑一次检索层评测、查看历史运行、查看某次运行的逐题明细。</p>
+     * <p>统一用 {@code ai:kb:admin}：评测会消耗真实模型调用（重排/改写），
+     * 不该让只读账号随手触发。</p>
+     */
 public class AdminKbEvalController {
 
     private final KbEvalService evalService;
@@ -38,6 +43,11 @@ public class AdminKbEvalController {
     @Operation(summary = "跑一轮知识库评测")
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     @PostMapping("/runs")
+    /**
+     * 跑一次评测：对全部启用用例各检索一遍，算四个指标并落库。
+     * @param topK 每题取前几条片段，服务端夹到 [1, 5]
+     * @return 本次运行的指标与逐题结果
+     */
     public ApiResponse<?> run(@RequestParam(defaultValue = "5") int topK) {
         return ApiResponse.ok(evalService.run(SecurityUtils.getUserId(), topK));
     }
@@ -45,6 +55,11 @@ public class AdminKbEvalController {
     @Operation(summary = "最近的评测批次")
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     @GetMapping("/runs")
+    /**
+     * 查看最近的运行记录（不含逐题明细）。
+     * @param limit 最多返回几条，服务端夹到 [1, 50]
+     * @return 运行列表，最新在前
+     */
     public ApiResponse<?> recent(@RequestParam(defaultValue = "10") int limit) {
         List<KbEvalService.RunView> runs = evalService.recent(limit);
         return ApiResponse.ok(runs);
@@ -53,6 +68,11 @@ public class AdminKbEvalController {
     @Operation(summary = "某一轮评测的逐条结果")
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     @GetMapping("/runs/{runId}")
+    /**
+     * 查看某次运行的逐题明细（问题、命中与否、名次、topK 的 chunkId 列表）。
+     * @param runId 运行主键
+     * @return 运行信息与逐题结果
+     */
     public ApiResponse<?> detail(@PathVariable Long runId) {
         return ApiResponse.ok(evalService.detail(runId));
     }

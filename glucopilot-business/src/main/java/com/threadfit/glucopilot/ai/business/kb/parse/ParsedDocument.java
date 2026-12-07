@@ -71,6 +71,11 @@ public record ParsedDocument(
         return warnings.stream().filter(w -> w.code() == code).count();
     }
 
+    /**
+     * 是否含有某一类警告。
+     * @param code 警告类型
+     * @return 至少有一条该类型警告时为 true
+     */
     public boolean hasWarning(ParseWarning.Code code) {
         return warningCount(code) > 0;
     }
@@ -80,6 +85,9 @@ public record ParsedDocument(
         return (int) blocks.stream().filter(b -> b instanceof Block.Heading).count();
     }
 
+    /**
+     * 计算一段文本的 sha256（十六进制小写）。用于内容指纹与 {@code kb_chunk.content_hash}。
+     */
     public static String sha256(String text) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

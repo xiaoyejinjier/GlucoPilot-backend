@@ -23,10 +23,24 @@ public record KbRetrieveQuery(String query, String category, int topK, Audience 
         }
     }
 
+    /**
+     * 构造一个"用户侧"检索请求。
+     * @param query 用户问题原文
+     * @param category 类目过滤（MEDICAL/PRODUCT），空则不限
+     * @param topK 最多返回几条片段
+     * @return 检索请求（受众为 USER）
+     */
     public static KbRetrieveQuery of(String query, String category, int topK) {
         return new KbRetrieveQuery(query, category, topK, Audience.USER);
     }
 
+    /**
+     * 构造一个"医生侧"检索请求：可见范围比用户侧大（含面向医生的文档）。
+     * @param query 医生的问题原文
+     * @param category 类目过滤
+     * @param topK 最多返回几条
+     * @return 检索请求（受众为 DOCTOR）
+     */
     public static KbRetrieveQuery forDoctor(String query, String category, int topK) {
         return new KbRetrieveQuery(query, category, topK, Audience.DOCTOR);
     }
@@ -38,6 +52,10 @@ public record KbRetrieveQuery(String query, String category, int topK, Audience 
                 : java.util.List.of("USER", "BOTH");
     }
 
+    /**
+     * 是否按类目过滤。
+     * @return 类目非空且不是"全部"时为 true
+     */
     public boolean filtersByCategory() {
         return category != null && !category.isBlank();
     }

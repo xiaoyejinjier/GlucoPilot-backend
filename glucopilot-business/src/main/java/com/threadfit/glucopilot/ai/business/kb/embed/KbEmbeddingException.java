@@ -10,16 +10,30 @@ public class KbEmbeddingException extends RuntimeException {
 
     private final EmbeddingFailure failure;
 
+    /**
+     * 包装一次向量化失败。
+     * @param failure 失败分类（决定 {@code error_code} 与是否可重试）
+     * @param message 人可读的描述，会写进索引任务的 {@code error_msg}
+     */
     public KbEmbeddingException(EmbeddingFailure failure, String message) {
         super(message);
         this.failure = failure;
     }
 
+    /**
+     * 包装一次向量化失败并保留原始异常（分类时用来判断 cause 链）。
+     * @param failure 失败分类
+     * @param message 人可读的描述
+     * @param cause 厂商返回的原始异常
+     */
     public KbEmbeddingException(EmbeddingFailure failure, String message, Throwable cause) {
         super(message, cause);
         this.failure = failure;
     }
 
+    /**
+     * 本次失败的分类，供上层映射成 {@code EMBED_*} 错误码并决定是否重试。
+     */
     public EmbeddingFailure failure() {
         return failure;
     }

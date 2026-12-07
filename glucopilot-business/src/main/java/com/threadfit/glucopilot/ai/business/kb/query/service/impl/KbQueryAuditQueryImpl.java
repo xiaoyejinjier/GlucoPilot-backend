@@ -26,11 +26,17 @@ import java.util.List;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>给管理端「AI 审计 · 检索页签」用的只读查询实现。</p>
+     * <p>它在 kb 模块里，实现的是 ai 模块声明的端口（{@code KbQueryAuditQuery}），
+     * 这样审计页不需要知道 {@code kb_query_log} 的表结构，kb 也不需要依赖审计页。</p>
+     */
 public class KbQueryAuditQueryImpl implements KbQueryAuditQuery {
 
     private final KbQueryLogMapper queryLogMapper;
 
     @Override
+    /** {@inheritDoc} */
     public PageResult<AiAuditDtos.KbQueryRow> page(Long userId, Boolean hit, PageQuery query) {
         Integer hitFlag = hit == null ? null : (hit ? 1 : 0);
         IPage<KbQueryLog> page = queryLogMapper.selectAuditPage(

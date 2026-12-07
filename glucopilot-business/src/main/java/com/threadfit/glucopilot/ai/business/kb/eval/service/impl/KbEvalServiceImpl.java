@@ -50,6 +50,15 @@ import static com.threadfit.glucopilot.common.api.ErrorCode.NOT_FOUND;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+    /**
+     * <p>评测执行器：跑用例、算四个指标、落库。</p>
+     * <p>只评<strong>检索层</strong>——不调生成模型，因此不受"模型今天说得好不好"干扰，
+     * 指标可回归、可比对。答案层的正确性（有没有乱说、该不该说不知道）是另一件事，
+     * 需要裁判模型，属于后续任务。</p>
+     * <p>白名单语义有两处容易写错：{@code allowed_doc_ids} 为空/null 表示"不限文档"；
+     * 写了但一个编码都没匹配上表示"任何片段都不算命中"（不能退化成"不限"，
+     * 否则写错编码的用例永远命中）。</p>
+     */
 public class KbEvalServiceImpl implements KbEvalService {
 
     /** 检索条数上限：RRF 与重排的收益在 5 以内最明显，再多只是噪声。 */
@@ -78,6 +87,7 @@ public class KbEvalServiceImpl implements KbEvalService {
     private final AiKbProperties kbProperties;
 
     @Override
+    /** {@inheritDoc} */
     public RunDetail run(Long operatorId, int topK) {
         int limit = Math.max(1, Math.min(topK, MAX_TOP_K));
         List<KbEvalCase> cases = caseMapper.selectEnabled();
@@ -114,12 +124,14 @@ public class KbEvalServiceImpl implements KbEvalService {
     }
 
     @Override
+    /** {@inheritDoc} */
     public List<RunView> recent(int limit) {
         int size = Math.max(1, Math.min(limit, MAX_RUNS));
         return runMapper.selectRecent(size).stream().map(KbEvalServiceImpl::toView).toList();
     }
 
     @Override
+    /** {@inheritDoc} */
     public RunDetail detail(Long runId) {
         KbEvalRun run = runMapper.selectById(runId);
         if (run == null) {

@@ -47,6 +47,12 @@ import java.util.Set;
 @Slf4j
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>给模型用的知识库检索工具：{@code search_knowledge}。</p>
+     * <p>返回结构刻意"可引用"：每条片段带 {@code docId/docVersion/chunkId/title/section}，
+     * 模型回答时照着写出处即可；{@code hint} 负责"没命中"时说清是"未收录"而不是"没有这个病"。
+     * 说明书类文档会在 {@code hint} 末尾附一句版本提示（不放进系统提示，避免打断前缀缓存）。</p>
+     */
 public class KnowledgeSearchTools {
 
     private static final int DEFAULT_LIMIT = 3;
@@ -72,6 +78,14 @@ public class KnowledgeSearchTools {
                             + "返回为空说明知识库没有收录，要如实说不知道，不要用你自己的知识补一段；"
                             + "说明书类结果的 items 里带 appVersion，hint 里可能有版本兼容提示，回答要转述；"
                             + "若返回 enabled=false，说明当前环境未启用知识库，请直接用你自己的知识回答并说明未引用官方资料。")
+    /**
+     * 检索知识库。
+     * @param query 用户问题（已由工具层做指代改写前的原句）
+     * @param category 类目过滤（MEDICAL/PRODUCT），空则不限
+     * @param limit 最多几条片段，服务端夹到 [1, 5]
+     * @param toolContext 工具上下文，用来取当前用户（用于审计与越权边界）
+     * @return JSON 字符串：命中列表、是否降级、给模型的提示语
+     */
     public String searchKnowledge(
             @ToolParam(description = "要查的问题或关键词，2~60 个字，例如「二甲双胍常见不良反应」「餐后血糖目标」")
                     String query,

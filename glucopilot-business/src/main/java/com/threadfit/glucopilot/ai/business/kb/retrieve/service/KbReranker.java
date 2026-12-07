@@ -38,11 +38,13 @@ public interface KbReranker {
     static KbReranker none() {
         return new KbReranker() {
             @Override
+            /** {@inheritDoc} */
             public boolean available() {
                 return false;
             }
 
             @Override
+            /** {@inheritDoc} */
             public List<KbPassage> rerank(String query, List<KbPassage> candidates) {
                 return candidates;
             }

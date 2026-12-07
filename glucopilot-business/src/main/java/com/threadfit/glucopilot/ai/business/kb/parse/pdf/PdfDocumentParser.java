@@ -42,6 +42,14 @@ import java.util.regex.Pattern;
  * 所以这里可以放心地把"一次回调 = 一行"当前提。
  */
 @Component
+    /**
+     * <p>PDF 解析：用 PDFBox 按行取出文本与字号，再判标题、去页眉页脚、合并跨页段落。</p>
+     * <p>标题判定用"行字号 ≥ 正文中位数字号 × 1.2 且行短且不以句末标点结尾"，正则可编号只作加分项——
+     * 纯正则判标题会把"1. 每日 1 次"这种正文编号误判成标题。
+     * 页脚判定要同时满足"位置在页首/页尾 + 字号偏小 + 在多数页重复"，避免把正文里的小字当页脚删掉。</p>
+     * <p>扫描页（整页字符数极少且有图像）不报失败，而是给 {@code NEEDS_OCR} 警告；
+     * 若整篇都没有可提取文本，才抛 {@link ParseFailureCode#NEEDS_OCR}。</p>
+     */
 public class PdfDocumentParser implements DocumentParser {
 
     /** 页眉页脚字号上限：小于正文中位数的这个比例才算。 */
@@ -63,11 +71,19 @@ public class PdfDocumentParser implements DocumentParser {
     private static final String SENTENCE_END = "。！？；.!?;:：";
 
     @Override
+    /** {@inheritDoc} */
     public DocumentFormat format() {
         return DocumentFormat.PDF;
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 本格式的实现要点：按行取文本与字号（{@code writeString} 回调是"一次一行"，
+     * 每行字号唯一）→ 算正文字号中位数 → 判标题、去页眉页脚、合并跨页段落。
+     * <p>扫描页不报失败，给 {@link ParseWarning.Code#NEEDS_OCR} 警告；
+     * 整篇无文本才抛 {@link ParseFailureCode#NEEDS_OCR}。</p>
+     */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();
         try (PDDocument document = Loader.loadPDF(source.bytes())) {

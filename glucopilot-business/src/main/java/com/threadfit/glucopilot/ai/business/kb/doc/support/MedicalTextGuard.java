@@ -26,6 +26,12 @@ import java.util.regex.Pattern;
  * 这里是"这次编辑有没有碰到医学事实"。两套词表混在一起，任何一边调整都会误伤另一边。
  */
 @Component
+    /**
+     * <p>医学文本指纹：把一段文字里的「数值+单位」与「词表术语」抽成两个集合。</p>
+     * <p>用途是块级编辑的防呆：编辑前后两个集合必须完全相同，否则拒绝保存。
+     * 抽集合而不是逐字比对，是为了允许改标点、改措辞，但绝不允许改剂量与药名。
+     * 单位匹配按长度倒序（{@code mg/dL} 优先于 {@code mg}），否则会被短单位抢走。</p>
+     */
 public class MedicalTextGuard {
 
     /**
@@ -127,6 +133,9 @@ public class MedicalTextGuard {
      */
     public record Fingerprint(Set<String> numbers, Set<String> terms) {
 
+        /**
+         * 空指纹：表示"没有任何数字与术语"，用于非 L2/L3 文档或词表为空时的短路。
+         */
         public static final Fingerprint EMPTY = new Fingerprint(Set.of(), Set.of());
     }
 }

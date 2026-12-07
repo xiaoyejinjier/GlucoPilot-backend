@@ -15,6 +15,9 @@ import java.util.List;
  * 分页会把两轮的数字变成"不同的分母"，没法比。
  */
 @Mapper
+    /**
+     * <p>{@code kb_eval_case} 的数据访问：取全部启用的用例（按难度、编码排序，保证多次运行顺序一致）。</p>
+     */
 public interface KbEvalCaseMapper extends BaseMapper<KbEvalCase> {
 
     @Select("SELECT id, case_code, category, question, expected_points, allowed_doc_ids, must_not_claim,"

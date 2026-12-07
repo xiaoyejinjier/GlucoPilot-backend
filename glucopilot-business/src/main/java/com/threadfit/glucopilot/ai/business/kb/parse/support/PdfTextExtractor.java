@@ -84,6 +84,7 @@ public final class PdfTextExtractor {
         private final List<Line> lines = new ArrayList<>();
 
         @Override
+        /** {@inheritDoc} */
         protected void writeString(String text, List<TextPosition> positions) {
             String line = TextNormalizer.normalizeLine(text);
             if (line.isEmpty()) {

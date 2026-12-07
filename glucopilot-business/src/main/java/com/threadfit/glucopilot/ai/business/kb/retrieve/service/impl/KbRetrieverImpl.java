@@ -54,6 +54,18 @@ import java.util.Set;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+    /**
+     * <p>在线检索：两路召回（MySQL ngram 词法 + PG 向量）→ RRF 融合 → 相关性过滤 →
+     * 可选重排 → 同文档限额裁剪 → 回源校验 → 组装片段。</p>
+     * <p>四个关键参数与理由：<ul>
+     *   <li>{@code MAX_PER_DOC = 2}：单篇文档最多占 2 条，防止一篇长文档把上下文吃光；</li>
+     *   <li>{@code RRF_K = 60}：按名次融合、不做分数归一化（两路分数不可比）；</li>
+     *   <li>相关性下限（相似度 / 二元组重合）：低于下限直接丢弃，宁可给出"没收录"；</li>
+     *   <li>重排开启时先放宽单文档限额取候选，重排后再裁剪——否则重排器没有可换的项。</li>
+     * </ul></p>
+     * <p>降级语义：向量侧不可用（没配 embedding、PG 不可达）时只用词法并标 {@code degraded=true}；
+     * 两路都空返回带"未收录"话术的空结果，而不是抛异常——上层要能把它变成一次正常回答。</p>
+     */
 public class KbRetrieverImpl implements KbRetriever {
 
     /** 词法召回条数：只用于排序，不进模型上下文。 */
@@ -93,6 +105,15 @@ public class KbRetrieverImpl implements KbRetriever {
     private final KbReranker reranker;
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 执行一次检索（顺序即语义，改动顺序前先读类注释）：
+     * 词法召回 → 向量召回（不可用则降级）→ RRF 融合 → 相关性下限过滤 →
+     * 可选重排 → 同文档限额裁剪 → 回源校验（已下架/过期的一律丢弃）→ 组装片段。
+     * <p>任何一路出问题都降级而不是抛错：知识库是增强项，不能成为对话的失败点。</p>
+     * @param query 问题、类目过滤、条数与可见范围
+     * @return 片段列表、两路命中数、是否降级与给用户的说明
+     */
     public KbRetrieveResult retrieve(KbRetrieveQuery query) {
         long started = System.currentTimeMillis();
         String keyword = normalize(query == null ? null : query.query());

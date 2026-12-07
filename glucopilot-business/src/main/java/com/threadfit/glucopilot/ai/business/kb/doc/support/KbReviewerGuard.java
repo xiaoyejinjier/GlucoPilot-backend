@@ -22,6 +22,13 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>审阅资格校验：这个人是不是"已通过认证的医生"。</p>
+     * <p>为什么要单独查一次库：权限点 {@code ai:kb:admin} 只说明"被允许做这个动作"，
+     * 不说明"有资格判断医学内容"。资格的唯一真相是 {@code consultation_doctor.status = 'APPROVED'}。
+     * 直接用 {@code JdbcTemplate} 查而不注入 doctor 域的 Mapper，是为了让 kb 模块不依赖
+     * 对话/医生模块的持久层（边界更干净）。</p>
+     */
 public class KbReviewerGuard {
 
     private final JdbcTemplate jdbc;

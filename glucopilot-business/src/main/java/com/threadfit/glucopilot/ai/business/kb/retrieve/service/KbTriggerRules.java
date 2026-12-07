@@ -35,6 +35,10 @@ public interface KbTriggerRules {
      */
     record Trigger(boolean hit, String reason, List<String> matched) {
 
+        /**
+         * "永不触发"的规则，用于关闭预检索或降级。
+         * @return 任何输入都返回不触发的规则
+         */
         public static Trigger none() {
             return new Trigger(false, "none", List.of());
         }

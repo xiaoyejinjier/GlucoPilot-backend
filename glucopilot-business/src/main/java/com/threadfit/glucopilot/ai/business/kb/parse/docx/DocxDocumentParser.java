@@ -48,6 +48,12 @@ import java.util.regex.Pattern;
  * 这不是缺陷而是事实：非要按页切，反而会把同一节切碎（切片设计 R1 正是批评这一点）。
  */
 @Component
+    /**
+     * <p>DOCX 解析：用 {@code getBodyElements()} 保持段落与表格的文档顺序。</p>
+     * <p>标题判定三级兜底：样式名（Heading1/标题 1）→ {@code pPr.outlineLvl} → "加粗且短"的启发式；
+     * 走启发式时记 {@link ParseWarning.Code#HEADING_HEURISTIC}，让运营知道这一段是猜的。
+     * DOCX 无页概念，所有块 {@code pageNum = 1}。</p>
+     */
 public class DocxDocumentParser implements DocumentParser {
 
     private static final Pattern HEADING_STYLE = Pattern.compile("^\\s*(?:heading|标题|h)\\s*([1-6])\\s*$",
@@ -55,11 +61,19 @@ public class DocxDocumentParser implements DocumentParser {
     private static final Pattern HEADING_STYLE_NUMERIC = Pattern.compile("^\\s*([1-6])\\s*$");
 
     @Override
+    /** {@inheritDoc} */
     public DocumentFormat format() {
         return DocumentFormat.DOCX;
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 本格式的实现要点：{@code getBodyElements()} 保序 → 标题三级兜底（样式名 →
+     * {@code pPr.outlineLvl} → 加粗短行）→ 表格按 {@code gridSpan} 展开 →
+     * 图片取 {@code wp:docPr descr} 作 alt（缺失记 {@link ParseWarning.Code#IMAGE_WITHOUT_ALT}）。
+     * <p>DOCX 无页概念，所有块 {@code pageNum = 1}。</p>
+     */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();
         List<Block> blocks = new ArrayList<>();

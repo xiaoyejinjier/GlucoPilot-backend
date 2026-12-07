@@ -11,16 +11,30 @@ public class ParserException extends RuntimeException {
 
     private final ParseFailureCode code;
 
+    /**
+     * 构造一个解析失败。
+     * @param code 失败分类（决定是否可重试、是否转 OCR）
+     * @param message 人可读描述
+     */
     public ParserException(ParseFailureCode code, String message) {
         super(message);
         this.code = code;
     }
 
+    /**
+     * 构造一个解析失败并保留原始异常。
+     * @param code 失败分类
+     * @param message 人可读描述
+     * @param cause 原始异常
+     */
     public ParserException(ParseFailureCode code, String message, Throwable cause) {
         super(message, cause);
         this.code = code;
     }
 
+    /**
+     * 失败分类，供索引管道映射成 {@code PARSE_*} 错误码。
+     */
     public ParseFailureCode code() {
         return code;
     }

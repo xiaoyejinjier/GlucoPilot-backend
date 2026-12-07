@@ -20,6 +20,10 @@ import java.util.List;
  * <p>{@code @TableLogic} 自动追加 {@code is_deleted = 0}，所以这里的四个自定义查询都不要再写删除条件。
  */
 @Mapper
+    /**
+     * <p>{@code kb_doc} 的数据访问：编码查重（含已删除行）、取类目/风险、按编码批量查、
+     * 以及"释放编码并置删除位"那一条 UPDATE。</p>
+     */
 public interface KbDocMapper extends BaseMapper<KbDoc> {
 
     /** 文档编码是否已被占用（含已删除行：唯一键含 is_deleted，删掉的编码仍是"占着"的）。 */

@@ -20,6 +20,11 @@ public final class TableBuilder {
     /** 单元格：文本 + 横跨列数（1 表示未合并）。 */
     public record Cell(String text, int span) {
 
+        /**
+         * 构造一个占一列的单元格。
+         * @param text 单元格文本
+         * @return 跨度为 1 的单元格
+         */
         public static Cell of(String text) {
             return new Cell(text, 1);
         }

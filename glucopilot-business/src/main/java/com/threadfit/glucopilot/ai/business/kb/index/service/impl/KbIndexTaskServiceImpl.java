@@ -33,6 +33,9 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>索引任务的运营面：重建索引（新建任务行并投递）与任务历史查询。</p>
+     */
 public class KbIndexTaskServiceImpl implements KbIndexTaskService {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexTaskServiceImpl.class);
@@ -56,6 +59,7 @@ public class KbIndexTaskServiceImpl implements KbIndexTaskService {
     private final OpsAuditRecorder audit;
 
     @Override
+    /** {@inheritDoc} */
     public long reindex(Long docId, Integer docVersion, Long operatorId) {
         KbDoc doc = docId == null ? null : docMapper.selectById(docId);
         if (doc == null) {
@@ -96,6 +100,7 @@ public class KbIndexTaskServiceImpl implements KbIndexTaskService {
     }
 
     @Override
+    /** {@inheritDoc} */
     public List<KbIndexTaskView> recentTasks(Long docId, int limit) {
         // 未知文档返回 404 而不是空数组：前端拿到空数组会以为"这篇文档从没索引过"，
         // 而实际可能是 docId 传错（或者文档已被物理清理），两者该给不同提示。

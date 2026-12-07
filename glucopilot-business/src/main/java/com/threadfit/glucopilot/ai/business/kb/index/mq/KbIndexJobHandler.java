@@ -33,6 +33,12 @@ import lombok.RequiredArgsConstructor;
 @Component
 @RequiredArgsConstructor
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
+    /**
+     * <p>{@code KB_INDEX} 类型任务的处理器：把 MQ 消息翻译成一次管道执行，并把结果映射成
+     * {@code JobOutcome}（SUCCESS/RETRYABLE/PERMANENT）。</p>
+     * <p>{@code claim} 用任务的 {@code task_id} 做条件领取：同一条消息重投时只有第一次能抢到，
+     * 第二次直接 {@code SUCCESS} 跳过，这是幂等的来源。</p>
+     */
 public class KbIndexJobHandler implements JobHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexJobHandler.class);
@@ -42,11 +48,13 @@ public class KbIndexJobHandler implements JobHandler {
     private final KbIndexPipelineService pipeline;
 
     @Override
+    /** {@inheritDoc} */
     public String type() {
         return JobTypes.KB_INDEX;
     }
 
     @Override
+    /** {@inheritDoc} */
     public boolean claim(JobEnvelope envelope) {
         Long taskId = envelope.refId();
         if (taskId == null) {
@@ -56,6 +64,7 @@ public class KbIndexJobHandler implements JobHandler {
     }
 
     @Override
+    /** {@inheritDoc} */
     public JobOutcome handle(JobEnvelope envelope) {
         KbIndexResult result = pipeline.run(envelope.refId(), "event");
         LOG.info("知识库索引任务收尾 taskId={} status={} 块={} 就绪={} outcome={} msg={}",

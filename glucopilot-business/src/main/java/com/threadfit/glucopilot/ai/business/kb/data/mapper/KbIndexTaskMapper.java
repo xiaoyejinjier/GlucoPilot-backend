@@ -27,6 +27,12 @@ import java.util.List;
  * 谁先执行谁拿到，不存在"回收把活人的任务抢走"。
  */
 @Mapper
+    /**
+     * <p>{@code kb_index_task} 的数据访问：领取（含僵尸回收）、补扫候选、成功/失败/退回/取消。</p>
+     * <p>领取是条件 UPDATE（{@code status='PENDING'} 或租约过期），靠影响行数保证单机/多机都只有一个执行者；
+     * {@code requeueOrFail} 里 status 的 CASE 必须写在 {@code attempt = attempt + 1} 之前，
+     * 顺序反了会把这次尝试算两次。</p>
+     */
 public interface KbIndexTaskMapper extends BaseMapper<KbIndexTask> {
 
     /**

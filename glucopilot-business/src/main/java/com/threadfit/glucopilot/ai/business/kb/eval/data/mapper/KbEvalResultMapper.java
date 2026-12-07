@@ -12,6 +12,9 @@ import java.util.List;
  * 评测结果读取（{@code kb_eval_result}）。
  */
 @Mapper
+    /**
+     * <p>{@code kb_eval_result} 的数据访问：按运行取逐题结果。</p>
+     */
 public interface KbEvalResultMapper extends BaseMapper<KbEvalResult> {
 
     @Select("SELECT id, run_id, case_id, hit, hit_rank, top_ids, answer, judged_by, score, note, gmt_create"

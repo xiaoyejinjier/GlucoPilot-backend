@@ -15,6 +15,11 @@ import lombok.Data;
  */
 @Data
 @TableName("kb_eval_case")
+    /**
+     * <p>评测用例：一个问题 + 允许的文档集合 + 必须出现的要点 + 不许出现的说法。</p>
+     * <p>{@code allowed_doc_ids} 存的是 {@code doc_code} 而不是主键：主键每套环境（本地/测试/生产）都不同，
+     * 用编码才能让同一份用例在任何环境跑出可比的结果。</p>
+     */
 public class KbEvalCase {
 
     @TableId(type = IdType.AUTO)

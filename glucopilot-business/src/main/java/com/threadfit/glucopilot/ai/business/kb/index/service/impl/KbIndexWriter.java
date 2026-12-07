@@ -36,6 +36,11 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>索引结果的落库器：把切好的块写进 {@code kb_chunk}（短事务），并在向量就绪后改状态。</p>
+     * <p>独立成一个类的理由：它只有两个动作、且都必须"短事务"，与管道里那段"长耗时、无事务"的
+     * 计算过程混在一起会诱使后来人把 embedding 调用放进事务。</p>
+     */
 public class KbIndexWriter {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexWriter.class);
@@ -52,6 +57,14 @@ public class KbIndexWriter {
      * 顺序与 {@code drafts} 一致——管道后面要靠它把向量写进 PG。</p>
      */
     @Transactional(rollbackFor = Exception.class)
+    /**
+     * 把切片结果写成块记录，返回落库后的块（带主键，供后续 markReady 用）。
+     * <p>同一版本重跑时先按 {@code content_hash} 复用旧块：内容没变的块保留原 chunk_id，
+     * 向量可以原地留用（省掉绝大部分 embedding 调用），引用也不会断链。</p>
+     * @param version 目标版本（提供 docId/docVersion）
+     * @param drafts 切好的块
+     * @return 落库后的块列表，顺序与 drafts 一致
+     */
     public List<KbChunk> persistChunks(KbDocVersion version, List<DraftChunk> drafts) {
         long docId = version.getDocId();
         int docVersion = version.getDocVersion();
@@ -109,6 +122,14 @@ public class KbIndexWriter {
      * 检索时永远查不到、也没人发现。</p>
      */
     @Transactional(rollbackFor = Exception.class)
+    /**
+     * 把一批块标记为"向量已就绪"，同时记录使用的 embedding 模型。
+     * <p>条件里带 {@code vector_state='PENDING'}：重复标记不会覆盖已失败的块，
+     * 避免"一次失败被后来的一次成功抹掉诊断信息"。</p>
+     * @param chunkIds 要标记的块主键
+     * @param embedModel 本次使用的向量模型编码
+     * @return 实际更新的行数
+     */
     public int markReady(Collection<Long> chunkIds, String embedModel) {
         if (chunkIds == null || chunkIds.isEmpty()) {
             return 0;

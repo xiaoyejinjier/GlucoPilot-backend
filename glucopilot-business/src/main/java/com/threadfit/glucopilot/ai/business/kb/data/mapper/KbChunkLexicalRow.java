@@ -12,6 +12,11 @@ import lombok.Data;
  * 因为 MySQL 原样返回列名、H2 会转大写，按 Map 取键会在单测与生产之间错位。
  */
 @Data
+    /**
+     * <p>词法检索的中间结果：只含"哪一块 + 分数"，不含正文。</p>
+     * <p>为什么用 POJO 而不是 {@code Map}：MySQL 原样返回列名、H2 会转大写，
+     * 按 Map 取键在单测与生产之间会错位；分数只可用于排序，不可当阈值（随语料规模缩放）。</p>
+     */
 public class KbChunkLexicalRow {
 
     private Long chunkId;

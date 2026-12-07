@@ -21,6 +21,14 @@ import lombok.Data;
  */
 @Data
 @TableName("kb_chunk")
+    /**
+     * <p>检索单元：一篇文档一个版本切出来的一块正文。</p>
+     * <p>没有 {@code is_deleted}，也不继承 {@code BaseEntity}——块的生命周期由
+     * {@code chunk_state}（ACTIVE/SUPERSEDED）与版本号表达，不参与逻辑删除那一套，
+     * 继承 {@code BaseEntity} 会让每条 SQL 自动追加 {@code is_deleted = 0} 而报错。</p>
+     * <p>{@code vector_state} 与 {@code embed_model} 是"向量是否已就绪"的唯一判据，
+     * 管道据此决定要不要重新调 embedding。</p>
+     */
 public class KbChunk {
 
     @TableId(type = IdType.AUTO)

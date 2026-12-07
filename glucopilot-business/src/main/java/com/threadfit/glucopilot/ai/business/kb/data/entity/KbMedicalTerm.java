@@ -15,6 +15,12 @@ import lombok.Data;
  */
 @Data
 @TableName("kb_medical_terms")
+    /**
+     * <p>医学词表：药名、单位、指标、用药动作四类术语。</p>
+     * <p>用途只有一个——块级编辑时判断"这段医学表述有没有被改动"（数字+单位集合、
+     * 药名集合必须不变）。它<b>不参与检索</b>，也不参与内容流转。词表小（两百条内）
+     * 且变动少，所以一次全量载入内存比每次查库划算。</p>
+     */
 public class KbMedicalTerm {
 
     @TableId(type = IdType.AUTO)

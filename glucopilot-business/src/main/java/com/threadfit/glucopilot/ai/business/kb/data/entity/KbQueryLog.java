@@ -23,6 +23,15 @@ import java.time.LocalDateTime;
  */
 @Data
 @TableName("kb_query_log")
+    /**
+     * <p>一次知识库检索的审计记录：原始问句、改写后的问句、两路命中的 chunkId、
+     * 融合与最终选中的 chunkId、耗时、是否降级、注入的 token 数。</p>
+     * <p>三处依赖它：<ol>
+     *   <li>评测与调参（哪类问题词法/向量各自的表现）；</li>
+     *   <li>{@code get_kb_evidence} 的越权边界（只能取本会话检索到过的块）；</li>
+     *   <li>「上下文构成」里的 {@code kb_passage} 分片（按 message_id 回查）。</li>
+     * </ol></p>
+     */
 public class KbQueryLog {
 
     @TableId(type = IdType.AUTO)

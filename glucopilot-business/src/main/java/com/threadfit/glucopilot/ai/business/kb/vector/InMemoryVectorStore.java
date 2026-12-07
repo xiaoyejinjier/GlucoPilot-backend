@@ -31,11 +31,13 @@ public class InMemoryVectorStore implements KbVectorStore {
     private final Map<Long, Stored> byChunkId = new ConcurrentHashMap<>();
 
     @Override
+    /** {@inheritDoc} */
     public boolean available() {
         return true;
     }
 
     @Override
+    /** {@inheritDoc} */
     public void upsertAll(String embedModel, List<KbVector> rows) {
         if (rows == null || rows.isEmpty()) {
             return;
@@ -49,6 +51,7 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
     public int deleteByDoc(long docId) {
         List<Long> victims = new ArrayList<>();
         byChunkId.forEach((chunkId, stored) -> {
@@ -61,6 +64,7 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
     public int deleteByDocExcept(long docId, Collection<Long> keepChunkIds) {
         if (keepChunkIds == null || keepChunkIds.isEmpty()) {
             return deleteByDoc(docId);
@@ -76,6 +80,7 @@ public class InMemoryVectorStore implements KbVectorStore {
     }
 
     @Override
+    /** {@inheritDoc} */
     public List<KbVectorHit> search(KbVectorQuery query) {
         if (query == null) {
             return List.of();

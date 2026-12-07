@@ -25,14 +25,26 @@ import java.util.List;
  * 所以它是知识库的第一个试点格式——同样的切片算法在 md 上先验证，再去啃 PDF。
  */
 @Component
+    /**
+     * <p>Markdown 解析：手写状态机（围栏代码块 / ATX 标题 / setext 标题 / 表格 / 图片 / 列表 / 引用）。</p>
+     * <p>为什么不用一串正则：代码块里可能有"看起来像标题"的行，正则逐条应用会把代码切断；
+     * 状态机保证"在代码块里一律不当标题"。表格按 GFM 规则补齐列数，短行补空、长行截断。</p>
+     */
 public class MarkdownDocumentParser implements DocumentParser {
 
     @Override
+    /** {@inheritDoc} */
     public DocumentFormat format() {
         return DocumentFormat.MARKDOWN;
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 本格式的实现要点：解码 → 规范化 → 手写状态机扫描（围栏代码块内不识别标题）。
+     * <p>标题层级取 ATX 的井号数或 setext 的 1/2 级；表格按 GFM 补齐列数；
+     * 全文没有标题时补 {@link ParseWarning.Code#NO_HEADINGS}。</p>
+     */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();
         TextDecoder.Decoded decoded = TextDecoder.decode(source.bytes());

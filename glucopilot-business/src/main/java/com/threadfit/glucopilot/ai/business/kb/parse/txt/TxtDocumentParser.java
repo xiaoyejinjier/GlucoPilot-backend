@@ -28,17 +28,29 @@ import java.util.List;
  * 人工一次操作，比让模型在每次检索时都被错误面包屑误导便宜得多。
  */
 @Component
+    /**
+     * <p>纯文本解析：判编码 → 规范化换行与空白 → 按空行分段。</p>
+     * <p>默认不做标题启发式：txt 没有结构信号，猜出来的标题会污染面包屑；
+     * 只在"全文没有任何空行分段"时才退化成整篇一段。</p>
+     */
 public class TxtDocumentParser implements DocumentParser {
 
     /** 判定"二进制文件被误传"的控制字符占比阈值。 */
     private static final double BINARY_CONTROL_RATIO = 0.05;
 
     @Override
+    /** {@inheritDoc} */
     public DocumentFormat format() {
         return DocumentFormat.TXT;
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 本格式的实现要点：严格解码（UTF-8 → GBK → 报错）→ 规范化 → 按空行分段。
+     * <p>刻意不做标题启发式：纯文本没有结构信号，猜出来的标题会污染面包屑；
+     * 二进制特征（NUL 或大量控制字符）直接判 {@link ParseFailureCode#CORRUPTED}。</p>
+     */
     public ParsedDocument parse(ParseSource source) {
         long started = System.currentTimeMillis();
         TextDecoder.Decoded decoded = TextDecoder.decode(source.bytes());

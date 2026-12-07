@@ -24,6 +24,11 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>从对象存储读原文：先取大小做上限校验，再取字节。</p>
+     * <p>先问大小再取内容，是为了在 30MB 上限之外拦住"声明很小、实际很大"的文件——
+     * 一次性把大文件读进堆里对生产是致命的。</p>
+     */
 public class StorageKbDocumentSource implements KbDocumentSource {
 
     private static final Logger LOG = LoggerFactory.getLogger(StorageKbDocumentSource.class);
@@ -31,6 +36,7 @@ public class StorageKbDocumentSource implements KbDocumentSource {
     private final ObjectStorageService objectStorageService;
 
     @Override
+    /** {@inheritDoc} */
     public byte[] load(KbDocVersion version) {
         String key = version.getStorageKey();
         if (key == null || key.isBlank()) {

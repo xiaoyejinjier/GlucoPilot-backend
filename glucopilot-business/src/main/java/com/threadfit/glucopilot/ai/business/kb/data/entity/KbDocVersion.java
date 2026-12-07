@@ -25,6 +25,13 @@ import lombok.Data;
  */
 @Data
 @TableName("kb_doc_version")
+    /**
+     * <p>文档的某一版：原文位置、内容指纹、审阅状态、时间窗、解析结果与统计。</p>
+     * <p>三个"版本号"不要混用：{@code doc_version} 对外展示与引用；{@code parsed_revision}
+     * 是块级编辑的乐观锁；{@code blocks_json} 是解析+修订后的块序列（派生物，可由原文重建）。</p>
+     * <p>状态机 {@code DRAFT → IN_REVIEW → PUBLISHED → ARCHIVED}，流转全部走条件 UPDATE
+     * （带旧状态谓词），靠影响行数判断是否抢到。</p>
+     */
 public class KbDocVersion {
 
     @TableId(type = IdType.AUTO)

@@ -43,6 +43,12 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+    /**
+     * <p>展开证据：把"上一轮检索到过的一块"取回全文。</p>
+     * <p>安全边界是本类的存在理由：只允许取本会话最近一次检索的 {@code selected_ids} 里的块，
+     * 否则就成了"按 chunkId 遍历整个知识库"的后门。回源还要再校验一次"已发布且在有效期内"，
+     * 防止当初可检索、现在已下架。</p>
+     */
 public class KbEvidenceServiceImpl implements KbEvidenceService {
 
     /** 引用串长度上限：检索结果的 citation 一般 < 80 字，留足余量。 */
@@ -57,6 +63,7 @@ public class KbEvidenceServiceImpl implements KbEvidenceService {
     private final JsonUtils jsonUtils;
 
     @Override
+    /** {@inheritDoc} */
     public KbEvidenceView open(Long userId, Long sessionId, Long chunkId, String citation) {
         if (userId == null || sessionId == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "缺少会话信息，无法展开引用原文");

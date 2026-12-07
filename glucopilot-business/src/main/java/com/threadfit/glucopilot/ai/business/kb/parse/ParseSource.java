@@ -21,6 +21,9 @@ public record ParseSource(byte[] bytes, String fileName, String mediaType) {
         }
     }
 
+    /**
+     * 原始字节数，用于体积上限校验。
+     */
     public long sizeBytes() {
         return bytes.length;
     }

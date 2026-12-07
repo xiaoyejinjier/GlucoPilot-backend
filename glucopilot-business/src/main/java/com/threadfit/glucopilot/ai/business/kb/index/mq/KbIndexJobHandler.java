@@ -11,6 +11,7 @@ import com.threadfit.glucopilot.common.mq.job.JobTypes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import lombok.RequiredArgsConstructor;
@@ -31,6 +32,7 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
+@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 public class KbIndexJobHandler implements JobHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexJobHandler.class);

@@ -23,6 +23,7 @@ import com.threadfit.glucopilot.ai.business.kb.parse.ParserRegistry;
 import com.threadfit.glucopilot.ai.business.kb.parse.markdown.MarkdownDocumentParser;
 import com.threadfit.glucopilot.ai.business.kb.parse.txt.TxtDocumentParser;
 import com.threadfit.glucopilot.ai.business.kb.vector.InMemoryVectorStore;
+import com.threadfit.glucopilot.ai.business.kb.vector.KbVectorStore;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.audit.OpsAuditRecorder;
 import com.threadfit.glucopilot.common.exception.BizException;
@@ -32,6 +33,7 @@ import com.threadfit.glucopilot.file.vo.FileVos;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -128,7 +130,9 @@ class KbDocumentFlowTest {
         service = new KbDocumentServiceImpl(docMapper, versionMapper, taskMapper, termMapper,
                 new ParserRegistry(parsers), new KbBlockCodec(),
                 new BlockEditValidator(new MedicalTextGuard()), new SectionChunker(),
-                new FakeDocumentSource(bytes), storage, new InMemoryVectorStore(), indexJobs, audit,
+                new FakeDocumentSource(bytes), storage,
+                new StaticListableBeanFactory(java.util.Map.of("kbVectorStore", new InMemoryVectorStore()))
+                        .getBeanProvider(KbVectorStore.class), indexJobs, audit,
                 new KbReviewerGuard(jdbc));
 
         // 索引任务运营面：与管道分开装配，复用的只有 mappers 与派发口

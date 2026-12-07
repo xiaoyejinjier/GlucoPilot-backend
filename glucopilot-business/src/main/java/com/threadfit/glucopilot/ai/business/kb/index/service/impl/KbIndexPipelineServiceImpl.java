@@ -26,6 +26,7 @@ import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -59,6 +60,8 @@ import lombok.RequiredArgsConstructor;
  */
 @Service
 @RequiredArgsConstructor
+// 管道与向量、embedding 使用同一总开关，关闭时不强制装配可选依赖。
+@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexPipelineServiceImpl.class);

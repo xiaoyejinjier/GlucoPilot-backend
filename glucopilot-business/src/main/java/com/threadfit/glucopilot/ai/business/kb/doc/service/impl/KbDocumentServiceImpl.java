@@ -37,6 +37,7 @@ import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.file.storage.ObjectStorageService;
 import com.threadfit.glucopilot.file.vo.FileVos;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -124,7 +125,8 @@ public class KbDocumentServiceImpl implements KbDocumentService {
 
     private final ObjectStorageService objectStorage;
 
-    private final KbVectorStore vectorStore;
+    /** 知识库关闭时没有向量存储；文档管理仍可用，下架清理按实际装配结果执行。 */
+    private final ObjectProvider<KbVectorStore> vectorStoreProvider;
 
     private final KbIndexJobs indexJobs;
 
@@ -540,13 +542,19 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         if (versionMapper.markArchived(version.getId(), LocalDateTime.now()) == 0) {
             throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
         }
-        boolean purged = true;
-        try {
-            // 先把检索面摘掉，再让状态生效失败也没关系：状态错了能重下架，向量留着就是"已下架还能被查到"
-            vectorStore.deleteByDoc(docId);
-        } catch (RuntimeException e) {
-            purged = false;
-            log.warn("下架后清理向量失败，需人工重试 docId={} version={}", docId, docVersion, e);
+        boolean purged = false;
+        KbVectorStore vectorStore = vectorStoreProvider.getIfAvailable();
+        if (vectorStore != null) {
+            try {
+                // 状态已下架后再清理向量；检索侧仍需回源校验，清理失败不能恢复已下架内容。
+                vectorStore.deleteByDoc(docId);
+                purged = true;
+            } catch (RuntimeException e) {
+                log.warn("下架后清理向量失败，需人工重试 docId={} version={}", docId, docVersion, e);
+            }
+        } else {
+            // 没有向量后端不等于清理成功，审计中保留 vectorPurged=false。
+            log.info("知识库向量后端未启用，跳过下架向量清理 docId={} version={}", docId, docVersion);
         }
         audit.record("kb", "kb_version_archive", "下架知识库文档", "kb_doc_version", version.getId(),
                 "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"vectorPurged\":" + purged + "}");

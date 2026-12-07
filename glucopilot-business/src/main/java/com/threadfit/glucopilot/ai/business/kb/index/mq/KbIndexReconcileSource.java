@@ -5,6 +5,7 @@ import com.threadfit.glucopilot.common.mq.job.JobEnvelope;
 import com.threadfit.glucopilot.common.mq.job.JobReconcileSource;
 import com.threadfit.glucopilot.common.mq.job.JobTypes;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,8 @@ import java.util.List;
  */
 @Component
 @RequiredArgsConstructor
+// 关闭知识库时保留待办任务，不扫描、不重新投递索引消息。
+@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 public class KbIndexReconcileSource implements JobReconcileSource {
 
     private final KbIndexTaskMapper taskMapper;

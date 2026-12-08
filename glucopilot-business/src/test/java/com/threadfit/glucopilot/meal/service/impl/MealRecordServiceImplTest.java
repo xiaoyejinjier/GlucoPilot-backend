@@ -13,6 +13,8 @@ import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
 import com.threadfit.glucopilot.food.service.FoodService;
 import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
 import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
+import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
+import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
 import com.threadfit.glucopilot.meal.dto.MealDtos;
 import com.threadfit.glucopilot.meal.entity.MealFoodItem;
 import com.threadfit.glucopilot.meal.entity.MealRecord;
@@ -71,6 +73,8 @@ class MealRecordServiceImplTest {
     private MealAnalysisGenerator analysisGenerator;
     @Mock
     private GlucoseRecordService glucoseRecordService;
+    @Mock
+    private CookAdjustRuleService cookAdjustRuleService;
     @Mock
     private PlatformTransactionManager transactionManager;
 
@@ -701,6 +705,44 @@ class MealRecordServiceImplTest {
     }
 
     @Test
+    void listDayAttributionTreatsUnresolvedItemsAsInsufficient() {
+        // 与预览链路同口径：3 项里 2 项未命中库 → 信息不足，不能输出「未发现明确风险」
+        MealRecord row = record(1L, "breakfast");
+        MealFoodItem unresolved1 = item(1L, "自定义菜");
+        unresolved1.setTagCodes("");
+        unresolved1.setLibraryStatus("UNRESOLVED");
+        MealFoodItem unresolved2 = item(1L, "家常菜");
+        unresolved2.setTagCodes("");
+        unresolved2.setLibraryStatus("UNRESOLVED");
+        MealFoodItem fiber = item(1L, "豆腐");
+        fiber.setTagCodes("FIBER");
+        fiber.setLibraryStatus("AVAILABLE");
+        when(mealRecordMapper.selectList(any())).thenReturn(List.of(row));
+        when(mealFoodItemMapper.selectList(any())).thenReturn(List.of(unresolved1, unresolved2, fiber));
+        when(glucoseRecordService.listRange(USER_ID, DATE, DATE)).thenReturn(List.of());
+
+        MealVos.MealDetail meal = service.listDay(USER_ID, DATE).getMeals().getFirst();
+
+        assertEquals(MealTagAttribution.LEVEL_INSUFFICIENT, meal.getAttribution().getLevel());
+        assertTrue(meal.getAttribution().getDrivers().isEmpty());
+    }
+
+    @Test
+    void listDayAttributionIgnoresHistoricalRowsWithoutTagSnapshot() {
+        // 历史行 tag_codes=null（未打标）：不回填、不重算，按信息不足处理
+        MealRecord row = record(1L, "breakfast");
+        MealFoodItem historical = item(1L, "米饭");
+        when(mealRecordMapper.selectList(any())).thenReturn(List.of(row));
+        when(mealFoodItemMapper.selectList(any())).thenReturn(List.of(historical));
+        when(glucoseRecordService.listRange(USER_ID, DATE, DATE)).thenReturn(List.of());
+
+        MealVos.MealDetail meal = service.listDay(USER_ID, DATE).getMeals().getFirst();
+
+        assertEquals(MealTagAttribution.LEVEL_INSUFFICIENT, meal.getAttribution().getLevel());
+        assertTrue(meal.getItems().getFirst().getTags().isEmpty());
+    }
+
+    @Test
     void listDayBuildsGlucoseContextFromBeforeAndAfterNodes() {
         MealRecord row = record(1L, "breakfast");
         when(mealRecordMapper.selectList(any())).thenReturn(List.of(row));
@@ -821,6 +863,94 @@ class MealRecordServiceImplTest {
         assertEquals("SEASONING", saved.getItemRole());
         assertEquals("炒", saved.getCookMethod());
     }
+    @Test
+    void persistsDerivedTagSnapshotWithoutAnalysisSnapshot() {
+        stubCreate();
+        ItemInput resolved = input("米饭");
+        resolved.setTagCodes(java.util.List.of("REFINED_CARB", "FIBER"));
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("breakfast", null, null, List.of(clientItem("米饭"))));
+
+        // 手工记餐没有识别快照，标签仍必须落快照，否则详情侧恒判「信息不足」
+        assertEquals("REFINED_CARB,FIBER", captureSingleItem().getTagCodes());
+    }
+
+    @Test
+    void persistsEmptyTagSnapshotWhenDerivedListIsEmpty() {
+        stubCreate();
+        ItemInput resolved = input("米饭");
+        resolved.setTagCodes(List.of());
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("breakfast", null, null, List.of(clientItem("米饭"))));
+
+        // 空串与 null 语义不同：空串=已打标但无标签（可判「无明确风险」），null=历史未打标
+        assertEquals("", captureSingleItem().getTagCodes());
+    }
+
+    @Test
+    void persistsIngredientKeyAlongWithTagSnapshot() {
+        stubCreate();
+        ItemInput resolved = input("米饭");
+        resolved.setLibraryFoodId(77L);
+        resolved.setNutritionSource("LIBRARY");
+        resolved.setCategoryCode(1);
+        resolved.setTagCodes(List.of("REFINED_CARB"));
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("breakfast", null, null, List.of(clientItem("米饭"))));
+
+        MealFoodItem saved = captureSingleItem();
+        assertEquals("REFINED_CARB", saved.getTagCodes());
+        // 与 MealAnalysisTxWriterTest#ingredientKeyUsesSharedConvention 保持同一字面量，防两处口径分叉
+        assertEquals("F:77", saved.getIngredientKey());
+    }
+
+    @Test
+    void leavesIngredientKeyNullForAiEstimatedDraftItem() {
+        stubCreate();
+        ItemInput resolved = input("自制炖菜");
+        resolved.setLibraryFoodId(88L);
+        resolved.setNutritionSource("AI_ESTIMATE");
+        resolved.setTagCodes(List.of());
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("breakfast", null, null, List.of(clientItem("自制炖菜"))));
+
+        assertNull(captureSingleItem().getIngredientKey());
+    }
+
+    @Test
+    void leavesIngredientKeyNullForUnmatchedAiEstimateItem() {
+        stubCreate();
+        // 真实形态：库未命中的 AI 草稿行没有 libraryFoodId，必须仍被判为草稿而不落 N: 兜底键
+        ItemInput resolved = input("米粉");
+        resolved.setCategoryCode(1);
+        resolved.setNutritionSource("AI_ESTIMATE");
+        resolved.setTagCodes(List.of("REFINED_CARB"));
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("dinner", null, null, List.of(clientItem("米粉"))));
+
+        assertNull(captureSingleItem().getIngredientKey());
+        assertEquals("REFINED_CARB", captureSingleItem().getTagCodes());
+    }
+
+    @Test
+    void ingredientKeyFallsBackToNormalizedNameWhenLibraryMissed() {
+        stubCreate();
+        ItemInput resolved = input("西红柿");
+        resolved.setCategoryCode(2);
+        resolved.setTagCodes(List.of());
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(resolved));
+
+        service.save(USER_ID, saveRequest("breakfast", null, null, List.of(clientItem("西红柿"))));
+
+        assertTrue(captureSingleItem().getIngredientKey().startsWith("N:"));
+        assertTrue(captureSingleItem().getIngredientKey().endsWith("#2"));
+    }
+
     private MealFoodItem captureSingleItem() {
         ArgumentCaptor<MealFoodItem> captor = ArgumentCaptor.forClass(MealFoodItem.class);
         verify(mealFoodItemMapper).insert(captor.capture());

@@ -1,5 +1,19 @@
 # API 契约
 
+## 2026-12-08 餐食两层营养展示（食材营养卡 + 菜品成分）
+
+- **只增字段**：`POST /api/v1/meal-analysis` 与 `GET /api/v1/meal-records?recordDate=` 的每餐对象新增 `composition`；既有 `items[]`、`carbsG`、`caloriesKcal`、`analysis`、`attribution`、`warnings`、`needsConfirmation` 语义不变。
+- **`composition` 结构**：
+  - `ingredientCards[]`：第一层，食材属性，每 100g，同食材只出现一次。字段 `key`（优先 `ingredient_key`，AI 估算行退化为 `N:名称#分类`）、`foodName`、`categoryCode`、`carbsPer100g`、`caloriesPer100g`、`giValue`、`nutritionSource`、`libraryStatus`、`tagCodes`、`tags`；不含菜名与克重。
+  - `dishes[]`：第二层，按 `dish_name` 归组。字段 `dishKey`、`dishName`、`cookMethod`、`ingredients[]`（`foodName`、`role`、`weightG`、`carbsG`、`caloriesKcal`、`carbsPer100g`、`caloriesPer100g`、`ingredientKey`）、`totals`、`oil`、`estimatedTotals`、`dilutedByWater`、`note`、`partial`。
+  - 整餐级：`estimatedCarbsG`、`estimatedCaloriesKcal`、`partial`、`adjustRuleVersion`、`note`。
+- **口径**：`totals` 只累加食材；`oil` 为按做法估算的烹调油（`type=COOKING_OIL`、`estimated=true`、碳水 0）；`estimatedTotals` 只把油计入 `caloriesKcal`，`weightG` 仍只算食材；已保存的 `meal_record.carbs_g` / `meal_food_item.carbs_g|calories_kcal` 不因油改变。
+- **做法规则**：迁移 `V129__meal_composition.sql` 新增 `meal_cook_adjust_rule`（炒 8g、煎 6g、炸 12g、烤 3g；蒸/煮/炖只提示含水）；规则表不可用时后端回退内置默认表，接口不失败。
+- **识别去重**：改为「食物名 + 菜品名」去重；同一道菜内同食材只留一条，不同菜品用到同一食材分别保留（`鸡蛋羹` 的鸡蛋与 `韭菜鸡蛋` 的鸡蛋各一条）。prompt 同步调整。
+- **每 100g 快照**：`meal_food_item` 新增 `carbs_per_100g` / `calories_per_100g`；历史行为 `NULL`，读路径按 `carbs_g/weight_g×100` 反算。
+- **边界**：`composition` 只服务展示，不参与适食判定；`dilutedByWater` 只给提示不给水量克数；同名菜品会合并（无 occurrence 标识）。
+- **`foodsText` 去重**：同一食材可跨菜品出现（鸡蛋 → 鸡蛋羹 + 韭菜鸡蛋），保存简述按 foodName 去重，避免历史列表重复展示；缺省兜底同样去重。
+
 ## 2026-12-07 多体征与血糖按设备切换（合入独立仓）
 
 - **主页不变**：记录页九时段仍只读 `glucose_record`（全设备最后一次成功同步覆盖写入）；不改 `(user_id, record_date, node_code)` 唯一键。
@@ -8,8 +22,8 @@
   - `deviceId` 有值：从该设备当日快照按 `node_code` 取最新一条；无样本 `nodes=[]`；所选设备不在可选列表时回退最新汇览。
   - 返回 `{ date, selectedDeviceId, source: LATEST|DEVICE_SYNC, deviceOptions:[{ deviceId, deviceName, deviceCategory }], nodes:[{ nodeCode, glucoseValue, recordedAt }], overview:{ completed, avg } }`。
 - **扩展**：`GET /api/v1/glucose-records/summary` 增加可选 `deviceId`；有值时周曲线实测点/相关日历热力中的实测部分按该设备 `device_sync_sample` 聚合；正餐/预测仍走原 meal 逻辑；空则行为与现网一致。
-- **索引**：迁移 `V123__device_sync_sample_user_device_time_idx.sql` 增加 `(user_id, device_id, recorded_at)`。
-- **新表**：`health_vital_record`、`device_sync_vital_sample`；迁移 `V122__health_vital_and_sync_sample.sql`。
+- **索引**：迁移 `V125__device_sync_sample_user_device_time_idx.sql` 增加 `(user_id, device_id, recorded_at)`。
+- **新表**：`health_vital_record`、`device_sync_vital_sample`；迁移 `V124__health_vital_and_sync_sample.sql`。
 - **metricType 闭集**：`BP` / `HR` / `SPO2` / `WEIGHT` / `SLEEP`。
 - **主源规则**：同用户同 `record_date` 同 `metricType` 取「更新且字段完整」一条为 `isPrimary=true`；备源保留在按设备明细中。
 - **C 端只读**：
@@ -1310,3 +1324,29 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 - 生日校验：只接受标准 `YYYY-MM` / `YYYY-MM-DD`；下限 `1900-01-01`，上限 `Asia/Shanghai` 当天且含当天；不存在的日期（02-30、非闰年 02-29）、越界与未来日期返回 `BIZ_REJECTED`，文案分别为「请输入正确的日期」「出生日期不能晚于今天」。
 - 已知限制与边界：管理端 `AdminUserService` 已改为按生日派生年龄（与 C 端同源），仅「无生日」用户仍回退库中存量 `age`，跨年后未再保存会有偏差；AI 工具 `HealthProfileTools` 不暴露生日、精度、血型、居住地、职业，保留 `age` 时使用派生值。
 - 前端：个人信息页只保留头像、昵称、出生年月、只读年龄、电话、个性签名，生日改走 PATCH，不再调用全量 PUT；新增 `pages/health-edit` 承载健康字段与性别（性别属 profile 域，走 `PATCH /api/v1/users/me/profile`）；`pages/health-archive` 改为只读看板，移除血糖与小结模块，并合并医院病例列表（ALL/MINI/HOSPITAL 筛选）。
+
+## 餐食成分标签归因（V122 / V123，2026-12-07）
+
+**GL 下线（只停填，不删字段）**
+
+- `POST /api/v1/meal-suitability/preview` 与餐次详情中的 `items[]` 仍保留 `per100gGl`、`giSource`、`giReliability` 三个字段，但**恒为 `null`**；`giValue` 保留（历史快照只读）。判定不再使用 GL：`V123` 停用 `2026.11.1` 版本全部 GL 规则。
+- 适食规则新增 `metric=TAG`：按 `food_suitability_rule.tag_code` 与明细 `tagCodes` 匹配，档位由标签决定；`chk_fsr_metric` 已扩展 `TAG`。当前启用版本 `2026.12.1`（`ADDED_SUGAR→HIGH`、`REFINED_CARB/HIGH_STARCH_VEG/FRIED→MODERATE`、`FIBER→LOW`，`HIGH_FAT_PROTEIN` 不参与定档）。
+- `resolveRuleVersion`：请求的 `ruleVersion` 存在但规则已全部停用（如 `2026.11.1`）时**回退到最新启用版本**，不再抛错；版本完全不存在仍返回 `BIZ_REJECTED`「规则版本不存在」。
+- `missingFields` 取值收敛为「食品库未匹配」「每100g碳水」，**不再标记 `GI`**（GL 下线后 GI 不参与任何规则）。
+
+**成分属性标签（服务端唯一权威）**
+
+- `MealAnalysisDtos.Item`（`POST /api/v1/meal-analysis`）新增 `tagCodes[]`、`tagLabels[]`；`tagLabels` 与 `tagCodes` 同序，供前端直接展示。
+- preview 响应 `items[]` 新增 `tagCodes[]`、`tagLabels[]`；详情响应 `items[]` 新增 `tags[]`。
+- 标签只能由服务端派生（库命中 `food_tag_rel` → `food_alias` 别名 → 品类/做法规则兜底），**模型与客户端提交的标签一律被覆盖**。可取值：`ADDED_SUGAR|REFINED_CARB|HIGH_STARCH_VEG|FRIED|HIGH_FAT_PROTEIN|FIBER`。
+
+**归因（attribution）**
+
+- preview 响应与餐次详情新增顶层 `attribution{level, copyKey, drivers[]}`；`level ∈ CLEAR_RISK|NO_CLEAR_RISK|INSUFFICIENT`，`drivers[]` 为 `{tagCode, tagName, foodNames[]}`，按归因优先级排序。
+- `INSUFFICIENT` 为第三态，**不得当作「无风险」使用**：当超过一半明细未命中食品库（或历史行 `tag_codes` 为 `null`）时返回该态。历史餐次不重算、不回填。
+- 预览与详情两条链路的 `libraryMatched` 口径一致：`tagCodes != null && libraryStatus != UNRESOLVED`。
+
+**克重可选**
+
+- 识别与保存均允许 `weightG` 为空：为空时不计入整餐碳水/热量合计，前端展示「克重未填」；识别告警改为「未识别到重量，可手动补充」。
+- 非空但不在 `(0, 5000]` 的克重仍为非法输入，前端阻止保存。

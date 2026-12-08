@@ -9,7 +9,8 @@ import java.util.List;
 
 /**
  * 适食分析 DTO。
- * <p>判定主指标为 per100gGL（每 100g 升糖负荷 = GI × 每100g碳水 / 100，食物固有属性）；
+ * <p>判定指标为<b>成分属性标签</b>（{@code metric=TAG}，食物固有属性）；per100gGL 已于 2026-12-07 下线，
+ * 相关字段 {@code per100gGl / giSource / giReliability} 只停填不删除，恒为 null。
  * 2026-11-27 起份量彻底退出判定：单项只看「该不该吃」，整餐取最差一档（worst-of）。
  */
 public final class MealSuitabilityDtos {
@@ -21,7 +22,7 @@ public final class MealSuitabilityDtos {
     /** GI 可信度：客户端值与库值差异过大时置 LOW，提示“结果仅供参考” */
     public static final String GI_RELIABILITY_LOW = "LOW";
 
-    /** 重点关注原因：单项本身 per100gGL 偏高（份量口径已下线，只剩这一种原因） */
+    /** 重点关注原因：单项标签命中高风险标签（份量口径已下线，只剩这一种原因） */
     public static final String FOCUS_INTRINSIC = "INTRINSIC";
 
     private MealSuitabilityDtos() {
@@ -48,6 +49,8 @@ public final class MealSuitabilityDtos {
         private BigDecimal giValue;
         /** 每 100g 碳水 g；仅由 resolver 从营养库回填，判定只用库值 */
         private BigDecimal carbsPer100g;
+        /** 每 100g 热量 kcal；展示用快照，仅由 resolver 从营养库回填，不参与判定 */
+        private BigDecimal caloriesPer100g;
         /** 每 100g 升糖负荷 = giValue × carbsPer100g / 100；库未命中或缺字段时为 null */
         private BigDecimal per100gGl;
         /** GI 来源 CLIENT|LIBRARY，由 resolver 填充 */
@@ -76,6 +79,8 @@ public final class MealSuitabilityDtos {
         private String role;
         /** 烹饪方式，仅展示用，不参与判定。 */
         private String cookMethod;
+        /** 成分属性标签编码列表（服务端派生，客户端/模型不能提交）；空=属性未知 */
+        private List<String> tagCodes;
     }
 
     /** 引擎输出：单个食物项的判定结果。 */
@@ -111,6 +116,8 @@ public final class MealSuitabilityDtos {
         private String libraryStatus;
         /** 归一化后的营养来源 LIBRARY|AI_ESTIMATE|MANUAL|UNKNOWN，由响应组装层回填 */
         private String nutritionSource;
+        /** 成分属性标签编码列表（透传自归一化结果） */
+        private List<String> tagCodes;
     }
 
     /** 重点关注项（单项 HIGH 的标记，只标注元凶，不改整餐档位）。 */
@@ -184,6 +191,10 @@ public final class MealSuitabilityDtos {
         private String libraryStatus;
         /** 归一化后的营养来源 LIBRARY|AI_ESTIMATE|MANUAL|UNKNOWN */
         private String nutritionSource;
+        /** 成分属性标签编码列表 */
+        private List<String> tagCodes;
+        /** 成分属性标签展示名列表（与 tagCodes 同序） */
+        private List<String> tagLabels;
     }
 
     /** 预览响应：整餐。 */
@@ -199,7 +210,26 @@ public final class MealSuitabilityDtos {
         /** 重点关注项列表（单项 HIGH 的标记） */
         private List<FocusItem> focusItems;
         private List<PreviewItem> items;
+        /** 统计页归因（attribution）输出；与 tier 并存，互不覆盖 */
+        private Attribution attribution;
         /** 免责声明（定稿待法务/营养师双签） */
         private String disclaimer;
+    }
+
+    /** 统计页血糖归因（attribution）输出。 */
+    @Data
+    public static class Attribution {
+        /** CLEAR_RISK | NO_CLEAR_RISK | INSUFFICIENT */
+        private String level;
+        private List<AttributionDriver> drivers;
+        private String copyKey;
+    }
+
+    /** 归因驱动成分。 */
+    @Data
+    public static class AttributionDriver {
+        private String tagCode;
+        private String tagName;
+        private List<String> foodNames;
     }
 }

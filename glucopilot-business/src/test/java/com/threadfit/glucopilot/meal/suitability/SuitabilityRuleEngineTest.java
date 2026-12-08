@@ -247,6 +247,24 @@ class SuitabilityRuleEngineTest {
         assertNull(evaluation.getWorstRuleCode());
     }
 
+    @Test
+    void tagMetricMatchesByTagCode() {
+        // TAG 分支：tagCodes 包含 rule.tagCode 即命中；无标签或标签不匹配 → UNKNOWN
+        var items = List.of(
+                tagItem("奶茶", "ADDED_SUGAR"),
+                tagItem("白米饭", "REFINED_CARB"),
+                tagItem("清炒西兰花", "FIBER"),
+                tagItem("未打标菜"));
+        MealSuitabilityDtos.Evaluation evaluation = engine.evaluate(tagRules(), items);
+
+        assertEquals("HIGH", evaluation.getItems().get(0).getTier());
+        assertEquals("MODERATE", evaluation.getItems().get(1).getTier());
+        assertEquals("LOW", evaluation.getItems().get(2).getTier());
+        assertEquals(SuitabilityRuleEngine.TIER_UNKNOWN, evaluation.getItems().get(3).getTier());
+        // 整餐 worst-of = HIGH
+        assertEquals("HIGH", evaluation.getOverallTier());
+    }
+
     // ===== 测试数据（与 V94 种子同值） =====
 
     /** V94 新版本规则：三档边界重叠由 priority 消解（MODERATE=10 &lt; LOW=20 &lt; HIGH=30）。 */
@@ -276,6 +294,33 @@ class SuitabilityRuleEngineTest {
         item.setFoodName(foodName);
         item.setPer100gGl(per100gGl == null ? null : new BigDecimal(per100gGl));
         item.setCarbsG(carbsG == null ? null : new BigDecimal(carbsG));
+        return item;
+    }
+
+    private static List<FoodSuitabilityRule> tagRules() {
+        return List.of(
+                tagRule("TAG_ITEM_ADDED_SUGAR", "ADDED_SUGAR", "HIGH", 10),
+                tagRule("TAG_ITEM_REFINED_CARB", "REFINED_CARB", "MODERATE", 20),
+                tagRule("TAG_ITEM_FIBER", "FIBER", "LOW", 30));
+    }
+
+    private static FoodSuitabilityRule tagRule(String code, String tagCode, String tier, int priority) {
+        FoodSuitabilityRule rule = new FoodSuitabilityRule();
+        rule.setRuleCode(code);
+        rule.setMetric("TAG");
+        rule.setScope("ITEM");
+        rule.setTagCode(tagCode);
+        rule.setTier(tier);
+        rule.setPriority(priority);
+        rule.setRuleVersion("2026.12.1");
+        rule.setIsEnabled(1);
+        return rule;
+    }
+
+    private static MealSuitabilityDtos.ItemInput tagItem(String foodName, String... tagCodes) {
+        MealSuitabilityDtos.ItemInput item = new MealSuitabilityDtos.ItemInput();
+        item.setFoodName(foodName);
+        item.setTagCodes(List.of(tagCodes));
         return item;
     }
 }

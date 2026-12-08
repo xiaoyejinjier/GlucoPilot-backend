@@ -38,9 +38,8 @@ class MarkdownDocumentParserTest {
 
         assertThat(doc.title()).isEqualTo("用户手册");
         assertThat(doc.headingCount()).isEqualTo(2);
-        assertThat(doc.blocks()).extracting(Block::getClass)
-                .containsExactly(Block.Heading.class, Block.Paragraph.class,
-                        Block.Heading.class, Block.Paragraph.class);
+        assertThat(doc.blocks()).extracting(block -> block.getClass().getSimpleName())
+                .containsExactly("Heading", "Paragraph", "Heading", "Paragraph");
     }
 
     @Test

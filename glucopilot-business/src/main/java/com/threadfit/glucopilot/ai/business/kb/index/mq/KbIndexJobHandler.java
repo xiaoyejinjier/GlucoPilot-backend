@@ -31,6 +31,7 @@ import lombok.RequiredArgsConstructor;
  * {@link KbIndexResult#outcome()} 统一给出，这里不重复判断。
  */
 @Component
+@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 public class KbIndexJobHandler implements JobHandler {

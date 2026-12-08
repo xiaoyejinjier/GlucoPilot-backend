@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.meal.suitability.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
 import com.threadfit.glucopilot.meal.service.MealNutritionResolver;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos;
 import com.threadfit.glucopilot.meal.suitability.engine.AdviceResolver;
@@ -70,20 +71,35 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
         return toResponse(evaluation, items, ruleVersion, rules, config);
     }
 
-    /** 校验请求版本可用；未指定时取最新启用版本。 */
+    /**
+     * 校验请求版本可用；未指定时取最新启用版本。
+     * <p>该版本<b>存在但规则已全部停用</b>（如 V123 停用 {@code 2026.11.1} 的 GL 规则）时回退到最新启用版本，
+     * 不抛错——历史餐次回看会带旧版本号，不能因此打不开。版本根本不存在（客户端笔误）仍按非法参数拒绝，
+     * 避免静默吞掉契约错误。
+     */
     private String resolveRuleVersion(String requestedVersion, List<FoodSuitabilityRule> enabledRules) {
-        if (requestedVersion != null && !requestedVersion.isBlank()) {
-            boolean exists = enabledRules.stream()
-                    .anyMatch(rule -> requestedVersion.equals(rule.getRuleVersion()));
-            if (!exists) {
-                throw new BizException(ErrorCode.BIZ_REJECTED, "规则版本不存在或未启用：" + requestedVersion);
-            }
-            return requestedVersion;
-        }
-        return enabledRules.stream()
+        // 注意：版本号按字符串序取最大，依赖「YYYY.MM.N 且月/序号不省略前导位」的既有约定。
+        // 若将来出现 2026.9.1 这类缺位的版本号，字符串序会把它排在 2026.10.1 之后而被忽略，
+        // 届时需改排序键（见方案 §11.8 A-2，第二阶段处理），本轮不动。
+        String latest = enabledRules.stream()
                 .map(FoodSuitabilityRule::getRuleVersion)
                 .max(String::compareTo)
                 .orElseThrow(() -> new BizException(ErrorCode.BIZ_REJECTED, "暂无启用的适食规则"));
+        if (requestedVersion == null || requestedVersion.isBlank()) {
+            return latest;
+        }
+        boolean enabled = enabledRules.stream()
+                .anyMatch(rule -> requestedVersion.equals(rule.getRuleVersion()));
+        if (enabled) {
+            return requestedVersion;
+        }
+        Long exists = ruleMapper.selectCount(
+                Wrappers.<FoodSuitabilityRule>lambdaQuery()
+                        .eq(FoodSuitabilityRule::getRuleVersion, requestedVersion));
+        if (exists != null && exists > 0) {
+            return latest;
+        }
+        throw new BizException(ErrorCode.BIZ_REJECTED, "规则版本不存在：" + requestedVersion);
     }
 
     /**
@@ -116,6 +132,7 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
                 result.setCarbsG(normalized.getCarbsG());
                 result.setLibraryStatus(normalized.getLibraryStatus());
                 result.setNutritionSource(normalized.getNutritionSource());
+                result.setTagCodes(normalized.getTagCodes());
             }
             FoodSuitabilityRule hit = result.getRuleCode() == null ? null : ruleByCode.get(result.getRuleCode());
 
@@ -138,11 +155,48 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
             item.setCarbsG(result.getCarbsG());
             item.setLibraryStatus(result.getLibraryStatus());
             item.setNutritionSource(result.getNutritionSource());
+            item.setTagCodes(result.getTagCodes());
+            item.setTagLabels(tagLabelsOf(result.getTagCodes()));
             previewItems.add(item);
         }
         response.setItems(previewItems);
+        response.setAttribution(buildAttribution(normalizedItems));
         response.setDisclaimer(DISCLAIMER);
         return response;
+    }
+
+    /** 归因（attribution）：与 tier 并存，只服务统计页，不覆盖适食结论。 */
+    private MealSuitabilityDtos.Attribution buildAttribution(List<MealSuitabilityDtos.ItemInput> items) {
+        List<MealTagAttribution.Input> inputs = items.stream()
+                .map(item -> new MealTagAttribution.Input(
+                        item.getFoodName(),
+                        item.getDishName(),
+                        item.getTagCodes(),
+                        // 与详情链路同一口径（契约文档同式）：既要求打过标签快照，又要求库已命中
+                        item.getTagCodes() != null && !"UNRESOLVED".equals(item.getLibraryStatus())))
+                .toList();
+        MealTagAttribution.Attribution result = MealTagAttribution.evaluate(inputs);
+
+        MealSuitabilityDtos.Attribution dto = new MealSuitabilityDtos.Attribution();
+        dto.setLevel(result.level());
+        dto.setCopyKey(result.copyKey());
+        dto.setDrivers(result.drivers().stream().map(driver -> {
+            MealSuitabilityDtos.AttributionDriver d = new MealSuitabilityDtos.AttributionDriver();
+            d.setTagCode(driver.tagCode());
+            d.setTagName(driver.tagName());
+            d.setFoodNames(driver.foodNames());
+            return d;
+        }).toList());
+        return dto;
+    }
+
+    private List<String> tagLabelsOf(List<String> tagCodes) {
+        if (tagCodes == null || tagCodes.isEmpty()) {
+            return List.of();
+        }
+        return tagCodes.stream()
+                .map(code -> MealTagAttribution.TAG_NAMES.getOrDefault(code, code))
+                .toList();
     }
 
     private List<MealSuitabilityDtos.FocusItem> focusItemsOf(MealSuitabilityDtos.Evaluation evaluation,

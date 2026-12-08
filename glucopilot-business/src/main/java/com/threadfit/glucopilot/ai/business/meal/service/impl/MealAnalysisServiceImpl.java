@@ -31,6 +31,10 @@ import java.util.List;
 import com.threadfit.glucopilot.ai.business.meal.dto.MealAnalysisDtos;
 import com.threadfit.glucopilot.ai.business.meal.service.MealAnalysisService;
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
+import com.threadfit.glucopilot.meal.attribution.service.MealTagResolver;
+import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
+import com.threadfit.glucopilot.meal.composition.MealCompositionAssembler;
+import com.threadfit.glucopilot.meal.support.IngredientKeyUtils;
 
 @Slf4j
 @Service
@@ -39,11 +43,14 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
     private final MediaFileService mediaFiles;
     private final VisionAnalyzer vision;
     private final MealFoodCatalogService catalog;
+    private final MealTagResolver tagResolver;
     /** 回显 / 溯源用的模型编码：必须走场景解析，否则记录里写的是 yaml 的模型、实际调的是后台绑定的模型。 */
     private final SceneModelResolver sceneModelResolver;
     private final JsonUtils json;
     private final IdempotencyStore idempotency;
     private final MealAnalysisSnapshotStore snapshots;
+    /** 做法调整规则（烹调油/含水提示），只服务展示。 */
+    private final CookAdjustRuleService cookAdjustRuleService;
 
     private static final SecureRandom TOKEN_RANDOM = new SecureRandom();
 
@@ -68,6 +75,11 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
                 MealAnalysisDtos.Result cached = json.fromJson(replay.json(), MealAnalysisDtos.Result.class);
                 // 旧缓存不含 needsConfirmation（或为 null），重放时无条件按明细重算，避免旧标记被固化。
                 cached.setNeedsConfirmation(needsConfirmation(cached.getItems()));
+                // 旧缓存也没有 composition：用缓存里的明细按当前规则重算，保证新旧缓存行为一致。
+                cached.setComposition(
+                        MealCompositionAssembler.assemble(
+                                toCompositionRows(cached.getItems()),
+                                cookAdjustRuleService.load()));
                 return cached;
             }
             if (claim instanceof IdempotencyStore.Claim.InFlight) {
@@ -90,29 +102,37 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
             MealAnalysisDtos.ModelResult recognized = parse(raw);
             List<MealAnalysisDtos.Item> items = new ArrayList<>();
             LinkedHashSet<String> warnings = new LinkedHashSet<>();
-            LinkedHashSet<String> names = new LinkedHashSet<>();
+            // 去重键 = 食物名 + 菜品名：同一道菜内同食材只留一条，不同菜品用到同一食材要分别保留
+            LinkedHashSet<String> seen = new LinkedHashSet<>();
             if (recognized.getWarning() != null && !recognized.getWarning().isBlank()) {
                 warnings.add(recognized.getWarning().substring(0, Math.min(200, recognized.getWarning().length())));
             }
             int newCount = 0;
-            List<String> missingNutrition = new ArrayList<>();
+            LinkedHashSet<String> missingNutrition = new LinkedHashSet<>();
             for (MealAnalysisDtos.ModelFood food : recognized.getFoods()) {
                 if (food == null) continue;
                 String name = MealFoodCatalogService.normalizeName(food.getName());
-                if (name.isBlank() || name.length() > 64 || !names.add(name)) continue;
+                String dish = MealFoodCatalogService.normalizeDishName(food.getDishName());
+                String dedupeKey = name + '\u0000' + (dish == null ? "" : dish);
+                if (name.isBlank() || name.length() > 64 || !seen.add(dedupeKey)) continue;
                 MealFoodCatalogService.Resolution resolution = catalog.resolve(food, model, media.getId());
                 items.add(resolution.item());
                 if (resolution.added()) newCount++;
-                if (resolution.item().getWeightG() == null) warnings.add("请确认食物重量后保存");
+                // 克重可选：缺失只提示可补充，不阻塞保存
+                if (resolution.item().getWeightG() == null) warnings.add("未识别到重量，可手动补充");
                 if (resolution.item().getCarbsG() == null) missingNutrition.add(resolution.item().getFoodName());
                 if ("AI_ESTIMATE".equals(resolution.item().getNutritionSource())) warnings.add("新食品营养为模型估算，已加入食品库待运营核对");
             }
             if (items.isEmpty()) throw new BizException(ErrorCode.BIZ_REJECTED, "未识别出餐食，请重新拍摄清晰照片");
-            if (!missingNutrition.isEmpty()) warnings.add(missingNutritionWarning(missingNutrition));
+            tagResolver.enrichAnalysisTags(items);
+            if (!missingNutrition.isEmpty()) warnings.add(missingNutritionWarning(List.copyOf(missingNutrition)));
             var result = MealAnalysisDtos.Result.builder().model(model).items(items)
                     .carbsG(total(items, false)).caloriesKcal(total(items, true))
                     .matchedCount((int) items.stream().filter(item -> "LIBRARY".equals(item.getNutritionSource())).count())
                     .newFoodsCount(newCount).warnings(List.copyOf(warnings))
+                    .composition(
+                            MealCompositionAssembler.assemble(
+                                    toCompositionRows(items), cookAdjustRuleService.load()))
                     .needsConfirmation(needsConfirmation(items)).build();
             issueAnalysisToken(userId, request.getMediaId(), request.getNodeCode(), model, items, result);
             if (key != null) idempotency.complete(key, result);
@@ -156,6 +176,55 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
         byte[] bytes = new byte[32];
         TOKEN_RANDOM.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /**
+     * 识别明细 → 两层结构输入。
+     *
+     * <p>ingredientKey 复用 {@link IngredientKeyUtils}，保证与保存后的
+     * {@code meal_food_item.ingredient_key} 一致；AI 估算行返回 null，由组装器退化为名称+分类。</p>
+     */
+    static List<MealCompositionAssembler.ItemRow> toCompositionRows(List<MealAnalysisDtos.Item> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<MealCompositionAssembler.ItemRow> rows = new ArrayList<>(items.size());
+        for (int index = 0; index < items.size(); index++) {
+            MealAnalysisDtos.Item item = items.get(index);
+            Long libraryFoodId = parseId(item.getLibraryFoodId());
+            String ingredientKey = IngredientKeyUtils.of(
+                    libraryFoodId, item.getFoodName(), item.getCategoryCode(), item.getNutritionSource());
+            rows.add(new MealCompositionAssembler.ItemRow(
+                    item.getFoodName(),
+                    item.getDishName(),
+                    item.getRole(),
+                    item.getCookMethod(),
+                    item.getWeightG(),
+                    item.getCarbsG(),
+                    item.getCaloriesKcal(),
+                    item.getCarbsPer100g(),
+                    item.getCaloriesPer100g(),
+                    item.getGiValue(),
+                    ingredientKey,
+                    libraryFoodId,
+                    item.getCategoryCode(),
+                    item.getNutritionSource(),
+                    item.getLibraryStatus(),
+                    item.getTagCodes(),
+                    index));
+        }
+        return rows;
+    }
+
+    private static Long parseId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     MealAnalysisDtos.ModelResult parse(String raw) {

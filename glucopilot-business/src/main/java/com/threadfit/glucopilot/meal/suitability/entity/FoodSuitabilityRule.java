@@ -23,7 +23,10 @@ public class FoodSuitabilityRule extends BaseEntity {
 
     /** 规则编码：GL_xxx / GI_xxx / CARB_xxx；同版本内唯一 */
     private String ruleCode;
-    /** 判定指标：GL=每100g升糖负荷|GI=升糖指数|CARB=每100g碳水；旧行 NULL 按 GI 解释 */
+    /**
+     * 判定指标：TAG=成分属性标签|GL=每100g升糖负荷（已停用，仅历史行）|GI=升糖指数|CARB=每100g碳水；
+     * 旧行 NULL 按 GI 解释。
+     */
     private String metric;
     /** 规则作用域：ITEM=单项|MEAL=整餐；旧行 NULL 按 ITEM 解释 */
     private String scope;
@@ -41,6 +44,8 @@ public class FoodSuitabilityRule extends BaseEntity {
     private BigDecimal carbsMin;
     /** 每 100g 碳水上限（含）g，可空表示不限 */
     private BigDecimal carbsMax;
+    /** 成分标签编码；仅 metric=TAG 时生效，item 的 tagCodes 包含该值即命中（V123） */
+    private String tagCode;
     /** 判定档位：LOW|MODERATE|HIGH */
     private String tier;
     /** 单项建议文案（规则级，不含食物名，可空）；为空时由服务端按档位兜底 */

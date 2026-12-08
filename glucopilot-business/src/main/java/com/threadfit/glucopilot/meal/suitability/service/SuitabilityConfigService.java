@@ -48,6 +48,6 @@ public class SuitabilityConfigService {
      */
     public String focusText(Map<String, String> config, String foodName) {
         String template = config.get(KEY_FOCUS_TEXT_INTRINSIC);
-        return AdviceResolver.replacePlaceholders(template, foodName, null, null);
+        return AdviceResolver.replacePlaceholders(template, foodName, null);
     }
 }

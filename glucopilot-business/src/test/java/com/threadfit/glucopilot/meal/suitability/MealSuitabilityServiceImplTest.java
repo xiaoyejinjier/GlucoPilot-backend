@@ -2,6 +2,7 @@ package com.threadfit.glucopilot.meal.suitability;
 
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
 import com.threadfit.glucopilot.meal.service.MealNutritionResolver;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos;
 import com.threadfit.glucopilot.meal.suitability.engine.SuitabilityRuleEngine;
@@ -22,6 +23,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
@@ -45,7 +47,7 @@ class MealSuitabilityServiceImplTest {
             "advice_unknown", "缺少 GI 或碳水信息，暂无法判断{foodName}的升糖负担");
 
     @Test
-    void previewExposesNormalizedValuesAndPer100gGl() {
+    void previewExposesNormalizedValues() {
         when(ruleMapper.selectList(any())).thenReturn(List.of(glHighRule(null)));
         when(nutritionResolver.resolve(anyList(), eq(true))).thenReturn(List.of(
                 resolvedItem("米饭", "21.55", "45", new BigDecimal("83.2"))));
@@ -59,15 +61,32 @@ class MealSuitabilityServiceImplTest {
         MealSuitabilityDtos.PreviewItem item = response.getItems().get(0);
         // 关键：返回给前端的明细必须是归一化后的值（库补全），前端据此解释 HIGH 结论
         assertEquals(new BigDecimal("83.2"), item.getGiValue());
-        assertEquals(new BigDecimal("21.55"), item.getPer100gGl());
         assertEquals("HIGH", item.getTier());
         assertEquals("HIGH", item.getBaseTier());
         assertEquals("GL_ITEM_HIGH", item.getRuleCode());
-        assertEquals("CLIENT", item.getGiSource());
         // 米饭 per100gGL 偏高 → 重点关注（本身偏高），不改整餐档位
         assertEquals(1, response.getFocusItems().size());
         assertEquals("米饭", response.getFocusItems().get(0).getFoodName());
         assertEquals("INTRINSIC", response.getFocusItems().get(0).getReason());
+    }
+
+    @Test
+    void attributionMarksMajorityUnresolvedAsInsufficient() {
+        // 与餐次详情链路同口径（MealRecordServiceImplTest 用同一组数据）：
+        // 3 项里 2 项未命中库 → INSUFFICIENT，同一餐两处归因等级一致
+        MealSuitabilityDtos.ItemInput unresolved1 = unresolvedItem("自定义菜");
+        MealSuitabilityDtos.ItemInput unresolved2 = unresolvedItem("家常菜");
+        MealSuitabilityDtos.ItemInput fiber = resolvedItem("豆腐", null, null, null);
+        fiber.setTagCodes(List.of("FIBER"));
+        when(ruleMapper.selectList(any())).thenReturn(List.of(glHighRule(null)));
+        when(nutritionResolver.resolve(anyList(), eq(true)))
+                .thenReturn(List.of(unresolved1, unresolved2, fiber));
+        when(configService.configMap()).thenReturn(CONFIG);
+
+        MealSuitabilityDtos.PreviewResponse response = service.preview(1L, request(null));
+
+        assertEquals(MealTagAttribution.LEVEL_INSUFFICIENT, response.getAttribution().getLevel());
+        assertTrue(response.getAttribution().getDrivers().isEmpty());
     }
 
     @Test
@@ -187,6 +206,16 @@ class MealSuitabilityServiceImplTest {
         item.setGiSource(gi == null ? null : "CLIENT");
         item.setLibraryStatus("AVAILABLE");
         item.setNutritionSource("LIBRARY");
+        return item;
+    }
+
+    /** 未命中食品库的判定输入（与详情链路 libraryStatus='UNRESOLVED' 对应）。 */
+    private static MealSuitabilityDtos.ItemInput unresolvedItem(String name) {
+        MealSuitabilityDtos.ItemInput item = new MealSuitabilityDtos.ItemInput();
+        item.setFoodName(name);
+        item.setTagCodes(List.of());
+        item.setLibraryStatus("UNRESOLVED");
+        item.setNutritionSource("UNKNOWN");
         return item;
     }
 

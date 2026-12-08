@@ -59,6 +59,7 @@ import lombok.RequiredArgsConstructor;
  * 不再可见就清场并放弃（{@code CANCELLED}）。这一次查询很便宜，换掉的是一整类越权检索。
  */
 @Service
+@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
 // 管道与向量、embedding 使用同一总开关，关闭时不强制装配可选依赖。
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")

@@ -15,6 +15,7 @@ import com.threadfit.glucopilot.meal.suitability.engine.SuitabilityRuleEngine;
 import com.threadfit.glucopilot.meal.suitability.entity.FoodSuitabilityRule;
 import com.threadfit.glucopilot.meal.suitability.mapper.FoodSuitabilityRuleMapper;
 import com.threadfit.glucopilot.meal.suitability.service.SuitabilityConfigService;
+import com.threadfit.glucopilot.meal.support.IngredientKeyUtils;
 import com.threadfit.glucopilot.meal.support.MealAnalysisTexts;
 import com.threadfit.glucopilot.meal.vo.MealVos;
 
@@ -116,6 +117,8 @@ public class MealAnalysisTxWriter {
             row.setAdviceTier(result.getTier());
             row.setAdviceReasonCode(result.getRuleCode());
             row.setAdviceText(advice);
+            row.setTagCodes(joinTags(item.getTagCodes()));
+            row.setIngredientKey(IngredientKeyUtils.of(item));
             mealFoodItemMapper.updateById(row);
             analysisItems.add(MealVos.AnalysisItem.builder()
                     .foodName(row.getFoodName())
@@ -190,11 +193,26 @@ public class MealAnalysisTxWriter {
         input.setWeightG(row.getWeightG());
         input.setCarbsG(row.getCarbsG());
         input.setCaloriesKcal(row.getCaloriesKcal());
+        input.setCarbsPer100g(row.getCarbsPer100g());
+        input.setCaloriesPer100g(row.getCaloriesPer100g());
         input.setGiValue(row.getGiValue());
         input.setConfidence(row.getConfidence());
         input.setNutritionSource(row.getNutritionSource());
         input.setUserCorrected(row.getUserCorrected() != null && row.getUserCorrected() == 1);
         input.setLibraryStatus(row.getLibraryStatus());
+        // 标签派生兜底需要 cookMethod；ingredient_key 需要 foodName/categoryCode，
+        // 这些字段 resolver 的 copyOf 会原样带过去，缺一行会导致 FRIED 标签派生失败。
+        input.setDishName(row.getDishName());
+        input.setRole(row.getItemRole());
+        input.setCookMethod(row.getCookMethod());
         return input;
+    }
+
+    /** 标签编码列表 → 逗号分隔快照；null=未打标（历史行），空字符串=打过但无标签。 */
+    private static String joinTags(List<String> tagCodes) {
+        if (tagCodes == null) {
+            return null;
+        }
+        return String.join(",", tagCodes);
     }
 }

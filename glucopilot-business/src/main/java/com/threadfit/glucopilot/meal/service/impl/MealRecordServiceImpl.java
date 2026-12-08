@@ -18,6 +18,11 @@ import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
 import com.threadfit.glucopilot.food.service.FoodService;
 import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
 import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
+import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
+import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
+import com.threadfit.glucopilot.meal.composition.CookAdjustRuleSet;
+import com.threadfit.glucopilot.meal.composition.MealCompositionAssembler;
+import com.threadfit.glucopilot.meal.composition.dto.MealCompositionDtos;
 import com.threadfit.glucopilot.meal.dto.MealDtos;
 import com.threadfit.glucopilot.meal.entity.MealFoodItem;
 import com.threadfit.glucopilot.meal.entity.MealRecord;
@@ -28,6 +33,7 @@ import com.threadfit.glucopilot.meal.service.MealNutritionResolver;
 import com.threadfit.glucopilot.meal.service.MealRecordService;
 import com.threadfit.glucopilot.meal.service.MealSnapshotMatcher;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos.ItemInput;
+import com.threadfit.glucopilot.meal.support.IngredientKeyUtils;
 import com.threadfit.glucopilot.meal.support.MealAnalysisTexts;
 import com.threadfit.glucopilot.meal.vo.MealVos;
 
@@ -99,6 +105,8 @@ public class MealRecordServiceImpl implements MealRecordService {
     private final MealAnalysisGenerator analysisGenerator;
     /** 只读血糖记录，用于查询时组装餐前/餐后上下文。 */
     private final GlucoseRecordService glucoseRecordService;
+    /** 做法调整规则（烹调油/含水提示），只服务展示。 */
+    private final CookAdjustRuleService cookAdjustRuleService;
     /** 主记录 + 明细的保存事务模板（分析在事务提交后执行）。 */
     private final TransactionTemplate txTemplate;
 
@@ -112,6 +120,7 @@ public class MealRecordServiceImpl implements MealRecordService {
             MealAnalysisSnapshotStore analysisSnapshots,
             MealAnalysisGenerator analysisGenerator,
             GlucoseRecordService glucoseRecordService,
+            CookAdjustRuleService cookAdjustRuleService,
             PlatformTransactionManager transactionManager) {
         this.mealRecordMapper = mealRecordMapper;
         this.mealFoodItemMapper = mealFoodItemMapper;
@@ -122,6 +131,7 @@ public class MealRecordServiceImpl implements MealRecordService {
         this.analysisSnapshots = analysisSnapshots;
         this.analysisGenerator = analysisGenerator;
         this.glucoseRecordService = glucoseRecordService;
+        this.cookAdjustRuleService = cookAdjustRuleService;
         this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
@@ -330,6 +340,8 @@ public class MealRecordServiceImpl implements MealRecordService {
                                         GlucoseRecord::getGlucoseValue,
                                         (first, second) -> first));
 
+        // 做法规则一次请求只读一次，供当天各餐共用
+        CookAdjustRuleSet cookAdjustRules = cookAdjustRuleService.load();
         List<MealVos.MealDetail> meals =
                 records.stream()
                         .map(
@@ -338,7 +350,8 @@ public class MealRecordServiceImpl implements MealRecordService {
                                                 r,
                                                 userId,
                                                 itemsByMeal.getOrDefault(r.getId(), List.of()),
-                                                glucoseByNode))
+                                                glucoseByNode,
+                                                cookAdjustRules))
                         .toList();
         return MealVos.DayMeals.builder().recordDate(recordDate).meals(meals).build();
     }
@@ -497,8 +510,9 @@ public class MealRecordServiceImpl implements MealRecordService {
         if (items.isEmpty()) {
             return null;
         }
+        // 同一食材可出现在多道菜里（鸡蛋 → 鸡蛋羹 + 韭菜鸡蛋），简述按名称去重
         return trimToMax(
-                items.stream().map(MealDtos.Item::getFoodName).collect(Collectors.joining("、")));
+                items.stream().map(MealDtos.Item::getFoodName).distinct().collect(Collectors.joining("、")));
     }
 
     /** 碳水化合物：优先用入参 carbsG；否则把明细 carbsG 求和兜底；明细也没有则 null。 */
@@ -534,7 +548,23 @@ public class MealRecordServiceImpl implements MealRecordService {
             row.setWeightG(item.getWeightG());
             row.setCarbsG(item.getCarbsG());
             row.setCaloriesKcal(item.getCaloriesKcal());
+            // 每100g展示快照：库命中时用库值；未命中/手输时按份量反算，避免详情二次反算的舍入偏差
+            row.setCarbsPer100g(
+                    item.getCarbsPer100g() != null
+                            ? item.getCarbsPer100g()
+                            : MealCompositionAssembler.per100g(
+                                    item.getCarbsG(), item.getWeightG()));
+            row.setCaloriesPer100g(
+                    item.getCaloriesPer100g() != null
+                            ? item.getCaloriesPer100g()
+                            : MealCompositionAssembler.per100g(
+                                    item.getCaloriesKcal(), item.getWeightG()));
             applyNutritionSnapshot(item, row);
+            // 标签快照：save 链路已在 resolver 末尾派生（MealTagResolver.enrichTags），此处只负责落库。
+            // 不落会让无识别快照的手工记餐 tag_codes 恒为 NULL，详情侧一直判「信息不足」。
+            row.setTagCodes(joinTags(item.getTagCodes()));
+            // 聚合键与 analyze 链路共用 IngredientKeyUtils，禁止各写一份（否则同一成分两条链路键不同）
+            row.setIngredientKey(IngredientKeyUtils.of(item));
             row.setSortNo(sortNo++);
             mealFoodItemMapper.insert(row);
         }
@@ -667,7 +697,11 @@ public class MealRecordServiceImpl implements MealRecordService {
 
     /** 组装单条餐点详情；媒体文件一并按当前用户鉴权后返回其可访问 URL。 */
     private MealVos.MealDetail toDetail(
-            MealRecord r, Long userId, List<MealFoodItem> items, Map<String, BigDecimal> glucoseByNode) {
+            MealRecord r,
+            Long userId,
+            List<MealFoodItem> items,
+            Map<String, BigDecimal> glucoseByNode,
+            CookAdjustRuleSet cookAdjustRules) {
         String mediaUrl = null;
         if (r.getMediaId() != null) {
             MediaFile media =
@@ -692,8 +726,41 @@ public class MealRecordServiceImpl implements MealRecordService {
                 .analysisStatus(analysisStatusOf(r.getAnalysisStatus()))
                 .analysis(toAnalysis(r, items))
                 .glucoseContext(toGlucoseContext(r.getNodeCode(), glucoseByNode))
+                .attribution(buildAttribution(items))
                 .items(itemDetails)
+                .composition(
+                        MealCompositionAssembler.assemble(
+                                toCompositionRows(items), cookAdjustRules))
                 .build();
+    }
+
+    /** 详情行 → 两层结构输入；标签快照拆成编码列表，每 100g 缺失时由组装器反算。 */
+    private static List<MealCompositionAssembler.ItemRow> toCompositionRows(
+            List<MealFoodItem> items) {
+        List<MealCompositionAssembler.ItemRow> rows = new ArrayList<>(items.size());
+        for (int index = 0; index < items.size(); index++) {
+            MealFoodItem item = items.get(index);
+            rows.add(
+                    new MealCompositionAssembler.ItemRow(
+                            item.getFoodName(),
+                            item.getDishName(),
+                            item.getItemRole(),
+                            item.getCookMethod(),
+                            item.getWeightG(),
+                            item.getCarbsG(),
+                            item.getCaloriesKcal(),
+                            item.getCarbsPer100g(),
+                            item.getCaloriesPer100g(),
+                            item.getGiValue(),
+                            item.getIngredientKey(),
+                            item.getLibraryFoodId(),
+                            item.getCategoryCode(),
+                            item.getNutritionSource(),
+                            item.getLibraryStatus(),
+                            splitTags(item.getTagCodes()),
+                            index));
+        }
+        return rows;
     }
 
     /** 分析列 → VO：只有整餐档位存在时才认为有分析结论（历史记录为 null）。 */
@@ -791,7 +858,57 @@ public class MealRecordServiceImpl implements MealRecordService {
                 .adviceTier(i.getAdviceTier())
                 .adviceReasonCode(i.getAdviceReasonCode())
                 .adviceText(i.getAdviceText())
+                .tags(tagsOf(i.getTagCodes()))
                 .build();
+    }
+
+    /** 归因（attribution）：读时按 tag_codes 快照计算，不落库；历史行无标签按「信息不足」处理。 */
+    private MealVos.Attribution buildAttribution(List<MealFoodItem> items) {
+        List<MealTagAttribution.Input> inputs = items.stream()
+                .map(item -> new MealTagAttribution.Input(
+                        item.getFoodName(),
+                        item.getDishName(),
+                        splitTags(item.getTagCodes()),
+                        // 与预览链路同口径：!UNRESOLVED 才算「信息充分」；
+                        // 历史行 tag_codes 为 null 表示未打标，恒按信息不足处理。
+                        item.getTagCodes() != null && !"UNRESOLVED".equals(item.getLibraryStatus())))
+                .toList();
+        MealTagAttribution.Attribution result = MealTagAttribution.evaluate(inputs);
+        return MealVos.Attribution.builder()
+                .level(result.level())
+                .copyKey(result.copyKey())
+                .drivers(result.drivers().stream().map(driver -> MealVos.AttributionDriver.builder()
+                        .tagCode(driver.tagCode())
+                        .tagName(driver.tagName())
+                        .foodNames(driver.foodNames())
+                        .build()).toList())
+                .build();
+    }
+
+    /** tag_codes 快照（逗号分隔）→ 展示名列表。 */
+    private static List<String> tagsOf(String tagCodes) {
+        List<String> codes = splitTags(tagCodes);
+        if (codes.isEmpty()) {
+            return List.of();
+        }
+        return codes.stream()
+                .map(code -> MealTagAttribution.TAG_NAMES.getOrDefault(code, code))
+                .toList();
+    }
+
+    private static List<String> splitTags(String tagCodes) {
+        if (tagCodes == null || tagCodes.isBlank()) {
+            return List.of();
+        }
+        return List.of(tagCodes.split(","));
+    }
+
+    /** 标签编码列表 → 逗号分隔快照；null=未打标（历史行），空字符串=打过但无标签。 */
+    private static String joinTags(List<String> tagCodes) {
+        if (tagCodes == null) {
+            return null;
+        }
+        return String.join(",", tagCodes);
     }
 
     /** 文本裁剪到最大长度：去首尾空白、空串归一为 null，超长截断。 */

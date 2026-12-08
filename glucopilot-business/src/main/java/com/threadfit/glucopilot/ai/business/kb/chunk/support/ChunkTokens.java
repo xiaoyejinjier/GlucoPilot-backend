@@ -18,7 +18,10 @@ public final class ChunkTokens {
     private ChunkTokens() {
     }
 
-    /** 估算一段文本的 token 数：CJK 1/字，其余非空白 0.25/字符。 */
+    /**
+     * 估算一段文本的 token 数：CJK 1/字，其余非空白 0.25/字符。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public static int estimate(String text) {
         if (text == null || text.isEmpty()) {
             return 0;

@@ -32,10 +32,19 @@ public record KbRetrieveResult(List<KbPassage> passages,
                                String note,
                                int droppedLowScore) {
 
+    /**
+     * 构造一个空结果并带上"为什么没有"的话术（"知识库未收录"之类）。
+     * @return 空结果
+     * @param note 备注（写给运营/医生看的说明，进审计或返回体）
+     */
     public static KbRetrieveResult empty(String note) {
         return new KbRetrieveResult(List.of(), 0, 0, false, List.of(), 0.0, 0L, note, 0);
     }
 
+    /**
+     * 是否没有任何片段。
+     * @return 片段列表为空时为 true
+     */
     public boolean isEmpty() {
         return passages.isEmpty();
     }

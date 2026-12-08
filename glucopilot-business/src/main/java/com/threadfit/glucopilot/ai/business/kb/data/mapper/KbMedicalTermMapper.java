@@ -15,6 +15,9 @@ import java.util.List;
  * 一次块级编辑最多几百个 op，逐个查库会把"改错字"变成一个 N+1 问题。
  */
 @Mapper
+    /**
+     * <p>{@code kb_medical_terms} 的数据访问。只有一个查询：一次取回所有启用的词条。</p>
+     */
 public interface KbMedicalTermMapper extends BaseMapper<KbMedicalTerm> {
 
     @Select("SELECT id, term, term_type, note, is_enabled FROM kb_medical_terms WHERE is_enabled = 1")

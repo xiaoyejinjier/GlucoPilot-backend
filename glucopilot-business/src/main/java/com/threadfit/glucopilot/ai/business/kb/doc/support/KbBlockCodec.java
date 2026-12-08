@@ -26,6 +26,12 @@ import tools.jackson.databind.json.JsonMapper;
  * 改块之后它们就不再成立（块数变了）。所以 JSON 里只存块序列，stats 每次预览按块现算。
  */
 @Component
+    /**
+     * <p>{@code Block} 序列与 {@code blocks_json} 之间的编解码。</p>
+     * <p>手写 Map 编解码而不是直接序列化 sealed interface：块的六个实现是内部类型，
+     * 序列化器会写进 {@code @class} 之类的东西，跨版本升级就炸；手写只依赖 {@code type} 字段，
+     * 新增块类型时旧数据仍可读（读到未知 type 跳过而不是抛错）。</p>
+     */
 public class KbBlockCodec {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -47,6 +53,10 @@ public class KbBlockCodec {
 
     public static final String TYPE_PAGE_BREAK = "PAGE_BREAK";
 
+    /**
+     * 把块序列编码成 JSON 文本，写入 {@code kb_doc_version.blocks_json}。
+     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
+     */
     public String toJson(List<Block> blocks) {
         List<Map<String, Object>> rows = new ArrayList<>(blocks.size());
         for (Block block : blocks) {
@@ -60,11 +70,15 @@ public class KbBlockCodec {
      *
      * <p>未知 {@code type} 直接跳过而不是抛错：块格式将来会加类型，旧版本行里的"未来类型"
      * 在读的时候被忽略，比让整篇文档打不开要好。
+     * @param json JSON 文本（解析失败按方法说明处理，不回显原文）
      */
     public List<Block> fromJson(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
         }
+        /**
+         * 块的类型标识，写入 JSON 的 {@code type} 字段，也是解码时的分派依据。
+         */
         List<Map<String, Object>> rows = MAPPER.readValue(json, ROW_LIST);
         List<Block> blocks = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {
@@ -76,7 +90,10 @@ public class KbBlockCodec {
         return blocks;
     }
 
-    /** 单块的类型名（预览里前端按它选渲染分支）。 */
+    /**
+     * 单块的类型名（预览里前端按它选渲染分支）。
+     * @param block 单个块（类型由 sealed interface 区分）
+     */
     public static String typeOf(Block block) {
         if (block instanceof Block.Heading) {
             return TYPE_HEADING;

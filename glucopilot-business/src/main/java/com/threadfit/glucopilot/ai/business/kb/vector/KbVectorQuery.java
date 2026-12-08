@@ -25,10 +25,18 @@ public record KbVectorQuery(float[] embedding, String embedModel, List<String> c
         categories = categories == null ? List.of() : List.copyOf(categories);
     }
 
+    /**
+     * 查询向量的维度。
+     * @return 维度
+     */
     public int dim() {
         return embedding.length;
     }
 
+    /**
+     * 是否按类目过滤。
+     * @return 类目列表非空时为 true
+     */
     public boolean filtersByCategory() {
         return !categories.isEmpty();
     }

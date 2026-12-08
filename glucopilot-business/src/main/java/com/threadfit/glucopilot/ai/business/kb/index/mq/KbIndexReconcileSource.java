@@ -30,16 +30,26 @@ import java.util.List;
 @RequiredArgsConstructor
 // 关闭知识库时保留待办任务，不扫描、不重新投递索引消息。
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
+    /**
+     * <p>索引任务的补扫来源：找出"该跑但没跑"的候选，交给 {@code JobReconciler} 每 5 分钟重投一次。</p>
+     * <p>三个候选口径：{@code PENDING} 超过 1 分钟（投递丢过）、{@code RUNNING} 租约过期
+     * （实例崩溃）、以及"已发布但没有成功任务"的版本（发布后进程被重启）。</p>
+     */
 public class KbIndexReconcileSource implements JobReconcileSource {
 
     private final KbIndexTaskMapper taskMapper;
 
     @Override
+    /** {@inheritDoc} */
     public String name() {
         return "kb-index";
     }
 
     @Override
+    /**
+     * {@inheritDoc}
+     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
+     */
     public List<JobEnvelope> pending(int limit) {
         List<Long> ids = taskMapper.selectReconcileCandidates(limit);
         List<JobEnvelope> jobs = new ArrayList<>(ids.size());

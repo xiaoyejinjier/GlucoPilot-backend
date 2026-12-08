@@ -23,6 +23,11 @@ import lombok.RequiredArgsConstructor;
 @Component
 @RequiredArgsConstructor
 @ConditionalOnExpression("${ai.kb.enabled:false} and ${glucopilot.mq.jobs.enabled:true}")
+    /**
+     * <p>{@code glucopilot.job.kb} 队列的消费者：把原始消息交给统一的分派器，不在这里写业务。</p>
+     * <p>ack/nack 语义由 {@code JobListener} 统一决定（RETRYABLE 走 nack 进死信、其余 ack），
+     * 分两个类是为了让"所有任务域同一套失败语义"这件事不被各域自行改写。</p>
+     */
 public class KbIndexListener {
 
     private final JobListener jobListener;
@@ -31,6 +36,11 @@ public class KbIndexListener {
             queues = "${glucopilot.mq.jobs.kb-queue:glucopilot.job.kb}",
             containerFactory = "jobContainerFactory",
             concurrency = "${glucopilot.mq.jobs.kb-concurrency:2}")
+    /**
+     * 接收一条消息并转交分派器。
+     * @param message 原始 AMQP 消息（负载是 {@code JobEnvelope} 的 JSON）
+     * @param channel AI 通道（text / vision / embed）
+     */
     public void onMessage(Message message, Channel channel) throws java.io.IOException {
         jobListener.handle(message, channel);
     }

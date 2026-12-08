@@ -32,11 +32,16 @@ public record KbVector(long chunkId, long docId, int docVersion, String category
         }
     }
 
+    /**
+     * 向量维度（即 {@code embedding.length}）。
+     * @return 维度
+     */
     public int dim() {
         return embedding.length;
     }
 
     @Override
+    /** {@inheritDoc} */
     public String toString() {
         // 不打印向量本身：一条 1024 维向量打进日志是几千字符的噪声
         return "KbVector[chunkId=" + chunkId + ", docId=" + docId
@@ -44,6 +49,10 @@ public record KbVector(long chunkId, long docId, int docVersion, String category
     }
 
     @Override
+    /**
+     * {@inheritDoc}
+     * @param o 单个块对象
+     */
     public boolean equals(Object o) {
         return o instanceof KbVector other
                 && chunkId == other.chunkId
@@ -54,6 +63,7 @@ public record KbVector(long chunkId, long docId, int docVersion, String category
     }
 
     @Override
+    /** {@inheritDoc} */
     public int hashCode() {
         int result = Long.hashCode(chunkId);
         result = 31 * result + Long.hashCode(docId);

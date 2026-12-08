@@ -31,6 +31,12 @@ import java.util.List;
  * 也会让下一块的开头出现「。格列美脲」这类残句——embedding 会把残句当成正文的一部分。
  */
 @Component
+    /**
+     * <p>按「节」切片：先用 Heading 序列把块聚成一个个小节，再在节内按句装箱成块。</p>
+     * <p>选按节而不是按固定字数，是因为检索命中后要回填面包屑（{@code 文档 > 小节}）；
+     * 跨节切出来的块会把两个不相干的小节塞进同一段，面包屑就失去意义。
+     * 节内再按句切并做尾部对齐、重叠对齐句首，是为了让句子不被切断。</p>
+     */
 public class SectionChunker implements Chunker {
 
     /** 面包屑最多保留几层（更深的不进正文，避免前缀吃掉太多 token）。 */
@@ -40,6 +46,17 @@ public class SectionChunker implements Chunker {
     private static final String PATH_SEPARATOR = " > ";
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 实现细节（接口约定见 {@link Chunker#chunk}）：
+     * <ul>
+     *   <li>重叠量按 token 回退后<b>再对齐到句首</b>，否则上一块的尾巴会以半句形式重复出现；</li>
+     *   <li>末块小于 {@code minTokens} 时并入前一块，避免出现"只有一句话"的碎块；</li>
+     *   <li>{@code content} 前缀写入 {@code headingPath}，且前缀 token 计入预算——召回与引用都靠它。</li>
+     * </ul>
+     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
+     * @param options 切片参数（目标/上限/重叠/最小/字符硬闸），为空时用默认值
+     */
     public List<DraftChunk> chunk(List<Block> blocks, ChunkOptions options) {
         if (blocks == null || blocks.isEmpty() || options == null) {
             return List.of();
@@ -86,6 +103,8 @@ public class SectionChunker implements Chunker {
 
     /**
      * 便捷入口：解析结果直接切片，并把解析阶段的警告折算成"没有标题"的提示。
+     * @param document 解析结果（块序列 + 统计 + 警告）
+     * @param options 切片参数（目标/上限/重叠/最小/字符硬闸），为空时用默认值
      */
     public List<DraftChunk> chunk(ParsedDocument document, ChunkOptions options) {
         if (document == null) {

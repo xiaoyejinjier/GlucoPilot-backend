@@ -38,11 +38,17 @@ public interface KbReranker {
     static KbReranker none() {
         return new KbReranker() {
             @Override
+            /** {@inheritDoc} */
             public boolean available() {
                 return false;
             }
 
             @Override
+            /**
+             * {@inheritDoc}
+             * @param query 检索问句或 SQL 条件（按方法说明）
+             * @param candidates 候选片段（已融合排序前的候选集）
+             */
             public List<KbPassage> rerank(String query, List<KbPassage> candidates) {
                 return candidates;
             }

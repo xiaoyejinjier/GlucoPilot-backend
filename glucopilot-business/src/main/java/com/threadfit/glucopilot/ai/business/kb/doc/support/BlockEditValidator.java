@@ -33,6 +33,12 @@ import java.util.Set;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>块级修订的校验与应用器：把一组 op 应用到块序列上，并挡住不该发生的修改。</p>
+     * <p>为什么要集中在这里而不是散在 Service：五条规则彼此有关（层级跳级、单块长度、
+     * 总字数变化、医学文本锁、越界 op），任何一条漏掉都会让"审阅"这道闸形同虚设。
+     * 其中医学文本锁（L2/L3 的"数字+单位"与药名集合不许变）是防运营手滑改剂量的最后一道墙。</p>
+     */
 public class BlockEditValidator {
 
     public static final int MAX_BLOCK_CHARS = 8000;
@@ -52,9 +58,10 @@ public class BlockEditValidator {
      * 应用一批操作。
      *
      * @param blocks             当前块序列（来自 {@code blocks_json}）
-     * @param riskLevel          文档风险级（L1/L2/L3），决定要不要做医学信息比对
-     * @param terms              医学词表（服务层一次查库后传入）
-     * @param confirmLargeChange 运营是否已勾选"我知道这条改动很大"
+     * @param ops 块级编辑操作序列（按顺序应用，同一事务）
+     * @param riskLevel 风险级别（L1 / L2 / L3），决定块编辑的允许范围
+     * @param terms 医学术语表（DRUG / METRIC / ACTION），用于块编辑前后的关键信息比对
+     * @param confirmLargeChange 是否已二次确认「总字数变化超过 30%」（true 才允许放行）
      */
     public Outcome apply(List<Block> blocks, List<BlockOp> ops, String riskLevel, List<KbMedicalTerm> terms,
                          boolean confirmLargeChange) {
@@ -172,7 +179,10 @@ public class BlockEditValidator {
         return new Outcome(working, changed, afterChars, warning);
     }
 
-    /** 编辑理由校验（服务层在写库前调用，保证 422 与文案只在一条路径上）。 */
+    /**
+     * 编辑理由校验（服务层在写库前调用，保证 422 与文案只在一条路径上）。
+     * @param reason 操作理由（块级修订必填，≥4 字，进审计）
+     */
     public static void requireReason(String reason) {
         if (reason == null || reason.trim().length() < MIN_REASON_CHARS) {
             throw new BizException(ErrorCode.UNPROCESSABLE, "请填写修订理由（至少 " + MIN_REASON_CHARS + " 个字）");

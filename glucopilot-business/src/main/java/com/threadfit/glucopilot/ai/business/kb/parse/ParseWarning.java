@@ -13,6 +13,10 @@ package com.threadfit.glucopilot.ai.business.kb.parse;
  */
 public record ParseWarning(Code code, String message) {
 
+    /**
+     * <p>警告类型。警告与失败的区别：警告表示"内容出来了但可能不理想"
+     * （编码猜过、标题靠启发式、页脚被剔除、扫描页需要 OCR），预览页要展示给运营看。</p>
+     */
     public enum Code {
         /** 文本编码不是 UTF-8，已按检测结果回退（GBK 等）。 */
         ENCODING_FALLBACK,
@@ -32,6 +36,11 @@ public record ParseWarning(Code code, String message) {
         NEEDS_OCR
     }
 
+    /**
+     * 构造一条警告。
+     * @param code 错误码或业务编码（按方法说明）
+     * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
+     */
     public static ParseWarning of(Code code, String message) {
         return new ParseWarning(code, message);
     }

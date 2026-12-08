@@ -31,6 +31,13 @@ public final class TextDecoder {
     public record Decoded(String text, Charset charset, List<ParseWarning> warnings) {
     }
 
+    /**
+     * 把字节解成文本：先按 UTF-8 严格解码，失败再按 GBK，都不行则报不可识别。
+     * <p>为什么"严格"解码：默认解码器遇到坏字节会替换成问号而不报错，
+     * 结果是整篇文档悄悄变成乱码——宁可失败，也不要产出看似正常的内容。</p>
+     * @return 文本、实际使用的字符集与必要时的警告
+     * @param bytes 文件内容（一次性读入内存，调用方需先校验体积上限）
+     */
     public static Decoded decode(byte[] bytes) {
         byte[] body = stripBom(bytes);
         List<ParseWarning> warnings = new ArrayList<>(1);

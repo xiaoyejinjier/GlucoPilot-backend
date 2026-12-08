@@ -26,6 +26,12 @@ import java.util.regex.Pattern;
  * 这里是"这次编辑有没有碰到医学事实"。两套词表混在一起，任何一边调整都会误伤另一边。
  */
 @Component
+    /**
+     * <p>医学文本指纹：把一段文字里的「数值+单位」与「词表术语」抽成两个集合。</p>
+     * <p>用途是块级编辑的防呆：编辑前后两个集合必须完全相同，否则拒绝保存。
+     * 抽集合而不是逐字比对，是为了允许改标点、改措辞，但绝不允许改剂量与药名。
+     * 单位匹配按长度倒序（{@code mg/dL} 优先于 {@code mg}），否则会被短单位抢走。</p>
+     */
 public class MedicalTextGuard {
 
     /**
@@ -43,8 +49,8 @@ public class MedicalTextGuard {
     /**
      * 抽取一份"指纹"。
      *
-     * @param text  待扫描的正文
-     * @param terms 已启用的医学词（一次查库、多块复用）
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     * @param terms 医学术语表（DRUG / METRIC / ACTION），用于块编辑前后的关键信息比对
      */
     public Fingerprint fingerprint(String text, List<KbMedicalTerm> terms) {
         if (text == null || text.isEmpty()) {
@@ -75,7 +81,11 @@ public class MedicalTextGuard {
         return new Fingerprint(numbers, hits);
     }
 
-    /** 两份指纹是否一致。 */
+    /**
+     * 两份指纹是否一致。
+     * @param before 时间上界（不含）
+     * @param after 时间下界（不含）
+     */
     public boolean same(Fingerprint before, Fingerprint after) {
         return before.numbers().equals(after.numbers()) && before.terms().equals(after.terms());
     }
@@ -85,6 +95,8 @@ public class MedicalTextGuard {
      *
      * <p>只说"哪一类变了"不点具体值：把 {@code 2mg} 回显给运营本身没有风险，
      * 但回显一大串会撑爆错误响应，而错误信息不该承载正文。
+     * @param before 时间上界（不含）
+     * @param after 时间下界（不含）
      */
     public String describeChange(Fingerprint before, Fingerprint after) {
         List<String> parts = new ArrayList<>(2);
@@ -127,6 +139,9 @@ public class MedicalTextGuard {
      */
     public record Fingerprint(Set<String> numbers, Set<String> terms) {
 
+        /**
+         * 空指纹：表示"没有任何数字与术语"，用于非 L2/L3 文档或词表为空时的短路。
+         */
         public static final Fingerprint EMPTY = new Fingerprint(Set.of(), Set.of());
     }
 }

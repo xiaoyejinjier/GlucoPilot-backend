@@ -66,11 +66,19 @@ public record ParsedDocument(
         return sha256(TextNormalizer.VERSION + "|" + plainText());
     }
 
-    /** 某类警告的条数（报表/测试用）。 */
+    /**
+     * 某类警告的条数（报表/测试用）。
+     * @param code 错误码或业务编码（按方法说明）
+     */
     public long warningCount(ParseWarning.Code code) {
         return warnings.stream().filter(w -> w.code() == code).count();
     }
 
+    /**
+     * 是否含有某一类警告。
+     * @return 至少有一条该类型警告时为 true
+     * @param code 错误码或业务编码（按方法说明）
+     */
     public boolean hasWarning(ParseWarning.Code code) {
         return warningCount(code) > 0;
     }
@@ -80,6 +88,10 @@ public record ParsedDocument(
         return (int) blocks.stream().filter(b -> b instanceof Block.Heading).count();
     }
 
+    /**
+     * 计算一段文本的 sha256（十六进制小写）。用于内容指纹与 {@code kb_chunk.content_hash}。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public static String sha256(String text) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

@@ -36,6 +36,14 @@ public class SpringAiKbEmbeddingClient implements KbEmbeddingClient {
     private final int dim;
     private final int textsPerRequest;
 
+    /**
+     * 构造客户端。
+     *
+     * @param embeddingModel Spring AI 的向量模型（由配置类构造、不注册成 Bean），本类只做分批/校验/异常归类
+     * @param model 模型编码，写入 {@code kb_chunk.embed_model} 并在检索时校验一致性
+     * @param dim 期望维度，逐条校验，不一致立即失败（不同维度的向量不可比较）
+     * @param textsPerRequest 单次请求最多几条文本（厂商批量上限，默认 10；小于 1 按 1 处理）
+     */
     public SpringAiKbEmbeddingClient(EmbeddingModel embeddingModel, String model, int dim, int textsPerRequest) {
         this.embeddingModel = embeddingModel;
         this.model = model;
@@ -43,6 +51,11 @@ public class SpringAiKbEmbeddingClient implements KbEmbeddingClient {
         this.textsPerRequest = Math.max(textsPerRequest, 1);
     }
 
+    /**
+     * 见接口约定。
+     *
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     @Override
     public float[] embed(String text) throws KbEmbeddingException {
         if (text == null || text.isBlank()) {
@@ -59,6 +72,11 @@ public class SpringAiKbEmbeddingClient implements KbEmbeddingClient {
         return vector;
     }
 
+    /**
+     * 见接口约定。
+     *
+     * @param texts 待向量化的文本批次（顺序必须与返回结果一致）
+     */
     @Override
     public List<float[]> embedAll(List<String> texts) throws KbEmbeddingException {
         if (texts == null || texts.isEmpty()) {
@@ -88,16 +106,19 @@ public class SpringAiKbEmbeddingClient implements KbEmbeddingClient {
         return result;
     }
 
+    /** {@inheritDoc} */
     @Override
     public String model() {
         return model;
     }
 
+    /** {@inheritDoc} */
     @Override
     public int dim() {
         return dim;
     }
 
+    /** {@inheritDoc} */
     @Override
     public boolean available() {
         return embeddingModel != null;

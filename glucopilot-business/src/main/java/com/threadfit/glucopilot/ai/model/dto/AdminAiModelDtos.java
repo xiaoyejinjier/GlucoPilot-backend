@@ -2,6 +2,7 @@ package com.threadfit.glucopilot.ai.model.dto;
 
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -48,6 +49,11 @@ public final class AdminAiModelDtos {
 
         /** 能力展示文案（「文本 / 流式」），前端直接显示。 */
         private String capabilityText;
+
+        /**
+         * 向量维度（仅 capability 含 embed 时有效）；null 表示沿用 {@code ai.kb.embed.dim} 兜底。
+         */
+        private Integer embeddingDim;
 
         private String apiBaseUrl;
 
@@ -173,6 +179,14 @@ public final class AdminAiModelDtos {
 
         @Min(value = 1, message = "超时必须为正整数（毫秒）")
         private Integer timeoutMs;
+
+        /**
+         * 向量维度：勾了「向量」能力时填（如 1024）；留空则用 ai.kb.embed.dim 兜底。
+         * <p>必须与 PG 里 kb_chunk_vec.embedding vector(N) 的列宽一致，不一致时启动期会拒绝构建向量客户端。</p>
+         */
+        @Min(value = 1, message = "向量维度最小 1")
+        @Max(value = 4096, message = "向量维度最大 4096")
+        private Integer embeddingDim;
 
         /** 明文密钥；<b>留空表示不修改</b>。 */
         @Size(max = 512, message = "密钥过长")

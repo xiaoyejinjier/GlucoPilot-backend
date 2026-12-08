@@ -31,6 +31,9 @@ public interface KbEvalService {
                           boolean hit, Integer hitRank, List<Long> topIds) {
     }
 
+    /**
+     * <p>一次运行 + 它的逐题结果，供详情接口一次返回（避免前端二次请求）。</p>
+     */
     record RunDetail(RunView run, List<CaseResultView> results) {
     }
 

@@ -29,6 +29,7 @@ public final class SentenceSplitter {
 
     /**
      * 切成句子：在强断点处断，保留标点；空白折叠。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
      */
     public static List<String> split(String text) {
         List<String> sentences = new ArrayList<>();
@@ -77,6 +78,8 @@ public final class SentenceSplitter {
      *
      * <p>从 {@code maxChars} 往前找最近的弱/强断点，找不到就退到最近的空白，
      * 再找不到才在 {@code maxChars} 处硬切。返回切点下标（不含）。</p>
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     * @param maxChars 单块字符上限（超过则硬切并记警告）
      */
     public static int cutIndex(String text, int maxChars) {
         if (text.length() <= maxChars) {

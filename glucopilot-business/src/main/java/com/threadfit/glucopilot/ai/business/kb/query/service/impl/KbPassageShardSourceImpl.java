@@ -31,6 +31,12 @@ import java.util.List;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+    /**
+     * <p>把"本轮注入了哪些知识库片段"翻译成 {@code chat_context} 分片。</p>
+     * <p>按 {@code user_id + message_id} 双条件回查，而不是只用 message_id：
+     * 消息主键虽然全局唯一，但审计类查询带上 user_id 可以挡住"拿别人的 messageId 反查"；
+     * 回查失败只告警、不出分片，因为分片是观测数据、不能影响对话本身。</p>
+     */
 public class KbPassageShardSourceImpl implements KbPassageShardSource {
 
     /**
@@ -44,6 +50,11 @@ public class KbPassageShardSourceImpl implements KbPassageShardSource {
     private final KbQueryLogMapper queryLogMapper;
 
     @Override
+    /**
+     * {@inheritDoc}
+     * @param userId 用户 ID（`user_account.id`）
+     * @param triggerMsgId 触发本轮的那条用户消息 ID（`chat_message.id`）
+     */
     public List<ChatContextShard> shardsFor(Long userId, Long triggerMsgId) {
         if (userId == null || triggerMsgId == null) {
             return List.of();

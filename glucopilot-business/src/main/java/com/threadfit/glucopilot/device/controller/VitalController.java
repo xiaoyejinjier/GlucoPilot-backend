@@ -4,6 +4,7 @@ import com.threadfit.glucopilot.common.api.ApiResponse;
 import com.threadfit.glucopilot.common.context.RequestContext;
 import com.threadfit.glucopilot.device.dto.VitalDtos;
 import com.threadfit.glucopilot.device.service.VitalQueryService;
+import com.threadfit.glucopilot.device.service.VitalTrendService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -13,12 +14,22 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 
+/** 提供当前登录用户的多体征汇总、设备日数据和实际测量趋势。 */
 @RestController
 @RequestMapping("/api/v1/vitals")
 @RequiredArgsConstructor
 public class VitalController {
 
     private final VitalQueryService vitalQueryService;
+    private final VitalTrendService vitalTrendService;
+
+    /** 当前用户的当天指标曲线；设备归属和数据源选择交由服务层校验。 */
+    @GetMapping("/trends")
+    public ApiResponse<VitalDtos.TrendResponse> trends(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(required = false) Long deviceId) {
+        return ApiResponse.ok(vitalTrendService.trends(RequestContext.requireUserId(), date, deviceId));
+    }
 
     @GetMapping("/summary")
     public ApiResponse<VitalDtos.SummaryResponse> summary(

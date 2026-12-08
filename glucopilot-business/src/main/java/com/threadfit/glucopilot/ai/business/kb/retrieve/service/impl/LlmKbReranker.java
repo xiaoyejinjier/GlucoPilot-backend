@@ -39,6 +39,14 @@ import java.util.regex.Pattern;
 @Slf4j
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>listwise 重排：把候选编号后一次交给底模，只要一串编号回来。</p>
+     * <p>为什么不逐条打分：pointwise 要调 12 次模型，延迟与费用翻十倍，分数之间也未必可比；
+     * listwise 一次调用、天生可比，代价是提示词更长。</p>
+     * <p>三个刻意的容错：解析不出编号、回复为空、调用异常——一律<b>原样返回入参顺序</b>。
+     * 重排是加分项，不能成为新的失败点。提示词硬编码在本类里，因为它是结构性提示词，
+     * 输出格式与解析代码强耦合，放进数据库会出现"改了措辞就静默失效"。</p>
+     */
 public class LlmKbReranker implements KbReranker {
 
     /** 送进提示词的每条片段截断长度：够判「讲的是不是同一件事」，又不至于把 12 条撑到 8k token。 */
@@ -67,11 +75,26 @@ public class LlmKbReranker implements KbReranker {
     private final AiKbProperties kbProperties;
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 重排是否可用：配置开启 **且** 底模客户端可用。
+     * @return 两者同时成立时为 true；调用方据此整段跳过，不产生额外的模型调用
+     */
     public boolean available() {
         return kbProperties.getRetrieve().getRerank().isEnabled() && registry.utilityAvailable();
     }
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 一次 listwise 重排。
+     * <p>候选被截断到 {@code MAX_PROMPT_CANDIDATES} 条（提示词长度上限）；
+     * 模型只回编号，{@code parseOrder} 容忍三种写法；未列到的候选按原序补在后面，
+     * 保证<b>不丢候选</b>。任何异常/空回复/解析不出编号，原样返回入参顺序。</p>
+     * @return 重排后的列表（长度与入参一致，顺序可能变化）
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     * @param candidates 候选片段（已融合排序前的候选集）
+     */
     public List<KbPassage> rerank(String query, List<KbPassage> candidates) {
         if (!available() || candidates == null || candidates.size() < 2) {
             return candidates;

@@ -31,6 +31,11 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>索引任务的保留清理：每天凌晨删掉 30 天前"已终结"的任务行。</p>
+     * <p>只删 {@code SUCCESS} 与 {@code CANCELLED}：{@code FAILED} 是人工排查的依据，
+     * {@code PENDING}/{@code RUNNING} 还在流程里，删掉会让补扫失去线索。</p>
+     */
 public class KbIndexTaskCleanupJob {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexTaskCleanupJob.class);
@@ -41,6 +46,9 @@ public class KbIndexTaskCleanupJob {
     private final KbIndexTaskMapper taskMapper;
 
     @Scheduled(cron = "0 40 3 * * *")
+    /**
+     * 执行一次清理（{@code cron = 0 40 3 * * *}）。删除按批进行，避免一次锁太多行。
+     */
     public void cleanup() {
         LocalDateTime before = LocalDateTime.now().minusDays(RETENTION_DAYS);
         try {

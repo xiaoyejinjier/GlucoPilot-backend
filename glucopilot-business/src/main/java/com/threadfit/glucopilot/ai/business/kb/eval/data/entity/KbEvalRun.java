@@ -18,6 +18,12 @@ import java.time.LocalDateTime;
  */
 @Data
 @TableName("kb_eval_run")
+    /**
+     * <p>一次评测运行：用例数、块数、四个指标、状态与起止时间。</p>
+     * <p>四个指标的分母口径不同：{@code recall5} 按题算、{@code citation_acc} 按片段算、
+     * {@code unsupported} 按"有越界片段的题"算、{@code mrr} 按名次算。
+     * 看指标时必须同时看"该配置的上限"（同文档 ≤2 块 / topK），否则会把结构上限当成质量问题。</p>
+     */
 public class KbEvalRun {
 
     @TableId(type = IdType.AUTO)

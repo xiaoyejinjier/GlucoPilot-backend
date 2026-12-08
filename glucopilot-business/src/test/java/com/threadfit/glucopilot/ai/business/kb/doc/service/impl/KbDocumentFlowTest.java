@@ -407,6 +407,29 @@ class KbDocumentFlowTest {
         assertEquals(ErrorCode.UNPROCESSABLE, error.getErrorCode());
     }
 
+    /**
+     * 详情里的 {@code versions[].parsed} 必须真实反映"解析过没有"。
+     *
+     * <p>回归用例（2026-12-08 用户报的 bug：上传后没有「提交审阅」按钮）。成因是版本导航走的
+     * {@code listByDoc} 不选大字段 {@code blocks_json}，而 {@code parsed} 原先只看这个字段，
+     * 于是恒为 false，前端 {@code canSubmit} 永远不成立。这里同时断言"解析前 false、解析后 true"，
+     * 断掉"恒为 false"和"恒为 true"两种退化。</p>
+     */
+    @Test
+    void detailVersionsReportParsedState() {
+        long docId = service.create(new KbDocDtos.DocumentForm("DM-DRUG-009", "MEDICAL", "解析状态回填",
+                "L1", null, 1, null), OPS_ID);
+        service.createVersion(docId, new KbDocDtos.VersionForm(STORAGE_KEY, "demo.md", "v1.0"), OPS_ID);
+
+        assertFalse(service.detail(docId).versions().get(0).parsed(), "未解析的版本不能报 parsed");
+
+        service.parse(docId, 1, OPS_ID);
+
+        KbDocDtos.VersionRow version = service.detail(docId).versions().get(0);
+        assertTrue(version.parsed(), "解析过的版本必须报 parsed，否则前端没有「提交审阅」按钮");
+        assertEquals(1, version.parsedRevision());
+    }
+
     @Test
     void duplicateContentReusesExistingVersion() {
         long docId = draftWithParsedVersion();

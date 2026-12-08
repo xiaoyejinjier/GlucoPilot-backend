@@ -26,8 +26,8 @@ public final class TextNormalizer {
     /**
      * 整篇规范化：统一换行、去掉不可见字符、折叠行内空白与多余空行。
      *
-     * @param text 原始文本，可为 {@code null}
      * @return 规范化后的文本（永不为 {@code null}）
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
      */
     public static String normalize(String text) {
         if (text == null || text.isEmpty()) {
@@ -61,6 +61,7 @@ public final class TextNormalizer {
 
     /**
      * 单行规范化：折叠行内空白（段落拼接时用）。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
      */
     public static String normalizeLine(String text) {
         if (text == null || text.isEmpty()) {
@@ -102,7 +103,10 @@ public final class TextNormalizer {
         return sb.toString().strip();
     }
 
-    /** 字符数口径：按 Unicode 码点计，与 {@code String.length()} 对 emoji 会不一致。 */
+    /**
+     * 字符数口径：按 Unicode 码点计，与 {@code String.length()} 对 emoji 会不一致。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public static int charCount(String text) {
         if (text == null || text.isEmpty()) {
             return 0;

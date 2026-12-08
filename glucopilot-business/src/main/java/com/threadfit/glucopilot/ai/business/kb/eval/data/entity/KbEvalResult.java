@@ -17,6 +17,11 @@ import java.time.LocalDateTime;
  */
 @Data
 @TableName("kb_eval_result")
+    /**
+     * <p>一次运行里的一道题：是否命中、首个正确片段的名次、返回的 chunkId 列表。</p>
+     * <p>{@code top_ids} 是 JSON 数组。注意本项目全局把 Long 序列化成字符串（避免前端精度丢失），
+     * 所以读它<strong>必须按 JSON 解析</strong>，不能按逗号切分后直接 parseLong。</p>
+     */
 public class KbEvalResult {
 
     @TableId(type = IdType.AUTO)

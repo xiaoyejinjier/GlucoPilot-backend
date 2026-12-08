@@ -8,11 +8,19 @@
   - `dishes[]`：第二层，按 `dish_name` 归组。字段 `dishKey`、`dishName`、`cookMethod`、`ingredients[]`（`foodName`、`role`、`weightG`、`carbsG`、`caloriesKcal`、`carbsPer100g`、`caloriesPer100g`、`ingredientKey`）、`totals`、`oil`、`estimatedTotals`、`dilutedByWater`、`note`、`partial`。
   - 整餐级：`estimatedCarbsG`、`estimatedCaloriesKcal`、`partial`、`adjustRuleVersion`、`note`。
 - **口径**：`totals` 只累加食材；`oil` 为按做法估算的烹调油（`type=COOKING_OIL`、`estimated=true`、碳水 0）；`estimatedTotals` 只把油计入 `caloriesKcal`，`weightG` 仍只算食材；已保存的 `meal_record.carbs_g` / `meal_food_item.carbs_g|calories_kcal` 不因油改变。
-- **做法规则**：迁移 `V129__meal_composition.sql` 新增 `meal_cook_adjust_rule`（炒 8g、煎 6g、炸 12g、烤 3g；蒸/煮/炖只提示含水）；规则表不可用时后端回退内置默认表，接口不失败。
+- **做法规则**：迁移 `V130__meal_composition.sql` 新增 `meal_cook_adjust_rule`（炒 8g、煎 6g、炸 12g、烤 3g；蒸/煮/炖只提示含水）；规则表不可用时后端回退内置默认表，接口不失败。
 - **识别去重**：改为「食物名 + 菜品名」去重；同一道菜内同食材只留一条，不同菜品用到同一食材分别保留（`鸡蛋羹` 的鸡蛋与 `韭菜鸡蛋` 的鸡蛋各一条）。prompt 同步调整。
 - **每 100g 快照**：`meal_food_item` 新增 `carbs_per_100g` / `calories_per_100g`；历史行为 `NULL`，读路径按 `carbs_g/weight_g×100` 反算。
 - **边界**：`composition` 只服务展示，不参与适食判定；`dilutedByWater` 只给提示不给水量克数；同名菜品会合并（无 occurrence 标识）。
 - **`foodsText` 去重**：同一食材可跨菜品出现（鸡蛋 → 鸡蛋羹 + 韭菜鸡蛋），保存简述按 foodName 去重，避免历史列表重复展示；缺省兜底同样去重。
+
+## 2026-12-08 今日指标折线图轮播
+
+- 新增只读 `GET /api/v1/vitals/trends?date=yyyy-MM-dd&deviceId?`，需要用户登录。只查询当前用户指定日期的有效记录；指定设备时必须属于当前用户，设备无当日数据时返回空点集，不回退到其他设备。
+- 返回 `{ date, selectedDeviceId, metrics:[{ metricType, unit, deviceId, deviceName, sampleCount, points:[{ recordedAt, value, secondaryValue }] }] }`，指标固定为HR/SLEEP/SPO2/BP/WEIGHT；血糖继续使用现有九时段与设备日查询。
+- 每个指标独立选择当日主源设备（没有主源标记时取最新记录的设备），该指标的整条线仅使用此设备的数据，避免混接不同设备。测量点按时间、记录ID升序；每条最多240个真实点，过密时等距取样并保留首尾，`sampleCount`仍为原有效样本数。
+- 单位：心率bpm、睡眠h（原分钟换算）、血氧%、血压mmHg、体重kg；血压value为收缩压、secondaryValue为舒张压，其他指标secondaryValue为空。空数据不补零，单点仅展示点。
+- 前端图表区域支持血糖及五类体征的手动左右切换、4秒自动轮播；触摸与切换动画期间暂停，结束后重新等待4秒。提醒、设备选择、详情页、后台及账号/日期变化期间停止或重置；“查看全部指标”切换至原有体征汇总界面。无数据库迁移。
 
 ## 2026-12-07 多体征与血糖按设备切换（合入独立仓）
 
@@ -22,8 +30,8 @@
   - `deviceId` 有值：从该设备当日快照按 `node_code` 取最新一条；无样本 `nodes=[]`；所选设备不在可选列表时回退最新汇览。
   - 返回 `{ date, selectedDeviceId, source: LATEST|DEVICE_SYNC, deviceOptions:[{ deviceId, deviceName, deviceCategory }], nodes:[{ nodeCode, glucoseValue, recordedAt }], overview:{ completed, avg } }`。
 - **扩展**：`GET /api/v1/glucose-records/summary` 增加可选 `deviceId`；有值时周曲线实测点/相关日历热力中的实测部分按该设备 `device_sync_sample` 聚合；正餐/预测仍走原 meal 逻辑；空则行为与现网一致。
-- **索引**：迁移 `V125__device_sync_sample_user_device_time_idx.sql` 增加 `(user_id, device_id, recorded_at)`。
-- **新表**：`health_vital_record`、`device_sync_vital_sample`；迁移 `V124__health_vital_and_sync_sample.sql`。
+- **索引**：迁移 `V123__device_sync_sample_user_device_time_idx.sql` 增加 `(user_id, device_id, recorded_at)`。
+- **新表**：`health_vital_record`、`device_sync_vital_sample`；迁移 `V122__health_vital_and_sync_sample.sql`。
 - **metricType 闭集**：`BP` / `HR` / `SPO2` / `WEIGHT` / `SLEEP`。
 - **主源规则**：同用户同 `record_date` 同 `metricType` 取「更新且字段完整」一条为 `isPrimary=true`；备源保留在按设备明细中。
 - **C 端只读**：

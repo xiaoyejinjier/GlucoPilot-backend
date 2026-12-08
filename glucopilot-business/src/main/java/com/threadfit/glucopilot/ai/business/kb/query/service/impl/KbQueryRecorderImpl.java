@@ -41,6 +41,10 @@ import java.util.List;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+    /**
+     * <p>检索审计的写入器：每次检索落一行 {@code kb_query_log}，并记录最终注入的 token 数。</p>
+     * <p>失败只 WARN 不抛：审计是旁路，不能因为写日志失败让用户问不了问题。</p>
+     */
 public class KbQueryRecorderImpl implements KbQueryRecorder {
 
     /** {@code raw_query} 列宽 500，超了由这里截，别让 insert 报 Data too long。 */
@@ -57,6 +61,10 @@ public class KbQueryRecorderImpl implements KbQueryRecorder {
     private final JsonUtils jsonUtils;
 
     @Override
+    /**
+     * {@inheritDoc}
+     * @param record 待写入的向量记录（块 ID + 向量 + 版本）
+     */
     public void record(KbQueryRecord record) {
         if (record == null) {
             return;

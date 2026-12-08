@@ -124,6 +124,46 @@ class AdminAiModelServiceTest {
     }
 
     @Test
+    void 向量模型标默认只清向量池的旧默认() {
+        stubInsert(7L);
+        when(mapper.selectCount(any())).thenReturn(0L);
+
+        // 2026-12-07 修：clearOtherDefaults 的 SQL 原来只区分 vision / text，
+        // 传 "embed" 时一行都不匹配 ⇒ 设第二个向量默认时第一个不会被清掉，库里出现两个默认行。
+        service.create(request("embed", true));
+
+        verify(mapper).clearOtherDefaults(7L, "embed");
+    }
+
+    @Test
+    void 向量模型应把维度一起落库() {
+        stubInsert(7L);
+        when(mapper.selectCount(any())).thenReturn(0L);
+
+        // 维度是模型属性：换模型不必改 ai.kb.embed.dim；
+        // 后端拿它与 PG 的 vector(N) 列宽比对，不一致会拒绝启动向量化。
+        service.create(request("embed", 1024, false));
+
+        ArgumentCaptor<AiModelConfigEntity> captor = ArgumentCaptor.forClass(AiModelConfigEntity.class);
+        verify(mapper).insert(captor.capture());
+        assertEquals(1024, captor.getValue().getEmbeddingDim());
+    }
+
+    @Test
+    void 取消向量能力时应清空维度() {
+        stubInsert(7L);
+        when(mapper.selectCount(any())).thenReturn(0L);
+
+        // 只留 text 却还挂着 1024，会让「这条模型声明了维度」变成假话，
+        // 后台也会看到一条对话模型带着维度值。
+        service.create(request("text", 1024, false));
+
+        ArgumentCaptor<AiModelConfigEntity> captor = ArgumentCaptor.forClass(AiModelConfigEntity.class);
+        verify(mapper).insert(captor.capture());
+        assertNull(captor.getValue().getEmbeddingDim());
+    }
+
+    @Test
     void 能力集合要按token原样保存() {
         stubInsert(7L);
         when(mapper.selectCount(any())).thenReturn(0L);
@@ -278,6 +318,13 @@ class AdminAiModelServiceTest {
             return 1;
         });
         when(mapper.selectById(generatedId)).thenAnswer(invocation -> saved[0]);
+    }
+
+    /** 带向量维度的保存请求（只有向量模型用得上）。 */
+    private static AdminAiModelDtos.SaveRequest request(String capability, Integer embeddingDim, boolean asDefault) {
+        AdminAiModelDtos.SaveRequest request = request(capability, asDefault);
+        request.setEmbeddingDim(embeddingDim);
+        return request;
     }
 
     private static AdminAiModelDtos.SaveRequest request(String capability, boolean asDefault) {

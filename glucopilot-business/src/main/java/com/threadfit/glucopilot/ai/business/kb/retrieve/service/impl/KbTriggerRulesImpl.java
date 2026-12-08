@@ -25,6 +25,13 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Service
+    /**
+     * <p>预检索触发规则：判断"这句话要不要先去查知识库"。</p>
+     * <p>判据是医学词表（药名/指标/用药动作）与症状正则，<b>不含单位</b>——
+     * "mg" 这种词几乎每句医嘱都会出现，用它触发会让每一轮都去检索。
+     * 把"要不要查"从模型手里拿走的理由：模型经常在明显该查的时候不查，而它不查的时候
+     * 用户看到的就是凭记忆编的答案。</p>
+     */
 public class KbTriggerRulesImpl implements KbTriggerRules {
 
     /** 参与触发的词表类型。 */
@@ -40,11 +47,19 @@ public class KbTriggerRulesImpl implements KbTriggerRules {
 
     private final KbMedicalTermMapper termMapper;
 
+    /**
+     * 构造规则实现。
+     * @param termMapper 术语 Mapper（取启用中的术语，避免块编辑时的 N+1）
+     */
     public KbTriggerRulesImpl(KbMedicalTermMapper termMapper) {
         this.termMapper = termMapper;
     }
 
     @Override
+    /**
+     * {@inheritDoc}
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public Trigger decide(String text) {
         if (text == null || text.isBlank()) {
             return Trigger.none();

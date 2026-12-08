@@ -63,6 +63,17 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 // 管道与向量、embedding 使用同一总开关，关闭时不强制装配可选依赖。
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
+    /**
+     * <p>离线索引管道：领取任务 → 解析+切分 → 落块 → 分批向量化 → 写 PG 并置就绪。</p>
+     * <p>五步的事务边界是本类的核心设计：<ol>
+     *   <li>领取与置终态是短事务（条件 UPDATE）；</li>
+     *   <li>解析、切分、调 embedding <b>不在事务里</b>——模型调用可能几秒到几十秒，占着连接会拖垮连接池；</li>
+     *   <li>落块是短事务（批级）；</li>
+     *   <li>写 PG 成功之后才置 READY，反了会出现"标了就绪但没有向量"的假成功。</li>
+     * </ol>
+     * <p>下架竞态（跑着跑着文档被下架）用"写 PG 前回查 MySQL 状态"处理：不再是 PUBLISHED 就
+     * 取消并清场，这是"没有分布式事务但也不会把下架的向量写回去"的关键。</p>
+     */
 public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexPipelineServiceImpl.class);
@@ -91,6 +102,18 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
     private final AiKbProperties properties;
 
     @Override
+    /** {@inheritDoc} */
+    /**
+     * 执行一条索引任务（五步，顺序不可调换）：
+     * 条件领取 → 解析+切分（无事务）→ 短事务落块 → 分批 embedding（无事务）→
+     * 回查状态后写 PG 并置 READY（短事务）。
+     * <p>失败一律转成 {@link KbIndexException} 并按分类回写任务行；
+     * 版本/审阅状态在执行期间变了就置 CANCELLED（不是 FAILED）——
+     * 那是"这次不必做了"，不是"做错了"。</p>
+     * @return 本次执行的结果（含块数、耗时与失败分类）
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param trigger 触发方式（`publish` / `manual` / `reconcile`，只进日志与审计）
+     */
     public KbIndexResult run(long taskId, String trigger) {
         long start = System.currentTimeMillis();
         KbIndexTask task = taskMapper.selectById(taskId);
@@ -216,6 +239,12 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
         String fileName = "doc-" + version.getDocId() + "-v" + version.getDocVersion()
                 + "." + (version.getFileType() == null ? "bin" : version.getFileType());
         try {
+            // media type 传 null 是刻意的：kb_doc_version 没存 media_type（V107 只有 file_type），
+            // 而索引管道是从库里重放的后台任务，没有 HTTP 请求上下文可用。
+            // 判定本身不受影响——ParserRegistry 的顺序是 magic → 扩展名 → media type：
+            // pdf/docx 靠文件头，md/txt 靠上面按 file_type 拼出的扩展名，media type 只是第三顺位兜底。
+            // 代价是少一条 CONTENT_TYPE_MISMATCH 警告（"上报 text/plain、实际是 pdf"这类）。
+            // 真要这条信号，正确做法是在上传时（KbDocumentServiceImpl 手上有 media type）落库，而不是在这里编一个。
             return parserRegistry.parse(new ParseSource(bytes, fileName, null));
         } catch (ParserException e) {
             KbIndexFailure failure = KbIndexFailure.fromParse(e.code());

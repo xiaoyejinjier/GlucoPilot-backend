@@ -32,7 +32,10 @@ public final class HeadingHeuristics {
     private HeadingHeuristics() {
     }
 
-    /** 中位数（空列表返回 0）。用中位数而不是平均数：一页里几个大字号标题不该把"正文基准"抬高。 */
+    /**
+     * 中位数（空列表返回 0）。用中位数而不是平均数：一页里几个大字号标题不该把"正文基准"抬高。
+     * @param values 候选值（按方法说明）
+     */
     public static double median(List<Double> values) {
         if (values == null || values.isEmpty()) {
             return 0d;
@@ -46,7 +49,10 @@ public final class HeadingHeuristics {
         return (sorted.get(mid - 1) + sorted.get(mid)) / 2d;
     }
 
-    /** 是否像一句话（以句末标点结尾）。 */
+    /**
+     * 是否像一句话（以句末标点结尾）。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public static boolean endsWithSentencePunct(String text) {
         if (text == null || text.isEmpty()) {
             return false;
@@ -55,7 +61,10 @@ public final class HeadingHeuristics {
         return SENTENCE_PUNCT.indexOf(last) >= 0;
     }
 
-    /** 是否带编号（「3.1」「二、」「第三章」「Chapter 3」）——编号是标题的强信号。 */
+    /**
+     * 是否带编号（「3.1」「二、」「第三章」「Chapter 3」）——编号是标题的强信号。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public static boolean looksNumbered(String text) {
         if (text == null || text.isBlank()) {
             return false;
@@ -66,9 +75,9 @@ public final class HeadingHeuristics {
     /**
      * 综合判定。
      *
-     * @param fontSize  该行字号
-     * @param bodySize  正文中位字号（调用方按整篇或整页算）
-     * @param text      该行文本
+     * @param fontSize 字号（pt）
+     * @param bodySize 正文字号（pt），用于判定标题相对大小
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
      */
     public static boolean isHeadingLike(double fontSize, double bodySize, String text) {
         if (text == null) {
@@ -89,8 +98,8 @@ public final class HeadingHeuristics {
     /**
      * 从字号推层级：最大的标题算一级，逐级下降。
      *
-     * @param fontSize 该行字号
      * @param maxSize  标题中出现的最大字号
+     * @param fontSize 字号（pt）
      */
     public static int levelFor(double fontSize, double maxSize) {
         if (maxSize <= 0) {
@@ -106,7 +115,10 @@ public final class HeadingHeuristics {
         return 3;
     }
 
-    /** 从编号推层级：「3.1.2」→3、「3.1」→2、「3」「第三章」→1。 */
+    /**
+     * 从编号推层级：「3.1.2」→3、「3.1」→2、「3」「第三章」→1。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
+     */
     public static int levelFromNumbering(String text) {
         if (text == null) {
             return 0;

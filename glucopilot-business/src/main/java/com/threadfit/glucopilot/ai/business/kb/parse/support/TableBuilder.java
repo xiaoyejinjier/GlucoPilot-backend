@@ -20,6 +20,11 @@ public final class TableBuilder {
     /** 单元格：文本 + 横跨列数（1 表示未合并）。 */
     public record Cell(String text, int span) {
 
+        /**
+         * 构造一个占一列的单元格。
+         * @return 跨度为 1 的单元格
+         * @param text 待处理文本（已规范化或待规范化，按方法说明）
+         */
         public static Cell of(String text) {
             return new Cell(text, 1);
         }
@@ -84,7 +89,11 @@ public final class TableBuilder {
         return new Result(header, List.copyOf(rows));
     }
 
-    /** 补齐/截断到指定列数。 */
+    /**
+     * 补齐/截断到指定列数。
+     * @param row 单行数据（列名已对齐到字段）
+     * @param width 表格列数（以第一行为准）
+     */
     public static List<String> fit(List<String> row, int width) {
         List<String> out = new ArrayList<>(width);
         for (int i = 0; i < width; i++) {

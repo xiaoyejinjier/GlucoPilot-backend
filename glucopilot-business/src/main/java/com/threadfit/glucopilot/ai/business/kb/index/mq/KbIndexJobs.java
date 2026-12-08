@@ -26,6 +26,11 @@ import lombok.RequiredArgsConstructor;
  */
 @Component
 @RequiredArgsConstructor
+    /**
+     * <p>索引任务的投递口：先落库（插入 {@code PENDING} 任务行），再投 MQ。</p>
+     * <p>顺序不能反：先投递后落库，消费端可能在行还不存在时就抢不到任务；
+     * 投递失败也不要紧——行已经在了，补扫会在 5 分钟内捡起来。这就是"业务表当 outbox"。</p>
+     */
 public class KbIndexJobs {
 
     private static final Logger LOG = LoggerFactory.getLogger(KbIndexJobs.class);
@@ -36,6 +41,10 @@ public class KbIndexJobs {
 
     /**
      * @return {@code true} 已交给任务队列；{@code false} 通道关闭或派发失败（等补扫）
+     * @param taskId 索引任务 ID（`kb_index_task.id`）
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param trigger 触发方式（`publish` / `manual` / `reconcile`，只进日志与审计）
      */
     public boolean publish(long taskId, Long docId, Integer docVersion, String trigger) {
         if (!jobProperties.isEventDriven()) {

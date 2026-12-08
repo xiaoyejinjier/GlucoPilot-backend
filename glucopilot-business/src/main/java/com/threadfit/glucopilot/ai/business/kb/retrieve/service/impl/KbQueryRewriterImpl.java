@@ -28,6 +28,11 @@ import java.util.Optional;
  */
 @Slf4j
 @Service
+    /**
+     * <p>指代改写：只在"短问句 + 含指代词 + 有上一轮"三条同时成立时，把「它」「这个」换成上一轮的主题。</p>
+     * <p>三条门槛都是为了省钱与降噪：长问句通常自带上下文；没有上一轮就没有可替换的对象；
+     * 改写失败必须原样返回（宁可查得差一点，也不能把用户的问题改错）。</p>
+     */
 public class KbQueryRewriterImpl implements KbQueryRewriter {
 
     /** 超过这个长度就不是「追问」，不需要消解指代。 */
@@ -60,12 +65,24 @@ public class KbQueryRewriterImpl implements KbQueryRewriter {
 
     private final AiChatClientRegistry chatClientRegistry;
 
+    /**
+     * 构造改写器。
+     * @param registry 提供底模客户端（改写用便宜的那个）
+     * @param properties 知识库配置（是否启用、回看条数、超时）
+     * @param chatMessageMapper 对话消息 Mapper（只读最近若干条用户消息，用于指代改写）
+     * @param chatClientRegistry 对话客户端注册表（只取无工具的 utility client）
+     */
     public KbQueryRewriterImpl(ChatMessageMapper chatMessageMapper, AiChatClientRegistry chatClientRegistry) {
         this.chatMessageMapper = chatMessageMapper;
         this.chatClientRegistry = chatClientRegistry;
     }
 
     @Override
+    /**
+     * {@inheritDoc}
+     * @param query 检索问句或 SQL 条件（按方法说明）
+     * @param sessionId 会话 ID（`chat_session.id`）
+     */
     public String rewrite(String query, Long sessionId) {
         String raw = query == null ? "" : query.trim();
         if (raw.isEmpty() || sessionId == null || raw.length() > SHORT_QUERY_CHARS || !hasAnaphora(raw)) {

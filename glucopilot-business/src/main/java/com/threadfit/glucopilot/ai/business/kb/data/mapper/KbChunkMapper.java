@@ -25,6 +25,12 @@ import java.util.List;
  * text-embedding-v3 算过"，而实际上它对应的是上一版正文。
  */
 @Mapper
+    /**
+     * <p>{@code kb_chunk} 的数据访问：按版本取块、词法检索、取正文、向量状态流转、计数。</p>
+     * <p>词法检索走 {@code FULLTEXT ... WITH PARSER ngram}（中文按 2 字切分），
+     * 只返回 chunkId 与分数，正文由 {@code selectContentsByIds} 二次取回——
+     * 这样"排序"与"取正文"可以分开优化，也避免大字段参与排序。</p>
+     */
 public interface KbChunkMapper extends BaseMapper<KbChunk> {
 
     /** 某文档某版本的全部分块（含 SUPERSEDED，重切时按 index 对齐用）。 */

@@ -21,6 +21,16 @@ import java.util.List;
  * 抢不到就返回 409「状态已变化，请刷新」。
  */
 @Mapper
+    /**
+     * <p>{@code kb_doc_version} 的数据访问，分成三组：</p>
+     * <ul>
+     *   <li>管道侧：{@code selectByDocAndVersion}（不含大字段 blocks_json）；</li>
+     *   <li>管理端：{@code selectFull}（含 blocks_json）、{@code listByDoc}、{@code selectByContentHash}；</li>
+     *   <li>状态流转：提交/驳回/打回/发布/下架，全部是带旧状态谓词的条件 UPDATE。</li>
+     * </ul>
+     * <p>另有检索侧的回源校验 {@code selectVisible}（PUBLISHED + 在有效期内 + 未删除），
+     * 它是"治理在 MySQL、向量在 PG"不需要分布式事务的关键一环。</p>
+     */
 public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
 
     /**

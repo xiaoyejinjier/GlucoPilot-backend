@@ -41,6 +41,10 @@ public class ParserRegistry {
 
     private final Map<DocumentFormat, DocumentParser> parsers = new EnumMap<>(DocumentFormat.class);
 
+    /**
+     * 构造注册表。<b>启动期就校验</b>：同一格式注册两次直接抛异常，避免运行到一半才发现。
+     * @param discovered 探测到的格式（扩展名与 magic 冲突时以 magic 为准）
+     */
     public ParserRegistry(List<DocumentParser> discovered) {
         List<DocumentParser> list = discovered == null ? List.of() : discovered;
         for (DocumentParser parser : list) {
@@ -58,12 +62,19 @@ public class ParserRegistry {
         return new ArrayList<>(parsers.keySet());
     }
 
+    /**
+     * 某个格式是否有解析器。
+     *
+     * @param format 文档格式（PDF / DOCX / MARKDOWN / TXT）
+     * @return 已注册时为 true
+     */
     public boolean supports(DocumentFormat format) {
         return parsers.containsKey(format);
     }
 
     /**
      * 判定格式（不解析）。判不出来时抛 {@link ParserException}（{@code UNSUPPORTED_FORMAT}）。
+     * @param source 数据来源（`kb_doc_version.source_type`：UPLOAD / MANUAL / URL）
      */
     public DocumentFormat detect(ParseSource source) {
         Optional<DocumentFormat> byMagic = detectByMagic(source.bytes());
@@ -85,6 +96,7 @@ public class ParserRegistry {
 
     /**
      * 解析入口：校验大小 → 判定格式 → 交给对应解析器。
+     * @param source 数据来源（`kb_doc_version.source_type`：UPLOAD / MANUAL / URL）
      */
     public ParsedDocument parse(ParseSource source) {
         if (source == null) {
@@ -167,7 +179,10 @@ public class ParserRegistry {
         return true;
     }
 
-    /** 供解析器复用：把层级夹到 {@link #MAX_HEADING_LEVEL}。 */
+    /**
+     * 供解析器复用：把层级夹到 {@link #MAX_HEADING_LEVEL}。
+     * @param level 标题层级（1~3）；块编辑里 0 表示降级为正文
+     */
     public static int clampLevel(int level) {
         if (level < 1) {
             return 1;

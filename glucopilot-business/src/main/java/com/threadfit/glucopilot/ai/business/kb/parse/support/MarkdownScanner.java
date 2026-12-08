@@ -41,6 +41,7 @@ public final class MarkdownScanner {
 
     /**
      * 扫描整篇 Markdown。
+     * @param text 待处理文本（已规范化或待规范化，按方法说明）
      */
     public static ScanResult scan(String text) {
         List<Block> blocks = new ArrayList<>();

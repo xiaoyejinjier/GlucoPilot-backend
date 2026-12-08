@@ -118,6 +118,9 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     /** 单篇文档能接受的原文上限与解析器保持一致（30MB）。 */
     private static final long MAX_FILE_BYTES = ParserRegistry.MAX_BYTES;
 
+    /** 切片全文回传上限：正常切片远小于它（目标 300~800 字），超长只可能是整张表格或异常拼接。 */
+    private static final int PASSAGE_MAX_CHARS = 4000;
+
     private static final DateTimeFormatter CODE_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private final KbDocMapper docMapper;
@@ -532,7 +535,7 @@ public class KbDocumentServiceImpl implements KbDocumentService {
             }
             rows.add(new KbDocDtos.ChunkVo(chunk.chunkIndex(), chunk.headingPath(), chunk.tokenEstimate(),
                     chunk.charCount(), chunk.strategy() == null ? null : chunk.strategy().name(),
-                    preview(chunk.content(), 80)));
+                    preview(chunk.content(), 80), preview(chunk.content(), PASSAGE_MAX_CHARS)));
         }
         return new KbDocDtos.ChunkPreviewVo(chunks.size(), totalTokens, rows, warning);
     }

@@ -17,7 +17,7 @@ import java.util.List;
      */
 public interface KbEvalRunMapper extends BaseMapper<KbEvalRun> {
 
-    @Select("SELECT id, run_code, embed_model, chunk_config, chunk_count, case_count, recall5, mrr,"
+    @Select("SELECT id, run_code, embed_model, chunk_config, top_k, chunk_count, case_count, recall5, mrr,"
             + " citation_acc, unsupported, status, started_at, finished_at, created_by"
             + " FROM kb_eval_run ORDER BY id DESC LIMIT #{limit}")
     List<KbEvalRun> selectRecent(int limit);

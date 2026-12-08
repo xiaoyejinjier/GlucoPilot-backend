@@ -15,13 +15,14 @@ import java.util.List;
  *   <li>{@code recall5}：前 5 名里有没有相关块（命中率，最关心）。</li>
  *   <li>{@code mrr}：相关块排得靠不靠前（名次质量）。</li>
  *   <li>{@code citationAcc}：返回的片段里有多少比例属于"该引用的文档"（引对没引对）。</li>
- *   <li>{@code unsupported}：有多少比例的用例出现了越界文档引用（最大的风险信号）。</li>
+ *   <li>{@code unsupported}：写了白名单的题里，有多少比例出现了白名单外的引用（最大的风险信号）。
+ *       分母是<b>有白名单的题</b>，不限文档的题不参与——对它们"引错"没有定义。</li>
  * </ul>
  */
 public interface KbEvalService {
 
-    /** 一轮评测的摘要（列表页用）。 */
-    record RunView(Long id, String runCode, String embedModel, Integer caseCount, Integer chunkCount,
+    /** 一轮评测的摘要（列表页用）。{@code topK} 单列，便于把不同条数的两轮并排比较。 */
+    record RunView(Long id, String runCode, String embedModel, Integer topK, Integer caseCount, Integer chunkCount,
                    BigDecimal recall5, BigDecimal mrr, BigDecimal citationAcc, BigDecimal unsupported,
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }

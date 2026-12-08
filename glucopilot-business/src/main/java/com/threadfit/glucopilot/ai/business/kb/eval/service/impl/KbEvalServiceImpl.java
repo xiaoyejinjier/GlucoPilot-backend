@@ -102,6 +102,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         run.setRunCode(LocalDateTime.now().format(RUN_CODE) + "-k" + limit);
         run.setEmbedModel(kbProperties.getEmbed().getModel());
         run.setChunkConfig("{\"topK\":" + limit + "}");
+        run.setTopK(limit);
         run.setCaseCount(cases.size());
         run.setChunkCount(chunkMapper.countReadyAll());
         run.setStatus("RUNNING");
@@ -174,6 +175,9 @@ public class KbEvalServiceImpl implements KbEvalService {
             Set<Long> allowed = resolveAllowed(evalCase.getAllowedDocIds());
             // null = 不限文档；空集 = 白名单写了但一个都没匹配到（此时任何片段都不算命中）
             boolean unlimited = allowed == null;
+            if (!unlimited) {
+                acc.limitedCases++;
+            }
             KbRetrieveResult result = retriever.retrieve(
                     KbRetrieveQuery.of(evalCase.getQuestion(), evalCase.getCategory(), limit));
             List<KbPassage> passages = result.passages();
@@ -270,7 +274,8 @@ public class KbEvalServiceImpl implements KbEvalService {
         run.setRecall5(ratio(acc.hits, caseCount));
         run.setMrr(ratio(acc.mrrSum, caseCount));
         run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inScopePassages, acc.passages));
-        run.setUnsupported(ratio(acc.outOfScopeCases, caseCount));
+        // 分母只算「写了白名单的题」：不限文档的题没有"引错"这个概念，算进分母只会稀释指标
+        run.setUnsupported(ratio(acc.outOfScopeCases, acc.limitedCases));
     }
 
     private static BigDecimal ratio(double numerator, int denominator) {
@@ -310,7 +315,7 @@ public class KbEvalServiceImpl implements KbEvalService {
     }
 
     private static RunView toView(KbEvalRun run) {
-        return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getCaseCount(),
+        return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(), run.getCaseCount(),
                 run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
                 run.getStatus(), run.getStartedAt(), run.getFinishedAt());
     }
@@ -330,6 +335,9 @@ public class KbEvalServiceImpl implements KbEvalService {
         private int passages;
 
         private int inScopePassages;
+
+        /** 写了白名单的题数：越界率的分母（不限文档的题不参与，"引错"对它们没有定义）。 */
+        private int limitedCases;
 
         private int outOfScopeCases;
     }

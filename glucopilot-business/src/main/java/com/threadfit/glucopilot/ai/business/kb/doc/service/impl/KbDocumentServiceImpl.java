@@ -769,13 +769,29 @@ public class KbDocumentServiceImpl implements KbDocumentService {
                 doc.getGmtModified() == null ? doc.getGmtCreate() : doc.getGmtModified());
     }
 
+    /**
+     * 版本行：{@code parsed} 表示"这个版本已经有块序列，可以预览/复核/提交审阅"。
+     *
+     * <p>不能只看 {@code blocks_json} 是否存在：详情页的版本导航走 {@code listByDoc}，
+     * 那条 SQL 故意不选大字段 {@code blocks_json}（一页可能十几个版本），于是这里的实体
+     * 永远读不到它，{@code parsed} 会恒为 false，前端「提交审阅」按钮就永远不出现
+     * （2026-12-08 用户报的 bug）。</p>
+     *
+     * <p>{@code parsed_revision} 是"解析过几次"的计数器，只有解析成功才 +1，且那条查询是选它的；
+     * 两者取或即可：有块序列（走 selectFull 的路径），或者解析过至少一次（走 listByDoc 的路径）。</p>
+     *
+     * @param version 版本实体，可能来自 {@code selectFull}（含 blocks_json）或 {@code listByDoc}（不含）
+     * @return 对外版本行；入参为 {@code null} 时返回 {@code null}
+     */
     private KbDocDtos.VersionRow toVersionRow(KbDocVersion version) {
         if (version == null) {
             return null;
         }
+        boolean parsed = StringUtils.hasText(version.getBlocksJson())
+                || (version.getParsedRevision() != null && version.getParsedRevision() > 0);
         return new KbDocDtos.VersionRow(version.getDocVersion(), version.getReviewState(), version.getSourceType(),
                 version.getFileType(), version.getFileSize(), version.getChunkCount(), version.getTokenCount(),
-                version.getParsedRevision(), StringUtils.hasText(version.getBlocksJson()), isEdited(version),
+                version.getParsedRevision(), parsed, isEdited(version),
                 version.getSubmittedAt(), version.getReviewedAt(), version.getPublishedAt(),
                 version.getRejectNote(), version.getGmtCreate());
     }

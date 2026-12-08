@@ -9,6 +9,7 @@ import com.threadfit.glucopilot.meal.suitability.engine.SuitabilityRuleEngine;
 import com.threadfit.glucopilot.meal.suitability.entity.FoodSuitabilityRule;
 import com.threadfit.glucopilot.meal.suitability.mapper.FoodSuitabilityRuleMapper;
 import com.threadfit.glucopilot.meal.suitability.service.SuitabilityConfigService;
+import com.threadfit.glucopilot.meal.suitability.service.MealContextResolver;
 import com.threadfit.glucopilot.meal.suitability.service.impl.MealSuitabilityServiceImpl;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -39,6 +40,8 @@ class MealSuitabilityServiceImplTest {
     @Mock private FoodSuitabilityRuleMapper ruleMapper;
     @Mock private MealNutritionResolver nutritionResolver;
     @Mock private SuitabilityConfigService configService;
+    /** 情境取数（血糖/档案）在响应层测试里不关心，返回 null 即「正餐、无餐前血糖」。 */
+    @Mock private MealContextResolver contextResolver;
     @InjectMocks private MealSuitabilityServiceImpl service;
 
     private static final Map<String, String> CONFIG = Map.of(
@@ -183,6 +186,36 @@ class MealSuitabilityServiceImplTest {
         assertEquals("INTRINSIC", response.getItems().get(0).getFocusReason());
         assertEquals("重点关注：薯条 升糖负担高，建议换用升糖负担更低的食物",
                 response.getFocusItems().get(0).getText());
+    }
+
+    @Test
+    void previewAssemblesStructureAdvicesWithDisclaimer() {
+        // 260g 米饭 + 少量青菜：主食克重超 200g → 主结论「主食偏多」；无蛋白质 → 次要提示；
+        // 蔬菜已有 → 不得再出「缺少蔬菜」
+        when(ruleMapper.selectList(any())).thenReturn(List.of(glHighRule(null)));
+        MealSuitabilityDtos.ItemInput rice = resolvedItem("米饭", null, "78", null);
+        rice.setCategoryCode(1);
+        rice.setWeightG(new BigDecimal("260"));
+        MealSuitabilityDtos.ItemInput veg = resolvedItem("青菜", null, "4", null);
+        veg.setCategoryCode(3);
+        veg.setWeightG(new BigDecimal("100"));
+        when(nutritionResolver.resolve(anyList(), eq(true))).thenReturn(List.of(rice, veg));
+        when(configService.configMap()).thenReturn(CONFIG);
+        MealSuitabilityDtos.MealContext context = new MealSuitabilityDtos.MealContext();
+        context.setMealType("MAIN_MEAL");
+        when(contextResolver.resolve(any(), any(), any(), any())).thenReturn(context);
+
+        MealSuitabilityDtos.PreviewResponse response = service.preview(1L, request(null));
+
+        assertEquals("STAPLE_OVER", response.getAdvices().get(0).getCode());
+        assertTrue(response.getAdvices().get(0).getPrimary());
+        assertEquals("NO_PROTEIN", response.getAdvices().get(1).getCode());
+        // 依据句必须自带免责声明（折叠后也能看见）
+        assertTrue(response.getAdvices().get(0).getReasonText().contains("不构成医疗建议"));
+        assertTrue(response.getStructures().stream().noneMatch(f -> "NO_VEG".equals(f.getCode())));
+        // 情境字段始终透出（血糖未记录时 preMealGlucose 为 null）
+        org.junit.jupiter.api.Assertions.assertNotNull(response.getContext());
+        assertNull(response.getContext().getPreMealGlucose());
     }
 
     private MealSuitabilityDtos.PreviewRequest request(String ruleVersion) {

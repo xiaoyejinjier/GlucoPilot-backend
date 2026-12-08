@@ -214,6 +214,70 @@ public final class MealSuitabilityDtos {
         private Attribution attribution;
         /** 免责声明（定稿待法务/营养师双签） */
         private String disclaimer;
+        /**
+         * 饮食建议：最多 3 条，<b>第 1 条为主结论</b>，第 2、3 条为主要结论之外的次要提示（前端折叠）。
+         * 顺序即优先级：安全（餐前血糖）&gt; 结构缺失 &gt; 单项标签 &gt; 正向结论。
+         */
+        private List<MealAdvice> advices;
+        /** 整餐结构判定明细，只含<b>已命中</b>的项，供「查看依据」逐条展开 */
+        private List<StructureFinding> structures;
+        /** 情境：餐次类型与餐前血糖取数结果（未记录血糖时 preMealGlucose 为 null） */
+        private MealContext context;
+    }
+
+    /**
+     * 一条饮食建议。
+     * <p>文案三段式：{@code leadText}（结论）+ {@code actionText}（怎么做）+ {@code reasonText}（依据，含免责声明）。
+     * 服务端只给「通用参考」口气，不下诊断结论。
+     */
+    @Data
+    public static class MealAdvice {
+        /** 建议编码：STAPLE_OVER|NO_VEG|NO_PROTEIN|STARCH_VEG_AS_DISH|ITEM_HIGH|ITEM_MODERATE|INFO_MISSING|LOW_CONFIDENCE|GLUCOSE_WARN|GLUCOSE_HIGH|BALANCED|SNACK_RISK|SNACK_OK */
+        private String code;
+        /** 建议来源域：MEAL=整餐结构|ITEM=单项标签|GLUCOSE=餐前血糖|SNACK=加餐 */
+        private String scope;
+        /** 严重度：HIGH|MODERATE|LOW|UNKNOWN（与单项档位同一套词汇） */
+        private String level;
+        /** 结论句 */
+        private String leadText;
+        /** 建议动作句 */
+        private String actionText;
+        /** 依据句（含「仅供参考，不构成医疗建议」免责声明） */
+        private String reasonText;
+        /** 是否主结论（最多 1 条为 true） */
+        private Boolean primary;
+    }
+
+    /** 整餐结构判定明细（依据展示用）。 */
+    @Data
+    public static class StructureFinding {
+        /** 与 MealAdvice.code 同编码 */
+        private String code;
+        /** 展示名，如「主食偏多」 */
+        private String name;
+        /** HIGH|MODERATE|LOW|UNKNOWN */
+        private String level;
+        /** 判定数据依据，如「主食合计 260g（>200g）」 */
+        private String detail;
+    }
+
+    /** 判定情境：餐次类型 + 餐前血糖 + 本次使用的血糖阈值。 */
+    @Data
+    public static class MealContext {
+        /** 请求的餐点节点；未知时为 null */
+        private String nodeCode;
+        /** MAIN_MEAL=正餐（结构判定）| SNACK=加餐/其他（只判风险标签） */
+        private String mealType;
+        /** 餐前血糖 mmol/L；当日该餐次未记录时为 null（不拿旧值凑） */
+        private BigDecimal preMealGlucose;
+        /** 健康档案糖尿病类型 0未填/1一型/2二型/3妊娠/4其他 */
+        private Integer diabetesType;
+        /** 本次使用的「偏高」阈值 */
+        private BigDecimal glucoseWarnThreshold;
+        /** 本次使用的「过高」阈值 */
+        private BigDecimal glucoseHighThreshold;
+        /** 血糖阈值是否仍待内分泌医生按 diabetesType 确认（当前为默认值） */
+        private Boolean glucoseThresholdPendingReview;
     }
 
     /** 统计页血糖归因（attribution）输出。 */

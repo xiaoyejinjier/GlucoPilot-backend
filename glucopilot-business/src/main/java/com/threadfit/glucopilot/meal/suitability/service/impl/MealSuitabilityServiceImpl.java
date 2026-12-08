@@ -7,15 +7,19 @@ import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
 import com.threadfit.glucopilot.meal.service.MealNutritionResolver;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos;
 import com.threadfit.glucopilot.meal.suitability.engine.AdviceResolver;
+import com.threadfit.glucopilot.meal.suitability.engine.MealStructureEngine;
+import com.threadfit.glucopilot.meal.suitability.engine.MealStructureThresholds;
 import com.threadfit.glucopilot.meal.suitability.engine.SuitabilityRuleEngine;
 import com.threadfit.glucopilot.meal.suitability.entity.FoodSuitabilityRule;
 import com.threadfit.glucopilot.meal.suitability.mapper.FoodSuitabilityRuleMapper;
 import com.threadfit.glucopilot.meal.suitability.service.MealSuitabilityService;
+import com.threadfit.glucopilot.meal.suitability.service.MealContextResolver;
 import com.threadfit.glucopilot.meal.suitability.service.SuitabilityConfigService;
 import com.threadfit.glucopilot.meal.support.MealAnalysisTexts;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +33,13 @@ import java.util.stream.Collectors;
  * <p>V94 起：判定主指标为 per100gGL（resolver 归一化时计算）；份量修正与整餐聚合参数取自
  * meal_suitability_config / meal_portion_adjust_rule；单项建议与 save 路径共用
  * {@link AdviceResolver}（不再本地维护兜底建议 map，保证保存前后文案一致）。
+ *
+ * <p>2026-12-08 起补两层（只影响 preview 响应，不改判定口径）：
+ * <ul>
+ *   <li>L2 整餐结构（主食过量 / 无蔬菜 / 无蛋白 / 高淀粉蔬菜当菜）与 L3 情境（餐前血糖、加餐）→
+ *       {@link MealStructureEngine}，输出 1 主 + 最多 2 条折叠建议；</li>
+ *   <li>情境取数（糖尿病类型、当日餐前血糖）→ {@link MealContextResolver}，<b>只读</b>不写库。</li>
+ * </ul>
  */
 @Service
 @RequiredArgsConstructor
@@ -52,6 +63,12 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
     /** 引擎无状态、不依赖容器，直接持有可避免新增配置类。 */
     private final SuitabilityRuleEngine engine = new SuitabilityRuleEngine();
 
+    /** 结构/情境引擎（L2+L3）：与单项引擎同一套纯函数约定。 */
+    private final MealStructureEngine structureEngine = new MealStructureEngine();
+
+    /** 情境取数（糖尿病类型 / 餐前血糖）：只读，不写库。 */
+    private final MealContextResolver contextResolver;
+
     @Override
     public MealSuitabilityDtos.PreviewResponse preview(Long userId, MealSuitabilityDtos.PreviewRequest request) {
         // userId 本期不参与判定：鉴权已在 Controller 强制，保留入参以固定服务契约（阶段 2 用于快照归属）
@@ -67,8 +84,12 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
         List<MealSuitabilityDtos.ItemInput> items = nutritionResolver.resolve(request.getItems(), true);
 
         Map<String, String> config = configService.configMap();
+        MealStructureThresholds thresholds = MealStructureThresholds.of(config);
+        // 餐前血糖按「当天该餐次对应的餐前节点」取；preview 没有记录日字段，用服务端当天
+        MealSuitabilityDtos.MealContext context =
+                contextResolver.resolve(userId, request.getNodeCode(), LocalDate.now(), thresholds);
         MealSuitabilityDtos.Evaluation evaluation = engine.evaluate(rules, items);
-        return toResponse(evaluation, items, ruleVersion, rules, config);
+        return toResponse(evaluation, items, ruleVersion, rules, config, thresholds, context);
     }
 
     /**
@@ -110,7 +131,9 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
                                                            List<MealSuitabilityDtos.ItemInput> normalizedItems,
                                                            String ruleVersion,
                                                            List<FoodSuitabilityRule> rules,
-                                                           Map<String, String> config) {
+                                                           Map<String, String> config,
+                                                           MealStructureThresholds thresholds,
+                                                           MealSuitabilityDtos.MealContext context) {
         Map<String, FoodSuitabilityRule> ruleByCode = rules.stream()
                 .filter(rule -> rule.getRuleCode() != null)
                 .collect(Collectors.toMap(FoodSuitabilityRule::getRuleCode, Function.identity(), (a, b) -> a));
@@ -162,6 +185,13 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
         response.setItems(previewItems);
         response.setAttribution(buildAttribution(normalizedItems));
         response.setDisclaimer(DISCLAIMER);
+        // 结构/情境建议：单项档位直接复用引擎输出，保证「建议」与「明细」同源
+        List<String> tiers = evaluation.getItems().stream().map(MealSuitabilityDtos.ItemResult::getTier).toList();
+        MealStructureEngine.Result structure =
+                structureEngine.evaluate(normalizedItems, tiers, context, thresholds, config, DISCLAIMER);
+        response.setAdvices(structure.advices());
+        response.setStructures(structure.findings());
+        response.setContext(context);
         return response;
     }
 

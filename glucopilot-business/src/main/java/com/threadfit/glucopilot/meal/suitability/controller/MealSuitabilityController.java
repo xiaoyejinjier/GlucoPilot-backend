@@ -15,7 +15,8 @@ import org.springframework.web.bind.annotation.RestController;
  * 餐食适食分析（C 端）- REST 控制器。
  * <p>接口表：
  * <ul>
- *   <li>POST /api/v1/meal-suitability/preview —— 纯规则预览；不写库、不调大模型、不读血糖，同输入同版本结果稳定。</li>
+ *   <li>POST /api/v1/meal-suitability/preview —— 规则预览；不写库、不调大模型。
+ *       只读血糖与健康档案（餐前血糖、糖尿病类型）用于情境判定，不修改任何记录。</li>
  * </ul>
  * 用户身份统一取自请求上下文（RequestContext）；本期 userId 不参与判定，但契约要求鉴权。
  */

@@ -1,5 +1,13 @@
 # API 契约
 
+## 2026-12-08 今日指标折线图轮播
+
+- 新增只读 `GET /api/v1/vitals/trends?date=yyyy-MM-dd&deviceId?`，需要用户登录。只查询当前用户指定日期的有效记录；指定设备时必须属于当前用户，设备无当日数据时返回空点集，不回退到其他设备。
+- 返回 `{ date, selectedDeviceId, metrics:[{ metricType, unit, deviceId, deviceName, sampleCount, points:[{ recordedAt, value, secondaryValue }] }] }`，指标固定为HR/SLEEP/SPO2/BP/WEIGHT；血糖继续使用现有九时段与设备日查询。
+- 每个指标独立选择当日主源设备（没有主源标记时取最新记录的设备），该指标的整条线仅使用此设备的数据，避免混接不同设备。测量点按时间、记录ID升序；每条最多240个真实点，过密时等距取样并保留首尾，`sampleCount`仍为原有效样本数。
+- 单位：心率bpm、睡眠h（原分钟换算）、血氧%、血压mmHg、体重kg；血压value为收缩压、secondaryValue为舒张压，其他指标secondaryValue为空。空数据不补零，单点仅展示点。
+- 前端图表区域支持血糖及五类体征的手动左右切换、4秒自动轮播；触摸与切换动画期间暂停，结束后重新等待4秒。提醒、设备选择、详情页、后台及账号/日期变化期间停止或重置；“查看全部指标”切换至原有体征汇总界面。无数据库迁移。
+
 ## 2026-12-07 多体征与血糖按设备切换（合入独立仓）
 
 - **主页不变**：记录页九时段仍只读 `glucose_record`（全设备最后一次成功同步覆盖写入）；不改 `(user_id, record_date, node_code)` 唯一键。

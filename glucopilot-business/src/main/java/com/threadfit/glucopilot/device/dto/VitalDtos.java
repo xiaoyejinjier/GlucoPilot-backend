@@ -5,11 +5,25 @@ import lombok.Data;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
 import java.util.List;
 
 public final class VitalDtos {
 
     private VitalDtos() {
+    }
+
+    /** 当天指标曲线，供记录页轮播；每项只使用一台设备的真实测量点。 */
+    public record TrendResponse(LocalDate date, String selectedDeviceId, List<MetricTrend> metrics) {
+    }
+
+    /** 指标单位、数据源与时间点；sampleCount为抽样前数量，points最多240项。 */
+    public record MetricTrend(String metricType, String unit, String deviceId, String deviceName,
+                              int sampleCount, List<TrendPoint> points) {
+    }
+
+    /** 实测时间及数值；secondaryValue仅血压使用，表示舒张压。 */
+    public record TrendPoint(LocalDateTime recordedAt, BigDecimal value, BigDecimal secondaryValue) {
     }
 
     @Data

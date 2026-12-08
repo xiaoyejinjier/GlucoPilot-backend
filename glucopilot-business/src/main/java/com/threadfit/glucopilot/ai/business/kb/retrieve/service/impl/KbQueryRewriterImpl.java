@@ -67,7 +67,6 @@ public class KbQueryRewriterImpl implements KbQueryRewriter {
 
     /**
      * 构造改写器。
-     * @param chatMessageMapper 用来取最近几条用户消息（只回看用户说的，不看模型回答）
      * @param registry 提供底模客户端（改写用便宜的那个）
      * @param properties 知识库配置（是否启用、回看条数、超时）
      * @param chatMessageMapper 对话消息 Mapper（只读最近若干条用户消息，用于指代改写）

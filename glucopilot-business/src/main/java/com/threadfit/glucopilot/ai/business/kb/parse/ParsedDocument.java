@@ -76,7 +76,6 @@ public record ParsedDocument(
 
     /**
      * 是否含有某一类警告。
-     * @param code 警告类型
      * @return 至少有一条该类型警告时为 true
      * @param code 错误码或业务编码（按方法说明）
      */

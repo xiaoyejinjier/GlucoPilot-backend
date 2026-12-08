@@ -39,8 +39,6 @@ public class KbIndexListener {
     /**
      * 接收一条消息并转交分派器。
      * @param message 原始 AMQP 消息（负载是 {@code JobEnvelope} 的 JSON）
-     * @param channel 当前信道，由分派器据此 ack/nack
-     * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
      * @param channel AI 通道（text / vision / embed）
      */
     public void onMessage(Message message, Channel channel) throws java.io.IOException {

@@ -49,8 +49,6 @@ public class MedicalTextGuard {
     /**
      * 抽取一份"指纹"。
      *
-     * @param text  待扫描的正文
-     * @param terms 已启用的医学词（一次查库、多块复用）
      * @param text 待处理文本（已规范化或待规范化，按方法说明）
      * @param terms 医学术语表（DRUG / METRIC / ACTION），用于块编辑前后的关键信息比对
      */

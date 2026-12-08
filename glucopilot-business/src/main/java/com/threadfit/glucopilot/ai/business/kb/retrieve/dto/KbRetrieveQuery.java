@@ -25,9 +25,6 @@ public record KbRetrieveQuery(String query, String category, int topK, Audience 
 
     /**
      * 构造一个"用户侧"检索请求。
-     * @param query 用户问题原文
-     * @param category 类目过滤（MEDICAL/PRODUCT），空则不限
-     * @param topK 最多返回几条片段
      * @return 检索请求（受众为 USER）
      * @param query 检索问句或 SQL 条件（按方法说明）
      * @param category 类目（MEDICAL / PRODUCT），空值表示不限
@@ -39,9 +36,6 @@ public record KbRetrieveQuery(String query, String category, int topK, Audience 
 
     /**
      * 构造一个"医生侧"检索请求：可见范围比用户侧大（含面向医生的文档）。
-     * @param query 医生的问题原文
-     * @param category 类目过滤
-     * @param topK 最多返回几条
      * @return 检索请求（受众为 DOCTOR）
      * @param query 检索问句或 SQL 条件（按方法说明）
      * @param category 类目（MEDICAL / PRODUCT），空值表示不限

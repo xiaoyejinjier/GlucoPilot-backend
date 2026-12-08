@@ -22,7 +22,6 @@ public final class TableBuilder {
 
         /**
          * 构造一个占一列的单元格。
-         * @param text 单元格文本
          * @return 跨度为 1 的单元格
          * @param text 待处理文本（已规范化或待规范化，按方法说明）
          */
@@ -47,7 +46,6 @@ public final class TableBuilder {
 
     /**
      * @param rawRows 原始行（每行的单元格可带横跨列数）
-     * @param rawRows 表格原始单元格文本（可能含跨列）
      */
     public static Result build(List<List<Cell>> rawRows) {
         if (rawRows == null || rawRows.isEmpty()) {

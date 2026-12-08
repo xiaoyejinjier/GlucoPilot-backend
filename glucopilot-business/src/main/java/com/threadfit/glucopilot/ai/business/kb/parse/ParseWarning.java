@@ -38,8 +38,6 @@ public record ParseWarning(Code code, String message) {
 
     /**
      * 构造一条警告。
-     * @param code 类型
-     * @param message 给人看的具体说明（会出现在预览页）
      * @param code 错误码或业务编码（按方法说明）
      * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
      */

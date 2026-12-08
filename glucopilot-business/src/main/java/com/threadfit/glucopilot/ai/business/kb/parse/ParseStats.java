@@ -41,7 +41,6 @@ public record ParseStats(
 
     /**
      * 补上耗时（解析完成后再填，所以需要一次不可变拷贝）。
-     * @param elapsedMs 解析耗时（毫秒）
      * @return 带耗时的新统计对象
      * @param elapsedMs 耗时（毫秒，只用于观测与落库，不参与判定）
      */

@@ -153,13 +153,10 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     /**
      * 待审队列（只含非本人提交、按提交时间升序）。
      * <p>分页在 SQL 里做：如果先查全量再在内存里排除自己，页码会随"自己提交的数量"漂移。</p>
-     * @param operatorId 当前操作人；用于排除自己提交的版本
      * @param pageNum 页码，从 1 开始
      * @param pageSize 每页条数
      * @return 待审分页结果（含总数，供前端显示"共 N 条待审"）
      * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
-     * @param pageNum 页码，从 1 起
-     * @param pageSize 每页条数
      */
     public ReviewQueue pendingReviews(Long operatorId, int pageNum, int pageSize) {
         int safePageNum = Math.max(pageNum, 1);
@@ -178,12 +175,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 分页查询文档列表，每行带上"最新版本"的状态、版本号与切片数。
      * <p>最新版本用一个 EXISTS 子查询取 MAX(doc_version) 再比状态：放在 SQL 里做是为了让
      * "按状态筛选"与"分页"共用同一个 WHERE，避免先分页后过滤导致条数不满。</p>
-     * @param category 类目，空则不限
-     * @param riskLevel 风险级别，空则不限
-     * @param reviewState 最新版本状态，空则不限
-     * @param audience 受众，空则不限
-     * @param keyword 编码/标题关键词，空则不限
-     * @param pageNum 页码
      * @param pageSize 每页条数
      * @return 文档分页结果
      * @param category 类目（MEDICAL / PRODUCT），空值表示不限
@@ -192,7 +183,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * @param audience 受众（USER 用户侧 / DOCTOR 医生侧），参与可见性过滤
      * @param keyword 关键词（用户原句或改写后的问句）
      * @param pageNum 页码，从 1 起
-     * @param pageSize 每页条数
      */
     public KbDocPage list(String category, String riskLevel, String reviewState, String audience, String keyword,
                           int pageNum, int pageSize) {
@@ -239,7 +229,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     @Override
     /**
      * 查询文档详情（含最新版本摘要）。
-     * @param docId 文档主键
      * @return 文档详情；文档不存在抛 404
      * @param docId 文档 ID（`kb_doc.id`）
      */
@@ -259,8 +248,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 新建文档主记录。
      * <p>编码在全库（含已删除行）必须唯一：唯一键含删除标记，所以这里查重时也带上已删除行，
      * 否则删掉的编码会被复用、历史审计对不上。</p>
-     * @param form 编码、标题、类目、风险、受众、备注
-     * @param operatorId 当前操作人，写入 created_by 并进审计
      * @return 新文档主键
      * @param form 请求体（字段校验见 DTO 上的注解）
      * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
@@ -325,10 +312,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     @Override
     /**
      * 生成一次性上传凭证。
-     * @param docId 文档主键
-     * @param fileName 原始文件名（取扩展名并校验白名单）
-     * @param sizeBytes 客户端声明的大小（提前拦截超大文件）
-     * @param operatorId 当前操作人
      * @return 凭证（storageKey、上传地址、有效期）
      * @param docId 文档 ID（`kb_doc.id`）
      * @param fileName 原始文件名（用于判定格式与展示，不做路径拼接）
@@ -359,9 +342,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 登记新版本：校验文件是否真的存在且大小一致，算内容指纹，同指纹直接复用旧版本。
      * <p>复用而不是新建，是为了让"同一份文件重复上传"不产生重复的块与重复的向量；
      * 返回的是<b>已存在的</b>那一版，调用方据此提示"该文件未变化"。</p>
-     * @param docId 文档主键
-     * @param form 存储键、文件名、版本标签
-     * @param operatorId 当前操作人
      * @return 新建或复用的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param form 请求体（字段校验见 DTO 上的注解）
@@ -419,9 +399,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 解析：读原文 → 解析成块 → 写回 blocks_json，并把 parsed_revision 加一。
      * <p>解析结果落库而不是每次重算：30MB 的 PDF 每次预览都重解析既慢又可能漂移，
      * 落库后才能做块级编辑（编辑要有稳定的对象可改）。</p>
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param operatorId 当前操作人
      * @return 解析预览
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -456,11 +433,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     @Override
     /**
      * 读取块级预览（分页 + 关键词过滤）。统计信息按当前块现算，不读历史 stats。
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param offset 起始块下标
-     * @param limit 最多返回块数
-     * @param keyword 正文关键词，空则不过滤
      * @return 预览结果
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -485,10 +457,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * <p>顺序：校验 baseRevision（乐观锁）→ 校验理由 → 校验医学文本锁与层级/长度 →
      * 条件 UPDATE 写回（带 parsed_revision 谓词）→ 若版本处于 IN_REVIEW 则自动打回 DRAFT。
      * 打回是为了让"改了内容还在等人审"这件事不可能发生。</p>
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param form 修订请求
-     * @param operatorId 当前操作人
      * @return 修订结果
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -536,9 +504,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     @Override
     /**
      * 切片预览：用默认参数试切一遍，只读不落库。
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param limit 最多展示块数
      * @return 切片列表与 token 汇总
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -575,9 +540,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     @Override
     /**
      * 提交审阅：DRAFT → IN_REVIEW，要求已经解析出块（否则审阅人看到的是空文档）。
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param operatorId 当前操作人
      * @return 提交后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -605,10 +567,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 审阅：通过则发布并触发索引，驳回则退回草稿。
      * <p>三道前置校验：不能审自己提交的（否则"提交人≠审阅人"形同虚设）、必须是已认证医生
      * （{@link KbReviewerGuard}）、驳回必须写原因。</p>
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param form 通过/驳回与原因
-     * @param operatorId 当前操作人
      * @return 审阅后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -674,8 +632,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 删除草稿文档：只允许最新版本仍为 DRAFT，删除前先释放编码。
      * <p>释放编码与置删除位必须是<b>同一条 UPDATE</b>：分两条写会出现"编码已改、行还活着"的半成品
      * （第二条失败时行仍占用旧编码与新编码两边，谁都建不了）。</p>
-     * @param docId 文档主键
-     * @param operatorId 当前操作人
      * @param docId 文档 ID（`kb_doc.id`）
      * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
@@ -708,9 +664,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
      * 下架：置 ARCHIVED 并让检索面立刻失效。
      * <p>先改 MySQL 再删 PG 向量：即便删除失败，检索时的回源校验（按 review_state/有效期过滤）
      * 也会把这块挡掉，所以这一步失败只告警、不阻断下架。</p>
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param operatorId 当前操作人
      * @return 下架后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -748,9 +701,6 @@ public class KbDocumentServiceImpl implements KbDocumentService {
     @Override
     /**
      * 修改受众。
-     * @param docId 文档主键
-     * @param form 只含 audience 的表单
-     * @param operatorId 当前操作人
      * @return 更新后的文档行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param form 请求体（字段校验见 DTO 上的注解）

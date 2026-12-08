@@ -58,10 +58,6 @@ public class BlockEditValidator {
      * 应用一批操作。
      *
      * @param blocks             当前块序列（来自 {@code blocks_json}）
-     * @param riskLevel          文档风险级（L1/L2/L3），决定要不要做医学信息比对
-     * @param terms              医学词表（服务层一次查库后传入）
-     * @param confirmLargeChange 运营是否已勾选"我知道这条改动很大"
-     * @param blocks 块序列（解析结果，按文档顺序，不修改入参）
      * @param ops 块级编辑操作序列（按顺序应用，同一事务）
      * @param riskLevel 风险级别（L1 / L2 / L3），决定块编辑的允许范围
      * @param terms 医学术语表（DRUG / METRIC / ACTION），用于块编辑前后的关键信息比对

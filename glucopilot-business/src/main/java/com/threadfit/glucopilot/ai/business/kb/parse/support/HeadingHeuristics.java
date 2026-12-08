@@ -75,9 +75,6 @@ public final class HeadingHeuristics {
     /**
      * 综合判定。
      *
-     * @param fontSize  该行字号
-     * @param bodySize  正文中位字号（调用方按整篇或整页算）
-     * @param text      该行文本
      * @param fontSize 字号（pt）
      * @param bodySize 正文字号（pt），用于判定标题相对大小
      * @param text 待处理文本（已规范化或待规范化，按方法说明）
@@ -101,10 +98,8 @@ public final class HeadingHeuristics {
     /**
      * 从字号推层级：最大的标题算一级，逐级下降。
      *
-     * @param fontSize 该行字号
      * @param maxSize  标题中出现的最大字号
      * @param fontSize 字号（pt）
-     * @param maxSize 尺寸上限（字节）
      */
     public static int levelFor(double fontSize, double maxSize) {
         if (maxSize <= 0) {

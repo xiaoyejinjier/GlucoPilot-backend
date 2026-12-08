@@ -22,12 +22,6 @@ import java.util.Optional;
  * PDF 里的 JS、docx 里的宏都不执行（pdfbox/poi 只读结构），所以不需要额外的沙箱判断。
  */
 @Component
-    /**
-     * <p>解析器注册表与入口：判定格式、校验体积、分发给具体解析器。</p>
-     * <p>格式判定顺序是 magic → 扩展名 → media type：magic 最可信（改了后缀的文件也能认出来），
-     * 扩展名兜底，media type 只在前两者都无解时参考。{@code .doc}（OLE2）与 HTML 明确不支持，
-     * 给出可懂的失败码而不是让解析器吐出半截内容。</p>
-     */
 public class ParserRegistry {
 
     /** 单文件大小上限：30MB。超过这个量的说明书/指南已经不属于"文档"，而属于扫描件归档。 */
@@ -49,7 +43,6 @@ public class ParserRegistry {
 
     /**
      * 构造注册表。<b>启动期就校验</b>：同一格式注册两次直接抛异常，避免运行到一半才发现。
-     * @param discovered 容器里的全部解析器实现
      * @param discovered 探测到的格式（扩展名与 magic 冲突时以 magic 为准）
      */
     public ParserRegistry(List<DocumentParser> discovered) {
@@ -71,9 +64,9 @@ public class ParserRegistry {
 
     /**
      * 某个格式是否有解析器。
-     * @param format 格式
-     * @return 已注册时为 true
+     *
      * @param format 文档格式（PDF / DOCX / MARKDOWN / TXT）
+     * @return 已注册时为 true
      */
     public boolean supports(DocumentFormat format) {
         return parsers.containsKey(format);

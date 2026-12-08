@@ -14,8 +14,6 @@ public class KbIndexException extends RuntimeException {
      * 包装一个索引失败。
      * @param failure 失败分类（决定任务行的 {@code error_code} 与是否可重试）
      * @param message 人可读描述，写入 {@code error_msg}
-     * @param failure 失败原因分类（枚举值决定是否可重试）
-     * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
      */
     public KbIndexException(KbIndexFailure failure, String message) {
         super(message);
@@ -24,9 +22,6 @@ public class KbIndexException extends RuntimeException {
 
     /**
      * 包装一个索引失败并保留原始异常。
-     * @param failure 失败分类
-     * @param message 人可读描述
-     * @param cause 原始异常
      * @param failure 失败原因分类（枚举值决定是否可重试）
      * @param message 消息对象（AMQP 消息或对话消息，按方法说明）
      * @param cause 原始异常（只用于归类与日志，不向上抛）

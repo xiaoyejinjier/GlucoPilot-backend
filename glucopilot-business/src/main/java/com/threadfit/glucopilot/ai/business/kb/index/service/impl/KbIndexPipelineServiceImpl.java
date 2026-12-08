@@ -109,8 +109,6 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
      * <p>失败一律转成 {@link KbIndexException} 并按分类回写任务行；
      * 版本/审阅状态在执行期间变了就置 CANCELLED（不是 FAILED）——
      * 那是"这次不必做了"，不是"做错了"。</p>
-     * @param taskId 任务主键
-     * @param trigger 触发来源（publish / reconcile / manual），只用于日志与排查
      * @return 本次执行的结果（含块数、耗时与失败分类）
      * @param taskId 索引任务 ID（`kb_index_task.id`）
      * @param trigger 触发方式（`publish` / `manual` / `reconcile`，只进日志与审计）
@@ -240,6 +238,12 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
         String fileName = "doc-" + version.getDocId() + "-v" + version.getDocVersion()
                 + "." + (version.getFileType() == null ? "bin" : version.getFileType());
         try {
+            // media type 传 null 是刻意的：kb_doc_version 没存 media_type（V107 只有 file_type），
+            // 而索引管道是从库里重放的后台任务，没有 HTTP 请求上下文可用。
+            // 判定本身不受影响——ParserRegistry 的顺序是 magic → 扩展名 → media type：
+            // pdf/docx 靠文件头，md/txt 靠上面按 file_type 拼出的扩展名，media type 只是第三顺位兜底。
+            // 代价是少一条 CONTENT_TYPE_MISMATCH 警告（"上报 text/plain、实际是 pdf"这类）。
+            // 真要这条信号，正确做法是在上传时（KbDocumentServiceImpl 手上有 media type）落库，而不是在这里编一个。
             return parserRegistry.parse(new ParseSource(bytes, fileName, null));
         } catch (ParserException e) {
             KbIndexFailure failure = KbIndexFailure.fromParse(e.code());

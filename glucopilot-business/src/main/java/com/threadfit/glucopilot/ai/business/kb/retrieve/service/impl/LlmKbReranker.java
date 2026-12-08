@@ -91,8 +91,6 @@ public class LlmKbReranker implements KbReranker {
      * <p>候选被截断到 {@code MAX_PROMPT_CANDIDATES} 条（提示词长度上限）；
      * 模型只回编号，{@code parseOrder} 容忍三种写法；未列到的候选按原序补在后面，
      * 保证<b>不丢候选</b>。任何异常/空回复/解析不出编号，原样返回入参顺序。</p>
-     * @param query 用户问题（用来判断"哪一段更相关"）
-     * @param candidates 候选片段
      * @return 重排后的列表（长度与入参一致，顺序可能变化）
      * @param query 检索问句或 SQL 条件（按方法说明）
      * @param candidates 候选片段（已融合排序前的候选集）

@@ -26,7 +26,6 @@ public final class TextNormalizer {
     /**
      * 整篇规范化：统一换行、去掉不可见字符、折叠行内空白与多余空行。
      *
-     * @param text 原始文本，可为 {@code null}
      * @return 规范化后的文本（永不为 {@code null}）
      * @param text 待处理文本（已规范化或待规范化，按方法说明）
      */

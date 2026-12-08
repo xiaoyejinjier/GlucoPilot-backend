@@ -111,7 +111,6 @@ public class KbRetrieverImpl implements KbRetriever {
      * 词法召回 → 向量召回（不可用则降级）→ RRF 融合 → 相关性下限过滤 →
      * 可选重排 → 同文档限额裁剪 → 回源校验（已下架/过期的一律丢弃）→ 组装片段。
      * <p>任何一路出问题都降级而不是抛错：知识库是增强项，不能成为对话的失败点。</p>
-     * @param query 问题、类目过滤、条数与可见范围
      * @return 片段列表、两路命中数、是否降级与给用户的说明
      * @param query 检索问句或 SQL 条件（按方法说明）
      */

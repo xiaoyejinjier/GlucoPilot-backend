@@ -95,11 +95,9 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     /**
      * 修改文档受众（用户可见 / 医生可见）。
-     * @param docId 文档主键
      * @param form 只含 {@code audience} 的表单
      * @return 更新后的文档行
      * @param docId 文档 ID（`kb_doc.id`）
-     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<KbDocDtos.DocRow> changeAudience(@PathVariable long docId,
                                                         @RequestBody KbDocDtos.AudienceForm form) {
@@ -111,7 +109,6 @@ public class AdminKbController {
     /**
      * 新建知识库文档（此时还没有任何版本，正文在 {@link #uploadCredential} 与
      * {@link #createVersion} 之后才存在）。
-     * @param form 编码、标题、类目、风险级别、受众
      * @return 新建文档的主键
      * @param form 请求体（字段校验见 DTO 上的注解）
      */
@@ -123,7 +120,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:view')")
     /**
      * 查询文档详情，含编码、标题、类目、风险、受众与最新版本摘要。
-     * @param docId 文档主键
      * @return 文档详情
      * @param docId 文档 ID（`kb_doc.id`）
      */
@@ -135,13 +131,10 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
     /**
      * 申请一次文件直传凭证：服务端只生成 storageKey 与一次性上传地址，不接收文件字节。
-     * @param docId 文档主键
-     * @param fileName 原始文件名，用于取扩展名并校验是否受支持
      * @param sizeBytes 客户端声明的字节数，用于提前拦截超大文件（创建版本时会再校验一次实际大小）
      * @return 一次性上传凭证（含 storageKey、上传地址、有效期）
      * @param docId 文档 ID（`kb_doc.id`）
      * @param fileName 原始文件名（用于判定格式与展示，不做路径拼接）
-     * @param sizeBytes 字节数（客户端声明值，服务端会与存储实际大小比对）
      */
     public ApiResponse<KbDocDtos.UploadCredentialVo> uploadCredential(
             @PathVariable long docId,
@@ -154,8 +147,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
     /**
      * 登记一个已有文件为文档的新版本（文件应已按凭证直传完成）。
-     * @param docId 文档主键
-     * @param form 存储键、文件名、版本标签
      * @return 新建的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param form 请求体（字段校验见 DTO 上的注解）
@@ -169,8 +160,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
     /**
      * 解析指定版本：把原文读进来、交给解析器转成块序列，并把结果落库供后续预览与切片使用。
-     * @param docId 文档主键
-     * @param docVersion 版本号
      * @return 解析预览（统计、警告、块列表）
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -183,10 +172,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:view')")
     /**
      * 读取已解析的块级预览（支持分页与关键词过滤），不再重复解析原文。
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param offset 起始块下标
-     * @param limit 最多返回多少块
      * @param keyword 正文关键词，空则不过滤
      * @return 预览结果，含结构树与块列表
      * @param docId 文档 ID（`kb_doc.id`）
@@ -209,13 +194,10 @@ public class AdminKbController {
      * 对块的批量修订（改正文、改层级、合并、拆分、删除）。
      * <p>服务端会校验 baseRevision 防并发覆盖、校验修订理由、并对 L2/L3 文档做"数字+单位与药名
      * 集合必须不变"的医学文本锁；任何一条不满足即整体失败，不做部分生效。</p>
-     * @param docId 文档主键
-     * @param docVersion 版本号
      * @param form 修订请求（baseRevision、ops、reason、confirmLargeChange）
      * @return 修订结果（新修订号、改动条数、是否被打回草稿、字数与块数）
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
-     * @param form 请求体（字段校验见 DTO 上的注解）
      */
     public ApiResponse<KbDocDtos.EditResult> editBlocks(@PathVariable long docId,
                                                         @PathVariable int docVersion,
@@ -227,9 +209,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:view')")
     /**
      * 切片预览：按当前块序列试切一遍，让运营在看审阅前就能判断"切得对不对"。
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param limit 最多展示多少块
      * @return 切片列表与 token 汇总
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -245,8 +224,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:manage')")
     /**
      * 提交审阅：把草稿从 DRAFT 推到 IN_REVIEW，之后内容冻结，等人复核。
-     * @param docId 文档主键
-     * @param docVersion 版本号
      * @return 提交后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -259,9 +236,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     /**
      * 审阅：通过则发布（同时建索引任务、投递 MQ 让索引管道跑起来），驳回则退回草稿并记原因。
-     * @param docId 文档主键
-     * @param docVersion 版本号
-     * @param form 通过/驳回与原因
      * @return 审阅后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -277,8 +251,6 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
     /**
      * 下架：置为 ARCHIVED 并让检索面立刻失效（PG 侧的向量同步删除，失败只告警不阻断）。
-     * @param docId 文档主键
-     * @param docVersion 版本号
      * @return 下架后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
@@ -299,7 +271,6 @@ public class AdminKbController {
     /**
      * 删除草稿文档：只允许在"最新版本仍是草稿"时删除，且会先把编码释放掉（唯一键含删除标记，
      * 不释放会导致同一编码重建失败）。
-     * @param docId 文档主键
      * @return 空响应
      * @param docId 文档 ID（`kb_doc.id`）
      */
@@ -321,11 +292,9 @@ public class AdminKbController {
      * 待审队列：只列出"不是自己提交的" IN_REVIEW 版本，按提交时间升序（先提的先审）。
      * <p>为什么单独一个接口而不是复用文档列表：排序键、排除自己、字段集合三处都不同，
      * 在列表接口上叠参数会让两边都变难读。</p>
-     * @param pageNum 页码
      * @param pageSize 每页条数
      * @return 待审分页结果
      * @param pageNum 页码，从 1 起
-     * @param pageSize 每页条数
      */
     public ApiResponse<KbDocumentService.ReviewQueue> pendingReviews(
             @RequestParam(defaultValue = "1") int pageNum,
@@ -343,11 +312,9 @@ public class AdminKbController {
     @PreAuthorize("@ss.hasPermi('ai:kb:view')")
     /**
      * 查询某文档的索引任务历史（最近 N 条），用于判断"发布之后到底有没有入库"。
-     * @param docId 文档主键
      * @param limit 最多返回多少条，服务端会夹到 [1, 50]
      * @return 任务列表，最新在前
      * @param docId 文档 ID（`kb_doc.id`）
-     * @param limit 返回条数上限（调用方需保证已夹取到合法区间）
      */
     public ApiResponse<List<KbIndexTaskView>> indexTasks(@PathVariable long docId,
                                                         @RequestParam(defaultValue = "20") int limit) {
@@ -368,8 +335,6 @@ public class AdminKbController {
      * 重建索引：为当前版本新建一条 REINDEX 任务并投递 MQ。
      * <p>为什么必须新建任务行而不是复用旧行：旧行的 error_code、attempt、起止时间都是那一次
      * 执行的证据，复用会把"历史失败"覆盖成"这次成功"。</p>
-     * @param docId 文档主键
-     * @param docVersion 版本号
      * @return 新建任务的主键
      * @param docId 文档 ID（`kb_doc.id`）
      * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）

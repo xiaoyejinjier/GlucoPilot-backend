@@ -62,9 +62,7 @@ public class KbIndexWriter {
      * <p>同一版本重跑时先按 {@code content_hash} 复用旧块：内容没变的块保留原 chunk_id，
      * 向量可以原地留用（省掉绝大部分 embedding 调用），引用也不会断链。</p>
      * @param version 目标版本（提供 docId/docVersion）
-     * @param drafts 切好的块
      * @return 落库后的块列表，顺序与 drafts 一致
-     * @param version 版本号（按方法说明是内容版本还是索引代号）
      * @param drafts 草稿块（待落库，尚未分配数据库 ID）
      */
     public List<KbChunk> persistChunks(KbDocVersion version, List<DraftChunk> drafts) {
@@ -129,9 +127,7 @@ public class KbIndexWriter {
      * <p>条件里带 {@code vector_state='PENDING'}：重复标记不会覆盖已失败的块，
      * 避免"一次失败被后来的一次成功抹掉诊断信息"。</p>
      * @param chunkIds 要标记的块主键
-     * @param embedModel 本次使用的向量模型编码
      * @return 实际更新的行数
-     * @param chunkIds 块 ID 列表
      * @param embedModel 向量模型标识（与 PG 里的 `embed_model` 同值，不同模型的向量不可比较）
      */
     public int markReady(Collection<Long> chunkIds, String embedModel) {

@@ -21,8 +21,15 @@ import java.util.List;
  */
 public interface KbEvalService {
 
-    /** 一轮评测的摘要（列表页用）。{@code topK} 单列，便于把不同条数的两轮并排比较。 */
-    record RunView(Long id, String runCode, String embedModel, Integer topK, Integer caseCount, Integer chunkCount,
+    /**
+     * 一轮评测的摘要（列表页用）。{@code topK}/{@code rerankEnabled}/{@code rerankCandidates} 单列，
+     * 便于把「不同条数」「开/关重排」的两轮并排比较。
+     *
+     * <p>{@code rerankEnabled} 为 {@code null} 表示这轮没记录（V128 之前的历史批次），
+     * 页面应显示"—"而不是"关"——把未知当成"关"会污染开关对比的结论。</p>
+     */
+    record RunView(Long id, String runCode, String embedModel, Integer topK, Integer rerankEnabled,
+                   Integer rerankCandidates, Integer caseCount, Integer chunkCount,
                    BigDecimal recall5, BigDecimal mrr, BigDecimal citationAcc, BigDecimal unsupported,
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }

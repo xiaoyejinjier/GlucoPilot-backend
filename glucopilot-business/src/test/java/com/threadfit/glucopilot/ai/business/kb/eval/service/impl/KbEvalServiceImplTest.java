@@ -171,6 +171,42 @@ class KbEvalServiceImplTest {
                 .hasMessageContaining("评测用例");
     }
 
+    @Test
+    @DisplayName("跑一轮要把「开没开重排、候选几条」记进批次，否则两轮差值无法归因")
+    void recordsRerankState() {
+        when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]")));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 3);
+
+        // 默认配置里重排是开的、候选 12
+        assertThat(inserted.getRerankEnabled()).isEqualTo(1);
+        assertThat(inserted.getRerankCandidates()).isEqualTo(12);
+        assertThat(inserted.getChunkConfig()).contains("\"rerank\":true").contains("\"rerankCandidates\":12");
+        // 列表页读的就是这两列，不能只在实体里存
+        assertThat(detail.run().rerankEnabled()).isEqualTo(1);
+        assertThat(detail.run().rerankCandidates()).isEqualTo(12);
+    }
+
+    @Test
+    @DisplayName("关掉重排时要如实记 0 与空候选，不能写成「开了但没候选」")
+    void recordsRerankOff() {
+        kbProperties.getRetrieve().getRerank().setEnabled(false);
+        when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]")));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        service().run(7L, 3);
+
+        assertThat(inserted.getRerankEnabled()).isZero();
+        assertThat(inserted.getRerankCandidates()).isNull();
+        assertThat(inserted.getChunkConfig()).contains("\"rerank\":false");
+        assertThat(inserted.getChunkConfig()).contains("\"rerankCandidates\":null");
+    }
+
     private KbEvalServiceImpl service() {
         return new KbEvalServiceImpl(caseMapper, runMapper, resultMapper, docMapper, chunkMapper, retriever,
                 jsonUtils, kbProperties);

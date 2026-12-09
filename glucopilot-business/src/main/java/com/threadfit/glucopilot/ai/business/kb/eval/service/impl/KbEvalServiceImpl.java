@@ -101,8 +101,15 @@ public class KbEvalServiceImpl implements KbEvalService {
         KbEvalRun run = new KbEvalRun();
         run.setRunCode(LocalDateTime.now().format(RUN_CODE) + "-k" + limit);
         run.setEmbedModel(kbProperties.getEmbed().getModel());
-        run.setChunkConfig("{\"topK\":" + limit + "}");
+        // 重排状态随批次一起留档：不记的话，「MRR 从 0.9352 变 0.9630」到底是开关重排还是模型抖动，
+        // 事后无法归因（同一套配置连跑两轮本身就会浮动 0.02~0.03）。
+        boolean rerank = kbProperties.getRetrieve().getRerank().isEnabled();
+        Integer rerankCandidates = rerank ? kbProperties.getRetrieve().getRerank().getCandidates() : null;
+        run.setChunkConfig("{\"topK\":" + limit + ",\"rerank\":" + rerank
+                + ",\"rerankCandidates\":" + (rerankCandidates == null ? "null" : rerankCandidates) + "}");
         run.setTopK(limit);
+        run.setRerankEnabled(rerank ? 1 : 0);
+        run.setRerankCandidates(rerankCandidates);
         run.setCaseCount(cases.size());
         run.setChunkCount(chunkMapper.countReadyAll());
         run.setStatus("RUNNING");
@@ -315,7 +322,8 @@ public class KbEvalServiceImpl implements KbEvalService {
     }
 
     private static RunView toView(KbEvalRun run) {
-        return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(), run.getCaseCount(),
+        return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(),
+                run.getRerankEnabled(), run.getRerankCandidates(), run.getCaseCount(),
                 run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
                 run.getStatus(), run.getStartedAt(), run.getFinishedAt());
     }

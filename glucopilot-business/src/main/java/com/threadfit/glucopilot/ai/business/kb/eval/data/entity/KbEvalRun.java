@@ -45,6 +45,23 @@ public class KbEvalRun {
      */
     private Integer topK;
 
+    /**
+     * 这一轮有没有开重排：1 开 / 0 关 / {@code null} 未知（V128 之前的历史批次）。
+     *
+     * <p>为什么要记：重排是收益最明显也最贵的旋钮（MRR 0.9120 → 0.9676，代价每题 +1~2s），
+     * 而同一套配置连跑两轮 MRR 本身就会浮动 0.02~0.03。不记这个字段，
+     * 两轮之间的差值就无法归因到"开关重排"还是"模型抖动"。</p>
+     */
+    private Integer rerankEnabled;
+
+    /**
+     * 送进重排提示词的候选条数（关重排时为 {@code null}）。
+     *
+     * <p>它决定重排器有多少可换的项：候选 12 → topK 5 才有意义；
+     * 若候选只取 5，重排等于在最终结果内部互换顺序，收益会明显变小。</p>
+     */
+    private Integer rerankCandidates;
+
     /** 跑这一轮时库内已就绪的向量块数（口径，便于解释两轮差异）。 */
     private Integer chunkCount;
 

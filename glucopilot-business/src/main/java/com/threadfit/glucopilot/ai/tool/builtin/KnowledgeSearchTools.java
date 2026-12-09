@@ -55,6 +55,14 @@ import java.util.Set;
      */
 public class KnowledgeSearchTools {
 
+    /**
+     * 默认给 3 条，不是 5 条。
+     *
+     * <p>依据是评测（36 条用例 / 22 篇语料）：topK=5 相对 topK=3 一条召回都没多，
+     * MRR 反而从 0.9630 掉到 0.9120、引用准确率从 62.0% 掉到 41.1% —— 多出来的两条
+     * 几乎都是邻近主题的噪声，既稀释上下文也挤占当前话题。模型自己认为不够时可以
+     * 再调大 {@code limit}（上限 5），但默认值不该让"随手一查"就灌进噪声。</p>
+     */
     private static final int DEFAULT_LIMIT = 3;
 
     private static final int MAX_LIMIT = 5;

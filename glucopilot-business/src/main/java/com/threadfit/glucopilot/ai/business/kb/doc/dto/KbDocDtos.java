@@ -100,8 +100,22 @@ public final class KbDocDtos {
     }
 
     /** 切片预览里的一个块：只给摘要，不给全文（全文去解析预览看）。 */
+    /**
+     * 一个切片：{@code preview} 是列表用的短摘要，{@code passage} 是完整正文。
+     *
+     * <p>两者都要给：列表里只用 {@code preview} 才不至于撑爆表格；但"这一块到底检索的是什么"
+     * 只有完整正文能回答，审阅/调参时必须能展开看（2026-12-08 用户反馈"切片预览看不到正文"）。</p>
+     *
+     * @param chunkIndex    切片序号，发布后即 {@code kb_chunk.chunk_index}
+     * @param headingPath   所属小节的完整标题路径（如「用法与剂量 > 起始剂量」）
+     * @param tokenEstimate 估算 token 数（不调用 tokenizer，按字符数折算）
+     * @param charCount     切片正文字符数
+     * @param strategy      切分策略：SECTION / SLIDING_WINDOW / TABLE / PARAGRAPH
+     * @param preview       列表用短摘要（截到 80 字，超长补省略号）
+     * @param passage       完整正文（入库的就是它；超过 4000 字才截断，避免响应体失控）
+     */
     public record ChunkVo(int chunkIndex, String headingPath, int tokenEstimate, int charCount, String strategy,
-                          String preview) {
+                          String preview, String passage) {
     }
 
     /** 切片预览：发布前最后一眼"检索单元长什么样"。 */

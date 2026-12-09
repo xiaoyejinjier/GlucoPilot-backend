@@ -1,13 +1,13 @@
 -- =====================================================================
--- V129 餐食两层营养展示：每 100g 快照 + 做法调整规则
+-- V131 餐食两层营养展示：每 100g 快照 + 做法调整规则
 --   1) meal_food_item 增加展示用每 100g 快照，避免详情反算舍入偏差；
 --   2) 新增做法调整规则表，烹调油/含水提示可配置、可版本化；
 --   3) 不改任何既有列语义，历史行两列为 NULL，由读路径反算。
 -- =====================================================================
 
 ALTER TABLE meal_food_item
-  ADD COLUMN carbs_per_100g    DECIMAL(8,1) NULL COMMENT '每100g碳水快照（V129，展示用）',
-  ADD COLUMN calories_per_100g DECIMAL(8,1) NULL COMMENT '每100g热量快照（V129，展示用）';
+  ADD COLUMN carbs_per_100g    DECIMAL(8,1) NULL COMMENT '每100g碳水快照（V131，展示用）',
+  ADD COLUMN calories_per_100g DECIMAL(8,1) NULL COMMENT '每100g热量快照（V131，展示用）';
 
 CREATE TABLE meal_cook_adjust_rule (
   id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '规则ID',

@@ -88,7 +88,7 @@ class KbEvalServiceImplTest {
     }
 
     @Test
-    @DisplayName("白名单为空表示不限文档：有召回就算命中，也不算引用准确率")
+    @DisplayName("白名单为空表示不限文档：有召回就算命中，引用准确率与越界率都不参与计算")
     void unlimitedWhenAllowedBlank() {
         when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(3L, "Q3", null)));
         when(retriever.retrieve(any())).thenReturn(result(passage(201L, 33L)));
@@ -98,7 +98,28 @@ class KbEvalServiceImplTest {
 
         assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
         assertThat(detail.run().citationAcc()).isNull();
-        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.ZERO);
+        // 分母是"有白名单的题"，本题没有白名单 ⇒ 0 分母 ⇒ null（不是 0%）
+        assertThat(detail.run().unsupported()).isNull();
+    }
+
+    @Test
+    @DisplayName("越界率的分母只算有白名单的题，不限文档的题不能稀释它")
+    void unsupportedDenominatorExcludesUnlimitedCases() {
+        List<KbEvalCase> cases = List.of(
+                evalCase(6L, "Q6", "[\"DM-M-01\"]"),
+                evalCase(7L, "Q7", null));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        // Q6 命中了但掺了越界文档；Q7 不限文档，随便回
+        when(retriever.retrieve(any())).thenReturn(
+                result(passage(401L, 11L), passage(402L, 22L)),
+                result(passage(403L, 22L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        // 1 个越界题 / 1 个有白名单的题 = 100%；若按全部用例算会变成 50%
+        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
     }
 
     @Test

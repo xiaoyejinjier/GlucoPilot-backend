@@ -21,7 +21,7 @@ import java.time.LocalDateTime;
     /**
      * <p>一次评测运行：用例数、块数、四个指标、状态与起止时间。</p>
      * <p>四个指标的分母口径不同：{@code recall5} 按题算、{@code citation_acc} 按片段算、
-     * {@code unsupported} 按"有越界片段的题"算、{@code mrr} 按名次算。
+     * {@code unsupported} 按"有越界片段的题 / 有白名单的题"算、{@code mrr} 按名次算。
      * 看指标时必须同时看"该配置的上限"（同文档 ≤2 块 / topK），否则会把结构上限当成质量问题。</p>
      */
 public class KbEvalRun {
@@ -36,6 +36,14 @@ public class KbEvalRun {
 
     /** {"topK":5} —— 只记影响结果的配置，其余配置在代码里是常量。 */
     private String chunkConfig;
+
+    /**
+     * 这一轮返回几条结果（与 {@code chunk_config.topK} 同源，V127 提成独立列）。
+     *
+     * <p>提列的原因不是冗余，而是可比较：评测的意义在于两轮对比，topK 是最常调的旋钮，
+     * 埋在 JSON 里列表页既不能排序也不能筛选。</p>
+     */
+    private Integer topK;
 
     /** 跑这一轮时库内已就绪的向量块数（口径，便于解释两轮差异）。 */
     private Integer chunkCount;

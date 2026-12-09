@@ -16,6 +16,9 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class RuoYiAuthorizationService {
   public static final String ALL_PERMISSION = "*:*:*";
+
+  /** 医生端除 {@code /doctor-management/**} 之外允许进入的菜单路径（见 {@link #visibleDoctorMenu}）。 */
+  private static final Set<String> DOCTOR_EXTRA_PATHS = Set.of("/ai/kb/reviews");
   private final ISysUserService users;
   private final ISysMenuService menus;
   private final SysPermissionService permissions;
@@ -60,8 +63,16 @@ public class RuoYiAuthorizationService {
         .toList();
   }
 
-  /** 医生目录及上级目录隐藏/停用时，同步移除其子菜单，避免静态分组绕过菜单配置。 */
+  /**
+   * 医生端菜单过滤：默认只认 {@code /doctor-management/**}。
+   *
+   * <p>例外是知识库审阅（{@code /ai/kb/reviews}）：审阅动作的责任主体就是医生本身
+   * （{@code KbReviewerGuard} 要求 ops 绑定了 APPROVED 医生，且不允许审自己提交的版本），
+   * 把它挪到医生目录下会与运营侧同一份审阅队列出现两个入口，所以这里显式放行。
+   * 放行只影响"能不能看见入口"，能不能点开仍由权限点（{@code ai:kb:admin}）与后端守卫决定。</p>
+   */
   private boolean visibleDoctorMenu(com.ruoyi.common.core.domain.entity.SysMenu menu) {
+    if (DOCTOR_EXTRA_PATHS.contains(menu.getPath())) return true;
     if (menu.getPath() == null || !menu.getPath().startsWith("/doctor-management/")) return false;
     var visited = new java.util.HashSet<Long>();
     Long parent = menu.getParentId();

@@ -139,27 +139,25 @@ class KbVersionVisibilityTest {
     }
 
     @Test
-    void 退役旧版本后仍能回滚() {
+    void 下架整篇后不可检索且不回滚() {
         version(1, "PUBLISHED");
         chunks(1, "READY");
         version(2, "PUBLISHED");
         chunks(2, "READY");
 
-        // ② 索引完成时退役旧版本
+        // ① 索引完成时退役旧版本：此后只有新版本可检索
         assertEquals(1, mapper.archiveOlderPublished(docId, 2, NOW));
-        assertEquals("ARCHIVED", state(1));
-        assertNotNull(effectiveTo(1), "退役要把有效期终点钉住，否则旧版本还在窗口里");
+        assertNotNull(effectiveTo(1), "退役要把有效期终点钉住");
+        assertEquals(2, mapper.selectVisible(List.of(docId), NOW).get(0).getDocVersion());
 
-        // 下架新版本 → 回滚到上一个被退役的版本
-        assertEquals(1, mapper.markArchived(versionId(2), NOW), "下架新版本");
-        Long previousId = mapper.selectPreviousArchivedId(docId, 2);
-        assertNotNull(previousId);
-        assertEquals(1, mapper.reviveArchived(previousId));
-        assertEquals("PUBLISHED", state(1));
-        assertNull(effectiveTo(1), "回滚必须清掉终点，否则恢复出来就是过期版本");
+        // ② 下架＝整篇下线：所有 PUBLISHED 版本一起归档，**不回滚**任何旧版本
+        assertEquals(List.of(2), mapper.selectPublishedVersions(docId));
+        assertEquals(1, mapper.archiveAllPublished(docId, NOW));
 
-        List<KbVisibleVersionRow> rows = mapper.selectVisible(List.of(docId), NOW);
-        assertEquals(1, rows.get(0).getDocVersion(), "回滚后检索应重新命中旧版本");
+        assertTrue(mapper.selectVisible(List.of(docId), NOW).isEmpty(), "整篇下线后不该有任何版本可检索");
+        assertEquals("ARCHIVED", state(1), "旧版本保持归档，不会被顶回来");
+        assertEquals("ARCHIVED", state(2));
+        assertTrue(mapper.selectPublishedVersions(docId).isEmpty());
     }
 
     // ────────────────────────────── 造数 ──────────────────────────────

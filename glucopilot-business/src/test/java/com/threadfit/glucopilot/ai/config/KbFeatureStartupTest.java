@@ -128,7 +128,8 @@ class KbFeatureStartupTest {
             version.setDocVersion(1);
             version.setReviewState("PUBLISHED");
             when(mapper.selectFull(7L, 1)).thenReturn(version);
-            when(mapper.markArchived(eq(11L), any())).thenAnswer(invocation -> {
+            when(mapper.selectPublishedVersions(7L)).thenReturn(java.util.List.of(1));
+            when(mapper.archiveAllPublished(eq(7L), any())).thenAnswer(invocation -> {
                 version.setReviewState("ARCHIVED");
                 return 1;
             });
@@ -138,7 +139,8 @@ class KbFeatureStartupTest {
             assertThat(result.reviewState()).isEqualTo("ARCHIVED");
             verify(context.getBean(OpsAuditRecorder.class)).record(
                     eq("kb"), eq("kb_version_archive"), anyString(), eq("kb_doc_version"), eq(11L),
-                    argThat(detail -> detail.contains("\"vectorPurged\":false"))
+                    argThat(detail -> detail.contains("\"vectorPurged\":false")
+                            && detail.contains("\"archivedVersions\":[1]"))
             );
         });
     }

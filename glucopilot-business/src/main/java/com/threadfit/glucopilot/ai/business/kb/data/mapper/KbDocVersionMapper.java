@@ -151,10 +151,38 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
                       @Param("userId") Long userId,
                       @Param("now") LocalDateTime now);
 
-    /** PUBLISHED → ARCHIVED（下架），只对指定版本生效。 */
+    /** PUBLISHED → ARCHIVED（下架），只对指定版本生效；单版本下架用不到整篇口径时可单独调用。 */
     @Update("UPDATE kb_doc_version SET review_state = 'ARCHIVED', effective_to = #{now} "
             + "WHERE id = #{id} AND review_state = 'PUBLISHED'")
     int markArchived(@Param("id") long id, @Param("now") LocalDateTime now);
+
+    /**
+     * 整篇下架：把该文档所有 {@code PUBLISHED} 版本一次性置 {@code ARCHIVED}。
+     *
+     * <p><b>为什么是"整篇"而不是"当前版本"</b>：产品口径下架＝这篇内容不该再被检索到，
+     * 旧版本同样不该顶上来（旧版本往往是用户要求撤下的那批说法）。只下架当前版本时，
+     * 若库里还残留更早的 PUBLISHED 版本（例如上一次退役失败），可见性查询会把它顶上来，
+     * 变成"下架了却还能搜到"。</p>
+     *
+     * <p>幂等：{@code WHERE review_state = 'PUBLISHED'} 保证重复执行只会命中还没下架的。</p>
+     *
+     * @param docId 文档 ID
+     * @param now   下架时刻，同时作为各版本的 {@code effective_to}
+     * @return 被下架的版本数；0 表示没有可下架的版本（并发下架或状态已变）
+     */
+    @Update("UPDATE kb_doc_version SET review_state = 'ARCHIVED', effective_to = #{now} "
+            + "WHERE doc_id = #{docId} AND review_state = 'PUBLISHED'")
+    int archiveAllPublished(@Param("docId") long docId, @Param("now") LocalDateTime now);
+
+    /**
+     * 该文档当前所有 {@code PUBLISHED} 的版本号（下架前取，用于逐个清理向量）。
+     *
+     * @param docId 文档 ID
+     * @return 版本号列表，按版本升序；空列表表示当前没有已发布版本
+     */
+    @Select("SELECT doc_version FROM kb_doc_version WHERE doc_id = #{docId} AND review_state = 'PUBLISHED' "
+            + "ORDER BY doc_version")
+    List<Integer> selectPublishedVersions(@Param("docId") long docId);
 
     /**
      * 新版本索引完成后，把同一文档下更旧的已发布版本退役（ARCHIVED + 有效期终点钉为 {@code now}）。
@@ -174,26 +202,6 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
             + "WHERE doc_id = #{docId} AND doc_version &lt; #{docVersion} AND review_state = 'PUBLISHED'</script>")
     int archiveOlderPublished(@Param("docId") long docId, @Param("docVersion") int docVersion,
                               @Param("now") LocalDateTime now);
-
-    /**
-     * 回滚用：找同文档下比 {@code docVersion} 更旧、且已被归档的最近一个版本。
-     *
-     * <p>只取 {@code ARCHIVED}：它正是 {@link #archiveOlderPublished} 在上一轮退役时打上的印记，
-     * 也是"这个版本曾经通过审阅"的凭据。返回 {@code null} 表示没有可回滚的版本。
-     */
-    @Select("<script>SELECT id FROM kb_doc_version WHERE doc_id = #{docId} AND doc_version &lt; #{docVersion} "
-            + "AND review_state = 'ARCHIVED' ORDER BY doc_version DESC LIMIT 1</script>")
-    Long selectPreviousArchivedId(@Param("docId") long docId, @Param("docVersion") int docVersion);
-
-    /**
-     * 回滚用：把一个已归档版本恢复成"已发布且无有效期终点"。
-     *
-     * <p>必须把 {@code effective_to} 清回 {@code NULL}：退役时它被钉成了退役时刻，
-     * 不清的话恢复出来的版本一出生就"已过期"，{@code selectVisible} 依然取不到它。</p>
-     */
-    @Update("UPDATE kb_doc_version SET review_state = 'PUBLISHED', effective_to = NULL "
-            + "WHERE id = #{id} AND review_state = 'ARCHIVED'")
-    int reviveArchived(@Param("id") long id);
 
     /**
      * 文档类别（MEDICAL / PRODUCT）——PG 侧 {@code kb_chunk_vec.category} 的 CHECK 只认这两个值。

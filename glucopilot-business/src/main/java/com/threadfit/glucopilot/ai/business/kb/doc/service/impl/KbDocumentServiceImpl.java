@@ -664,12 +664,18 @@ public class KbDocumentServiceImpl implements KbDocumentService {
 
     @Override
     /**
-     * 下架：置 ARCHIVED 并让检索面立刻失效。
+     * 下架：整篇下线——把该文档所有 PUBLISHED 版本一并置 ARCHIVED，并清掉它们的向量。
+     *
+     * <p><b>语义是"整篇下线"，不是"回退到上一版"</b>。产品口径：下架＝这篇内容不该再被检索到，
+     * 旧版本同样不该顶上来（旧版本往往是用户已经要求撤下的那一批说法）。要恢复就重新上传版本、
+     * 重新走审阅与索引，而不是让系统悄悄回滚到一个没人确认过内容是否仍适用的旧版本。</p>
+     *
      * <p>先改 MySQL 再删 PG 向量：即便删除失败，检索时的回源校验（按 review_state/有效期过滤）
-     * 也会把这块挡掉，所以这一步失败只告警、不阻断下架。</p>
+     * 也会把这些块挡掉，所以这一步失败只告警、不阻断下架。</p>
+     *
      * @return 下架后的版本行
      * @param docId 文档 ID（`kb_doc.id`）
-     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）
+     * @param docVersion 文档版本号（`kb_doc_version.doc_version`，从 1 起）：仅用于校验与返回，下架范围是整篇
      * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
      */
     public KbDocDtos.VersionRow archive(long docId, int docVersion, Long operatorId) {
@@ -677,42 +683,32 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         if (!"PUBLISHED".equals(version.getReviewState())) {
             throw new BizException(ErrorCode.CONFLICT, "只有已发布的版本可以下架（当前 " + version.getReviewState() + "）");
         }
-        if (versionMapper.markArchived(version.getId(), LocalDateTime.now()) == 0) {
+        // 先记下要下架的版本号，用于清理向量（改状态之后查不到"曾是 PUBLISHED"的集合了）
+        List<Integer> publishedVersions = versionMapper.selectPublishedVersions(docId);
+        int archived = versionMapper.archiveAllPublished(docId, LocalDateTime.now());
+        if (archived == 0) {
             throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
         }
-        // 下架「最新版本」在语义上就是回滚：把上一个曾被退役的版本恢复为已发布。
-        // 不恢复的话该文档会整体从检索面消失——退役时旧版本的 effective_to 已被钉成退役时刻，
-        // 只把状态改回 PUBLISHED 依然算"已过期"，所以 reviveArchived 会连 effective_to 一起清空。
-        Long revivedVersionId = null;
-        try {
-            Long previousId = versionMapper.selectPreviousArchivedId(docId, docVersion);
-            if (previousId != null && versionMapper.reviveArchived(previousId) > 0) {
-                revivedVersionId = previousId;
-                log.info("下架后回滚到上一个版本 docId={} 下架={} 恢复={}", docId, docVersion, previousId);
-            }
-        } catch (RuntimeException e) {
-            // 状态已改，不能因为回滚失败就报错；但要留下明确线索：此刻该文档可能整篇不可检索
-            log.error("下架后回滚失败 docId={} version={}（该文档可能暂时不可检索，请人工确认）",
-                    docId, docVersion, e);
-        }
-        boolean purged = false;
+        boolean purged = true;
         KbVectorStore vectorStore = vectorStoreProvider.getIfAvailable();
         if (vectorStore != null) {
-            try {
-                // 状态已下架后再清理向量；检索侧仍需回源校验，清理失败不能恢复已下架内容。
-                // 只清这一版：同文档的其它 PUBLISHED 版本可能还在有效期窗口内服务
-                vectorStore.deleteByDocVersion(docId, docVersion);
-                purged = true;
-            } catch (RuntimeException e) {
-                log.warn("下架后清理向量失败，需人工重试 docId={} version={}", docId, docVersion, e);
+            for (Integer v : publishedVersions) {
+                try {
+                    vectorStore.deleteByDocVersion(docId, v);
+                } catch (RuntimeException e) {
+                    // 状态已下架，检索侧仍需回源校验；清理失败不能恢复已下架内容
+                    purged = false;
+                    log.warn("下架后清理向量失败，需人工重试 docId={} version={}", docId, v, e);
+                }
             }
         } else {
             // 没有向量后端不等于清理成功，审计中保留 vectorPurged=false。
-            log.info("知识库向量后端未启用，跳过下架向量清理 docId={} version={}", docId, docVersion);
+            purged = false;
+            log.info("知识库向量后端未启用，跳过下架向量清理 docId={}", docId);
         }
         audit.record("kb", "kb_version_archive", "下架知识库文档", "kb_doc_version", version.getId(),
-                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"vectorPurged\":" + purged
-                        + ",\"revivedVersionId\":" + revivedVersionId + "}");
+                "{\"docId\":" + docId + ",\"archivedVersions\":" + publishedVersions + ",\"vectorPurged\":" + purged
+                        + "}");
         return toVersionRow(versionMapper.selectFull(docId, docVersion));
     }
 

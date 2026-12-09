@@ -38,7 +38,6 @@ import com.threadfit.glucopilot.file.storage.ObjectStorageService;
 import com.threadfit.glucopilot.file.vo.FileVos;
 
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -79,7 +78,6 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Service
-@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
     /**
      * <p>知识库文档的写侧与读侧实现：建文档、传版本、解析、块级修订、提交、审阅、下架、

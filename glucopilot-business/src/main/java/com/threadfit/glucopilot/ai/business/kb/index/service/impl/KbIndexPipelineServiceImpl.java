@@ -61,8 +61,6 @@ import lombok.RequiredArgsConstructor;
 @Service
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
-// 管道与向量、embedding 使用同一总开关，关闭时不强制装配可选依赖。
-@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
     /**
      * <p>离线索引管道：领取任务 → 解析+切分 → 落块 → 分批向量化 → 写 PG 并置就绪。</p>
      * <p>五步的事务边界是本类的核心设计：<ol>

@@ -47,22 +47,10 @@ import static org.mockito.Mockito.when;
  */
 class KbFeatureStartupTest {
 
-    /** 文档管理 + 索引链路全装配（总开关打开时用）。 */
-    private final ApplicationContextRunner runner = runnerWith(KbVectorConfig.class, KbDocumentServiceImpl.class,
-            KbIndexPipelineServiceImpl.class, KbIndexJobHandler.class,
-            KbIndexReconcileSource.class, KbIndexListener.class);
-
-    /**
-     * 只装配「文档管理」这一段：索引链路需要 KbEmbeddingClient/KbVectorStore，本用例要验的恰恰是
-     * 「没有向量存储时下架照样成功」，所以不能把索引链路拉进来。
-     */
-    private ApplicationContextRunner documentOnlyRunner() {
-        return runnerWith(KbVectorConfig.class, KbDocumentServiceImpl.class);
-    }
-
-    private ApplicationContextRunner runnerWith(Class<?>... configs) {
-        return new ApplicationContextRunner()
-            .withUserConfiguration(configs)
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withUserConfiguration(KbVectorConfig.class, KbDocumentServiceImpl.class,
+                    KbIndexPipelineServiceImpl.class, KbIndexJobHandler.class,
+                    KbIndexReconcileSource.class, KbIndexListener.class)
             .withBean(AiKbProperties.class, AiKbProperties::new)
             .withBean(KbDocMapper.class, () -> mock(KbDocMapper.class))
             .withBean(KbDocVersionMapper.class, () -> mock(KbDocVersionMapper.class))
@@ -80,13 +68,11 @@ class KbFeatureStartupTest {
             .withBean(KbReviewerGuard.class, () -> mock(KbReviewerGuard.class))
             .withBean(KbIndexWriter.class, () -> mock(KbIndexWriter.class))
             .withBean(JobListener.class, () -> mock(JobListener.class));
-    }
 
     @Test
     void missingSwitchStartsWithoutVectorOrEmbeddingAndDoesNotConsumeJobs() {
         runner.run(context -> {
-            // 总开关缺省即关闭：文档管理也一起下线，不留「AI 关着但还能传文档」的半开状态
-            assertThat(context).hasNotFailed().doesNotHaveBean(KbDocumentService.class);
+            assertThat(context).hasNotFailed().hasSingleBean(KbDocumentService.class);
             assertThat(context).doesNotHaveBean(KbVectorStore.class)
                     .doesNotHaveBean(KbEmbeddingClient.class)
                     .doesNotHaveBean(KbIndexPipelineService.class)
@@ -100,7 +86,7 @@ class KbFeatureStartupTest {
     void explicitDisabledStartsEvenWhenPgBackendIsSelectedWithoutCredentials() {
         runner.withPropertyValues("ai.kb.enabled=false", "ai.kb.vector.backend=pg")
                 .run(context -> {
-                    assertThat(context).hasNotFailed().doesNotHaveBean(KbDocumentService.class);
+                    assertThat(context).hasNotFailed().hasSingleBean(KbDocumentService.class);
                     assertThat(context).doesNotHaveBean(KbPgPool.class)
                             .doesNotHaveBean(KbVectorStore.class)
                             .doesNotHaveBean(KbIndexPipelineService.class)
@@ -133,8 +119,7 @@ class KbFeatureStartupTest {
 
     @Test
     void archiveWithoutVectorBackendStillArchivesAndDoesNotClaimVectorsWerePurged() {
-        // 文档管理本身要求总开关打开；backend=none 才真的没有 KbVectorStore（memory 是 matchIfMissing 默认）
-        documentOnlyRunner().withPropertyValues("ai.kb.enabled=true", "ai.kb.vector.backend=none").run(context -> {
+        runner.run(context -> {
             assertThat(context).hasNotFailed();
             KbDocVersionMapper mapper = context.getBean(KbDocVersionMapper.class);
             KbDocVersion version = new KbDocVersion();

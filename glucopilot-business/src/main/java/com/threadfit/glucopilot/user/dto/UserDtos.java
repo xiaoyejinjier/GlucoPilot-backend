@@ -43,6 +43,10 @@ public final class UserDtos {
         private Boolean notifyGlucose;
         private Boolean notifyMeal;
         private Boolean notifyNews;
+        /** 语音自动播报：只在 App 前台、且用户开启了它时才自动念新的回答。 */
+        private Boolean ttsAutoPlay;
+        /** 播报音色编码；空表示用服务端默认音色。 */
+        private String ttsVoice;
         private Boolean disclaimerAgreed;
         private String disclaimerVersion;
         private LocalDateTime disclaimerAgreedAt;
@@ -90,6 +94,11 @@ public final class UserDtos {
         private Boolean notifyGlucose;
         private Boolean notifyMeal;
         private Boolean notifyNews;
+        /** 语音自动播报开关；默认关，用户主动打开才自动念回答。 */
+        private Boolean ttsAutoPlay;
+        /** 播报音色编码；提交空串表示恢复服务端默认。 */
+        @Size(max = 40)
+        private String ttsVoice;
     }
 
     @Data

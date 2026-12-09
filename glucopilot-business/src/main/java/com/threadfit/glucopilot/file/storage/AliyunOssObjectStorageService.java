@@ -48,6 +48,16 @@ public class AliyunOssObjectStorageService implements ObjectStorageService {
     }
 
     @Override
+    public void putObject(String storageKey, byte[] content, String contentType) {
+        try (java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(content)) {
+            ossClient.putObject(props.getBucket(), storageKey, in);
+        } catch (Exception e) {
+            log.warn("OSS 写入对象失败 bucket={} key={}", props.getBucket(), storageKey, e);
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "文件存储写入失败");
+        }
+    }
+
+    @Override
     public String resolvePublicUrl(String storageKey) {
         // 只拼地址，不代表匿名可读；私有对象仍要经业务接口鉴权后读取
         return "https://" + props.getBucket() + "." + props.getEndpoint() + "/" + storageKey;

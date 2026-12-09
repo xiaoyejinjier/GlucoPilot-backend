@@ -423,6 +423,19 @@ ai:
     api-key: ${AI_SPEECH_API_KEY:}
     base-url: ${AI_SPEECH_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${AI_SPEECH_MODEL:qwen3-asr-flash}
+    # 语音播报（TTS）：与识别共用 api-key / base-url，走 OpenAI 兼容的 /audio/speech。
+    # 默认打开，但自动播报是另一个开关（user_setting.tts_auto_play，默认关）：
+    # 「能不能合成」与「要不要自动念」是两件事，不要混在一处。
+    tts:
+      enabled: ${AI_SPEECH_TTS_ENABLED:true}
+      model: ${AI_SPEECH_TTS_MODEL:qwen3-tts-flash}
+      voice: ${AI_SPEECH_TTS_VOICE:Cherry}
+      format: mp3
+      # 单次合成上限：超了按句截断，不报错（见 SpeechTextSanitizer）
+      max-chars: 600
+      cache-days: 30
+      max-per-minute: 6
+      max-per-day: 100
 
   vision:
     # 刻意写字面量 false，不写成 ${AI_VISION_ENABLED:false}：

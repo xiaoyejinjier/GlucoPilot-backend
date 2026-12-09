@@ -1608,7 +1608,55 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 
 ---
 
-## 附：按「我要改什么」找文件
+## 19. 语音能力：识别（ASR）与播报（TTS）
+
+两条链路都挂在百炼（DashScope）上，但**走的不是同一层 API**，这是本节最容易被踩的一点。
+
+### 19.1 语音识别（ASR，V1 起就有）
+
+| 项 | 值 |
+| --- | --- |
+| 接口 | `POST /api/v1/speech-transcriptions`（`SpeechTranscriptionController`） |
+| 上游 | compatible-mode `POST /chat/completions`，模型 `qwen3-asr-flash` |
+| 入参 | base64 音频（max 20MB），单段 ≤30 秒；小程序端把长语音切成三段并行上传后拼接 |
+| 密钥 | `ai.speech.api-key` → 回落 `ai.vision.api-key` |
+| 返回 | `{ text, durationMs, model }`；识别为空返回 400 而不是空串 |
+
+### 19.2 语音播报（TTS，V135）
+
+| 项 | 值 |
+| --- | --- |
+| 接口 | `POST /api/v1/speech-syntheses`（合成）/ `GET /api/v1/speech-syntheses/{assetKey}`（取音频） |
+| 上游 | **原生** `POST {native-base-url}{native-path}`，模型 `qwen3-tts-flash`，body `{"model":…,"input":{"text":…,"voice":…}}` |
+| 为什么不用兼容层 | `POST /compatible-mode/v1/audio/speech` 实测 **404**：百炼的 OpenAI 兼容层只有 chat，没有 TTS |
+| 两次请求 | 原生接口把音频放在 OSS 临时地址（`output.audio.url`，约 7 天过期），要再 GET 一次取字节；`output.audio.data`（base64）作为兜底 |
+| 实测体积 | 24 字 → **245,804 字节 wav**（约 5.1 秒，≈48KB/s）；`input.format` 不生效，回传固定 `.wav` |
+| Content-Type | 按存储键扩展名给（`wav → audio/wav`）：写死 `audio/mpeg` 会「有文件但播不出声」 |
+| 缓存 | 资产键 `sha256(文本|音色|模型|期望格式)`；同句第二次直接命中（实测 `cached=true`，0 次上游调用） |
+| 单飞 | 靠 `uk_tta_key(asset_key, is_deleted)` 唯一键占位，不是 Redis 锁；别人正在合成时轮询等待 |
+| 限流 | 6 次/分、100 次/天（**只计未命中**：重复播报不该被次数挡住） |
+| 清理 | `SpeechAssetCleanupJob` 每天 01:20 删过期对象再标行（先删对象，否则丢了 `storage_key` 就是永久垃圾） |
+| 配置 | `ai.speech.tts.{enabled,model,voice,format,native-base-url,native-path,max-chars,cache-days,max-per-minute,max-per-day}` |
+
+**关键坑（已写进代码注释）**：取音频必须 `client.get().uri(URI.create(url))`，不能用 `uri(String)`——
+后者会走模板展开并重新编码查询串，而 OSS 预签名是对**原样查询串**签的，重新编码立刻 `403 SignatureDoesNotMatch`
+（`StringToSign` 里能看到 `%2F/%2B` 被改了）。
+
+### 19.3 前端
+
+- `utils/speech-player.js`：单例 `InnerAudioContext` + `wx.downloadFile`（带 `Authorization` 换临时文件）+ 订阅广播，避免多个按钮各自起播放器。
+- `components/speech-play/*`：一个按钮三态（合成中/播放中/停止）。
+- `pages/voice`：回答下方播报按钮；`onSend/onHide/onUnload` 一律停播；`maybeAutoSpeak()` 按设置决定是否自动播。
+- 设置项 `ttsAutoPlay`（默认 **关**）/`ttsVoice`（默认服务端 Cherry），落在 `user_setting`。
+
+### 19.4 已知边界
+
+1. **wav 不压缩**：600 字上限约 5.8MB，移动流量下代价明显（当前策略是整段播报，不做流式分片）。
+2. **无流式播放**：要等整段合成完才能开始播（首字延迟 ≈ 合成耗时，实测 1~3 秒）。
+3. **单音色**：不支持在一条回答里切换音色，也不支持语速/情感参数（原生接口当前不透出）。
+4. **无逐句高亮**：`output.audio` 不含时间轴，无法做「读到哪句高亮哪句」。
+
+
 
 | 需求 | 从哪下手 |
 | --- | --- |

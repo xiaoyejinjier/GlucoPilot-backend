@@ -104,6 +104,19 @@ public class LocalObjectStorageService implements ObjectStorageService {
     }
 
     @Override
+    public void putObject(String storageKey, byte[] content, String contentType) {
+        Path target = resolvePath(storageKey);
+        try {
+            Files.createDirectories(target.getParent());
+            Files.write(target, content, java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                    java.nio.file.StandardOpenOption.WRITE);
+        } catch (IOException e) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "本地上传目录写入失败：" + target, e);
+        }
+    }
+
+    @Override
     public String resolvePublicUrl(String storageKey) {
         // 开发环境没有公网对象地址，改由本后端代理读取，前端可直接预览
         return ServletUriComponentsBuilder.fromCurrentContextPath()

@@ -1,0 +1,569 @@
+package com.threadfit.glucopilot.ai.business.speech.service;
+
+import com.threadfit.glucopilot.ai.business.speech.config.SpeechProperties;
+import com.threadfit.glucopilot.ai.business.speech.dto.SpeechDtos;
+import com.threadfit.glucopilot.ai.business.speech.entity.TtsAudioAsset;
+import com.threadfit.glucopilot.ai.business.speech.mapper.TtsAudioAssetMapper;
+import com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSanitizer;
+import com.threadfit.glucopilot.ai.config.properties.AIProperties;
+import com.threadfit.glucopilot.ai.support.lock.AiConcurrencyPolicy;
+import com.threadfit.glucopilot.common.api.ErrorCode;
+import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.file.storage.ObjectStorageService;
+import com.threadfit.glucopilot.file.vo.FileVos;
+
+import lombok.extern.slf4j.Slf4j;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.MediaType;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.Map;
+
+/**
+ * 语音播报（TTS）的合成、缓存与读取。
+ *
+ * <h2>一句话链路</h2>
+ * 清洗文本 → 算资产键 → 查缓存 → 未命中则占位（唯一键单飞）→ 调百炼 TTS → 存对象存储 → 回资产键。
+ *
+ * <h2>为什么要有缓存与单飞</h2>
+ * 回答里的模板句（"已记录，请注意餐后 2 小时血糖"）在人群里高度重复；
+ * 不缓存则每次播报都付一次合成费与 1~3 秒等待，缓存后同一句话第二次是毫秒级。
+ * 单飞靠 {@code uk_tta_key} 唯一键而不是 Redis 锁：多实例、重启、Redis 故障都不影响正确性。
+ *
+ * <h2>失败语义</h2>
+ * 上游 5xx/超时 → {@link ErrorCode#SERVICE_UNAVAILABLE}（前端提示稍后再试）；
+ * 未配置 → 同码但消息指出未启用；文本为空/超限 → {@link ErrorCode#BAD_REQUEST}。
+ * 失败会释放占位行，下次请求重新合成，不会把一句话永久钉在失败态。
+ */
+@Slf4j
+@Service
+public class SpeechSynthesisService {
+
+    /** 轮询「别人正在生成」的最大等待：够覆盖一次正常合成（实测 1~3 秒）。 */
+    private static final int WAIT_ROUNDS = 12;
+    /** 每轮等待毫秒。 */
+    private static final long WAIT_MILLIS = 200L;
+    /** 一个汉字对应约 4 个 TTS token 的粗算，用于日志与测试断言。 */
+    private static final String AUDIO_CONTENT_TYPE = MediaType.parseMediaType("audio/mpeg").toString();
+    /** 解析上游响应体（原生接口回 JSON，不是音频流）。 */
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * 上游回传的音频本体与格式信息。
+     *
+     * @param bytes       音频字节（已校验 ≥512 字节）
+     * @param extension   扩展名（无点、小写）
+     * @param contentType 对应的 MIME 类型
+     */
+    record Audio(byte[] bytes, String extension, String contentType) {
+    }
+
+    /**
+     * 播放所需的本体：字节 + 内容类型（wav 与 mp3 的 Content-Type 不同，写错会"有文件但播不出声"）。
+     *
+     * @param bytes       音频字节
+     * @param contentType MIME 类型
+     */
+    public record AudioPayload(byte[] bytes, String contentType) {
+    }
+
+    private final SpeechProperties properties;
+    private final AiConcurrencyPolicy concurrencyPolicy;
+    private final ObjectStorageService storage;
+    private final TtsAudioAssetMapper assetMapper;
+    private final AIProperties aiProperties;
+    private final RestClient client;
+
+    /**
+     * 生产构造：按配置建 RestClient。
+     *
+     * <p>base 用 {@code ai.speech.tts.native-base-url} 而不是识别用的 compatible-mode：
+     * 百炼的兼容层没有 TTS 端点（{@code /compatible-mode/v1/audio/speech} 返回 404），
+     * 播报只能走原生 multimodal-generation 路径。
+     *
+     * <p>类里有两个构造（这个 5 参与下面的 6 参测试构造），Spring 无法自行推断该用哪个，
+     * 必须在真正要注入的那个上标 {@code @Autowired}，否则会退回「找默认构造」并报
+     * {@code No default constructor found}。
+     */
+    @Autowired
+    public SpeechSynthesisService(SpeechProperties properties,
+                                  AiConcurrencyPolicy concurrencyPolicy,
+                                  ObjectStorageService storage,
+                                  TtsAudioAssetMapper assetMapper,
+                                  AIProperties aiProperties) {
+        this(properties, concurrencyPolicy, storage, assetMapper, aiProperties,
+                RestClient.builder().baseUrl(properties.getTts().getNativeBaseUrl()).build());
+    }
+
+    /** 测试构造：注入 RestClient 替身，避免单测真的连上游。 */
+    SpeechSynthesisService(SpeechProperties properties,
+                           AiConcurrencyPolicy concurrencyPolicy,
+                           ObjectStorageService storage,
+                           TtsAudioAssetMapper assetMapper,
+                           AIProperties aiProperties,
+                           RestClient client) {
+        this.properties = properties;
+        this.concurrencyPolicy = concurrencyPolicy;
+        this.storage = storage;
+        this.assetMapper = assetMapper;
+        this.aiProperties = aiProperties;
+        this.client = client;
+    }
+
+    /**
+     * 合成（或命中缓存）一段播报音频。
+     *
+     * @param userId  当前用户，用于限流与额度
+     * @param request 待播报文本与可选音色
+     * @return 资产键、取音频的相对地址、实际字符数与是否命中缓存
+     */
+    public SpeechDtos.SynthesisResult synthesize(long userId, SpeechDtos.SynthesisRequest request) {
+        SpeechProperties.Tts tts = properties.getTts();
+        requireConfigured(tts);
+
+        String voice = resolveVoice(tts, request.voice());
+        String model = tts.getModel();
+        String format = tts.getFormat();
+        String text = SpeechTextSanitizer.clean(request.text(), tts.getMaxChars());
+        if (text.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "这段回答里没有可播报的文字");
+        }
+
+        String assetKey = assetKey(text, voice, model, format);
+
+        // 1. 命中缓存：不再限流（重复播报不应该被"次数"挡住）
+        TtsAudioAsset cached = assetMapper.selectByKey(assetKey);
+        if (cached != null && isReady(cached)) {
+            assetMapper.touchHit(assetKey);
+            return result(assetKey, text.length(), true);
+        }
+
+        // 2. 未命中：先限流再占位
+        if (cached == null) {
+            concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
+            cached = claim(assetKey, voice, model, text.length(), userId);
+        } else if (cached.getStatus() != null && cached.getStatus() == 2) {
+            // 上次失败过：重新占位（CAS 到 0），抢不到说明别人已经抢到了，走等待分支
+            if (assetMapper.reclaimFailed(assetKey, userId) == 1) {
+                concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
+                cached = assetMapper.selectByKey(assetKey);
+            }
+        }
+        if (cached == null) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音播报暂时不可用，请稍后再试");
+        }
+        if (isReady(cached)) {
+            assetMapper.touchHit(assetKey);
+            return result(assetKey, text.length(), true);
+        }
+        if (cached.getStatus() != null && cached.getStatus() == 0 && !isMine(cached, userId)) {
+            // 别人正在合成同一句：等它就绪，避免重复付费
+            TtsAudioAsset ready = awaitReady(assetKey);
+            if (ready != null) {
+                assetMapper.touchHit(assetKey);
+                return result(assetKey, text.length(), true);
+            }
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "这段语音正在生成，请稍后再试");
+        }
+
+        return generate(assetKey, text, voice, model, format, userId);
+    }
+
+    /**
+     * 读取音频字节（供单测与内部复用）。
+     *
+     * @param assetKey 合成返回的资产键
+     * @return 音频字节
+     */
+    public byte[] load(String assetKey) {
+        return play(assetKey).bytes();
+    }
+
+    /**
+     * 读取音频本体与内容类型。
+     *
+     * @param assetKey 合成返回的资产键
+     * @return 音频字节 + MIME 类型；行不存在或未就绪一律 404（不泄露"有这句话但你没权限"）
+     */
+    public AudioPayload play(String assetKey) {
+        if (assetKey == null || !assetKey.matches("[0-9a-f]{64}")) {
+            throw new BizException(ErrorCode.NOT_FOUND, "语音不存在或已过期");
+        }
+        TtsAudioAsset asset = assetMapper.selectByKey(assetKey);
+        if (asset == null || !isReady(asset) || asset.getStorageKey() == null
+                || asset.getStorageKey().isBlank()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "语音不存在或已过期");
+        }
+        try {
+            byte[] bytes = storage.getObject(asset.getStorageKey());
+            return new AudioPayload(bytes,
+                    contentTypeOf(extensionOf(asset.getStorageKey(), properties.getTts().getFormat())));
+        } catch (RuntimeException e) {
+            // 对象没了（被清理/存储抖动）：把索引标失败，前端重试会重新合成
+            assetMapper.markFailed(assetKey, 0L);
+            log.warn("语音资产对象缺失，已标失败 asset={} key={}", assetKey, asset.getStorageKey());
+            throw new BizException(ErrorCode.NOT_FOUND, "语音不存在或已过期");
+        }
+    }
+
+    /**
+     * 清理过期的音频资产（对象 + 索引行）；由定时任务调用，单次限量避免长事务。
+     *
+     * <p>顺序是「先删对象、再标行」：反过来的话，标完行就丢了 storage_key，
+     * 对象会变成永远没人认领的垃圾（MinIO 不会自己过期）。
+     */
+    public int purgeExpired(int limit) {
+        SpeechProperties.Tts tts = properties.getTts();
+        int days = Math.max(1, tts.getCacheDays());
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        java.util.List<TtsAudioAsset> expired = assetMapper.selectExpired(cutoff, Math.max(1, limit));
+        if (expired.isEmpty()) {
+            return 0;
+        }
+        int purged = 0;
+        for (TtsAudioAsset asset : expired) {
+            try {
+                if (asset.getStorageKey() != null && !asset.getStorageKey().isBlank()) {
+                    storage.deleteObject(asset.getStorageKey());
+                }
+                purged += assetMapper.markExpired(asset.getId());
+            } catch (RuntimeException e) {
+                // 单个对象删不掉不该拖住整批：下一轮还会捞到它（行没标删）
+                log.warn("清理语音资产失败 id={} key={} err={}",
+                        asset.getId(), asset.getStorageKey(), e.toString());
+            }
+        }
+        log.info("语音播报清理 {} 条过期资产（保留 {} 天）", purged, days);
+        return purged;
+    }
+
+    /**
+     * 真正的合成：占位行由调用方保证是"我的且生成中"。
+     */
+    private SpeechDtos.SynthesisResult generate(String assetKey, String text, String voice,
+                                                String model, String format, long userId) {
+        try {
+            Audio audio = synthesizeAudio(text, voice, model, format);
+            String storageKey = storageKey(assetKey, audio.extension());
+            storage.putObject(storageKey, audio.bytes(), audio.contentType());
+            assetMapper.markReady(assetKey, storageKey, userId);
+            log.info("语音播报合成完成 asset={} chars={} bytes={} type={}",
+                    assetKey, text.length(), audio.bytes().length, audio.contentType());
+            return result(assetKey, text.length(), false);
+        } catch (RuntimeException e) {
+            assetMapper.markFailed(assetKey, userId);
+            log.warn("语音播报合成失败 asset={} chars={} err={}", assetKey, text.length(), e.toString());
+            throw e;
+        }
+    }
+
+    /**
+     * 调百炼**原生** TTS 接口，并把音频本体取回来。
+     *
+     * <h2>为什么不是 OpenAI 兼容的 {@code POST /audio/speech}</h2>
+     * 实测 {@code POST https://dashscope.aliyuncs.com/compatible-mode/v1/audio/speech} 返回 404——
+     * 兼容层只做了 chat，没有 TTS。{@code qwen3-tts-flash} 只挂在
+     * {@code /api/v1/services/aigc/multimodal-generation/generation} 上。
+     *
+     * <h2>为什么要两次请求</h2>
+     * 原生接口把音频放在对象存储的临时地址里回传（{@code output.audio.url}，约 7 天过期），
+     * 不是响应体里的字节流；所以要再 GET 一次那一个地址，取到 wav 本体后存进我们自己的桶。
+     * {@code output.audio.data}（base64）在请求了非 URL 模式时才有，作为兜底一起支持。
+     *
+     * <p>包级可见是为了让测试用 spy 直接替换掉网络调用，不必搭 MockWebServer。
+     *
+     * @param text  已清洗的播报文本
+     * @param voice 音色编码（如 Cherry）
+     * @param model TTS 模型编码（如 qwen3-tts-flash）
+     * @param format 期望格式，仅在拿不到地址扩展名时兜底
+     * @return 音频本体 + 扩展名 + 内容类型
+     */
+    Audio synthesizeAudio(String text, String voice, String model, String format) {
+        Map<String, Object> body = Map.of(
+                "model", model,
+                "input", Map.of("text", text, "voice", voice));
+        try {
+            String raw = client.post()
+                    .uri(properties.getTts().getNativePath())
+                    .header("Authorization", "Bearer " + apiKey())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+            JsonNode audio = audioNode(raw);
+            byte[] bytes = download(audio);
+            String url = audio.path("url").asText("");
+            String extension = extensionOf(url, format);
+            return new Audio(bytes, extension, contentTypeOf(extension));
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            if (status == 429) {
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "语音播报排队中，请稍后再试");
+            }
+            if (status >= 500) {
+                throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音服务暂时不可用，请稍后再试");
+            }
+            log.warn("语音合成上游拒绝 status={} body={}", status, abbreviate(e.getResponseBodyAsString()));
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音合成失败，请稍后再试");
+        } catch (org.springframework.web.client.ResourceAccessException e) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音服务连接超时，请稍后再试");
+        }
+    }
+
+    /**
+     * 从原生响应里取出 {@code output.audio} 节点。
+     *
+     * @param raw 响应体（可能是 null 或非 JSON）
+     * @return audio 节点（非空，字段可能为空串）
+     */
+    private static JsonNode audioNode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音合成失败，请稍后再试");
+        }
+        JsonNode root;
+        try {
+            root = JSON.readTree(raw);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音合成失败，请稍后再试");
+        }
+        JsonNode audio = root.path("output").path("audio");
+        if (audio.isMissingNode() || audio.isNull()) {
+            // 上游把错误写在 code/message 里时同样走这里：对用户统一「稍后再试」
+            log.warn("语音合成响应缺少 output.audio body={}", abbreviate(raw));
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音合成失败，请稍后再试");
+        }
+        return audio;
+    }
+
+    /**
+     * 取音频字节：优先下载 {@code url}，其次解 base64 的 {@code data}。
+     *
+     * @param audio 上游的 audio 节点
+     * @return 音频字节（≥512 字节，否则视为失败）
+     */
+    private byte[] download(JsonNode audio) {
+        String url = audio.path("url").asText("");
+        byte[] bytes;
+        if (!url.isBlank()) {
+            try {
+                // 必须用 URI.create 而不是 uri(String)：String 形态会走模板展开并重新编码查询串，
+                // 而 OSS 预签名地址里的 Signature 是**对原样查询串**签的，重新编码就会 403 SignatureDoesNotMatch。
+                bytes = client.get().uri(java.net.URI.create(url)).retrieve().body(byte[].class);
+            } catch (RuntimeException e) {
+                log.warn("语音下载失败 url={} err={}", abbreviate(url), e.toString());
+                throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音服务暂时不可用，请稍后再试");
+            }
+        } else {
+            String data = audio.path("data").asText("");
+            bytes = data.isBlank() ? null : decodeBase64(data);
+        }
+        if (bytes == null || bytes.length < 512) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音服务没有返回音频，请稍后再试");
+        }
+        return bytes;
+    }
+
+    /**
+     * base64 解码；失败按「上游没给音频」处理，不把解码异常抛给用户。
+     *
+     * @param data base64 文本
+     * @return 字节；解码失败返回 null
+     */
+    private static byte[] decodeBase64(String data) {
+        try {
+            return Base64.getDecoder().decode(data);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 从下载地址推断扩展名（如 {@code .wav}）。
+     *
+     * @param url    上游回传的临时地址，可为空
+     * @param format 配置的期望格式，作为兜底
+     * @return 小写扩展名，不带点
+     */
+    static String extensionOf(String url, String format) {
+        String fallback = format == null || format.isBlank() ? "mp3" : format.trim().toLowerCase();
+        if (url == null || url.isBlank()) {
+            return fallback;
+        }
+        String path = url;
+        int query = path.indexOf('?');
+        if (query >= 0) {
+            path = path.substring(0, query);
+        }
+        int dot = path.lastIndexOf('.');
+        if (dot < 0 || dot == path.length() - 1) {
+            return fallback;
+        }
+        String ext = path.substring(dot + 1).toLowerCase();
+        return ext.matches("[a-z0-9]{2,5}") ? ext : fallback;
+    }
+
+    /**
+     * 扩展名 → 内容类型：小程序与浏览器都按 Content-Type 决定解码方式，写错会"有文件但播不出声"。
+     *
+     * @param extension 无点扩展名
+     * @return 对应的 MIME 类型
+     */
+    static String contentTypeOf(String extension) {
+        return switch (extension == null ? "" : extension.toLowerCase()) {
+            case "mp3" -> AUDIO_CONTENT_TYPE;
+            case "wav" -> "audio/wav";
+            case "m4a" -> "audio/mp4";
+            case "ogg" -> "audio/ogg";
+            case "aac" -> "audio/aac";
+            default -> "application/octet-stream";
+        };
+    }
+
+    /**
+     * 日志里截断长串：上游错误体可能带签名参数，整段打出来又长又泄露。
+     *
+     * @param text 原始文本
+     * @return 最多 200 字符
+     */
+    private static String abbreviate(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= 200 ? text : text.substring(0, 200) + "…";
+    }
+
+    /** 占位：插入 status=0 的行；唯一键冲突说明别人刚抢到，返回 null 让调用方等待。 */
+    private TtsAudioAsset claim(String assetKey, String voice, String model, int chars, long userId) {
+        TtsAudioAsset asset = new TtsAudioAsset();
+        asset.setAssetKey(assetKey);
+        asset.setStorageKey("");
+        asset.setVoiceCode(voice);
+        asset.setModelCode(model);
+        asset.setCharCount(chars);
+        asset.setStatus(0);
+        asset.setHitCount(0);
+        asset.setCreatedBy(userId);
+        asset.setUpdatedBy(userId);
+        try {
+            assetMapper.insert(asset);
+            return asset;
+        } catch (DuplicateKeyException e) {
+            return assetMapper.selectByKey(assetKey);
+        }
+    }
+
+    /** 轮询等待别人把同一句话合成完。 */
+    private TtsAudioAsset awaitReady(String assetKey) {
+        for (int i = 0; i < WAIT_ROUNDS; i++) {
+            sleep();
+            TtsAudioAsset asset = assetMapper.selectByKey(assetKey);
+            if (asset != null && isReady(asset)) {
+                return asset;
+            }
+            if (asset == null || (asset.getStatus() != null && asset.getStatus() == 2)) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void sleep() {
+        try {
+            Thread.sleep(WAIT_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static boolean isReady(TtsAudioAsset asset) {
+        return asset.getStatus() != null && asset.getStatus() == 1
+                && asset.getStorageKey() != null && !asset.getStorageKey().isBlank();
+    }
+
+    private static boolean isMine(TtsAudioAsset asset, long userId) {
+        return asset.getCreatedBy() != null && asset.getCreatedBy() == userId;
+    }
+
+    private void requireConfigured(SpeechProperties.Tts tts) {
+        if (!properties.isEnabled() || !tts.isEnabled()) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音播报已关闭");
+        }
+        if (apiKey().isBlank()) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "语音播报尚未配置密钥");
+        }
+    }
+
+    /**
+     * 有效密钥：{@code ai.speech.api-key} → 回落 {@code ai.vision.api-key}。
+     *
+     * <p>识别与播报是同一个百炼账号、同一把密钥（多模态/视觉那一路通常已经配好了），
+     * 所以播报必须能复用视觉密钥；否则会出现「识别能用、播报报未配置密钥」的割裂。
+     * 含未解析占位符（{@code ${...}}）同样当作未配置，避免把字面量发给上游。
+     *
+     * @return 去掉首尾空白的可用密钥；没有可用密钥时返回空串（调用方据此拒绝）
+     */
+    private String apiKey() {
+        String key = usable(properties.getApiKey());
+        if (!key.isEmpty()) {
+            return key;
+        }
+        AIProperties.VisionProperties vision = aiProperties == null ? null : aiProperties.getVision();
+        return usable(vision == null ? null : vision.getApiKey());
+    }
+
+    /**
+     * 判断一段配置值是不是「真的配了」：空白与未解析的占位符都算没配。
+     *
+     * @param raw 原始配置值，可能为 null
+     * @return 可用的密钥；不可用时返回空串
+     */
+    private static String usable(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        return trimmed.contains("${") ? "" : trimmed;
+    }
+
+    private String resolveVoice(SpeechProperties.Tts tts, String requested) {
+        String voice = requested == null ? "" : requested.trim();
+        return voice.isEmpty() ? tts.getVoice() : voice;
+    }
+
+    private SpeechDtos.SynthesisResult result(String assetKey, int chars, boolean cached) {
+        return new SpeechDtos.SynthesisResult(assetKey,
+                FileVos.SPEECH_AUDIO_PATH.replace("{assetKey}", assetKey), chars, cached);
+    }
+
+    private static String storageKey(String assetKey, String format) {
+        YearMonth month = YearMonth.now();
+        return "tts/" + month.getYear() + "/" + String.format("%02d", month.getMonthValue())
+                + "/" + assetKey + "." + format;
+    }
+
+    /** 资产键 = sha256(文本|音色|模型|格式)；任何一项变化都是新资产。 */
+    static String assetKey(String text, String voice, String model, String format) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest((text + "|" + voice + "|" + model + "|" + format)
+                    .getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JVM 缺少 SHA-256", e);
+        }
+    }
+}

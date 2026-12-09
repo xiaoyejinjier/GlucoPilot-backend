@@ -34,6 +34,8 @@
 | `community_moderation_hit` | 社区审核（V43） | AI 审核命中的证据明细（只追加、不存原文） |
 | `community_article` | 社区（V31 + V43） | `state`/`revision` + 6 个 `ai_*` 列（文章先审后发） |
 | `community_comment` | 社区（V29 + V43） | 11 个 AI 列 + `is_hidden`（评论先发后审） |
+| `tts_audio_asset` | 语音播报（V135） | AI 回答合成音频的索引行（音频本体在对象存储），按内容指纹去重 |
+| `user_setting` | 用户偏好（血糖/推送等） | V135 加的 `tts_auto_play` / `tts_voice` 两列供播报偏好 |
 
 ### 0.3 关系图
 
@@ -595,3 +597,50 @@ community_comment(1) ──< community_moderation_hit(target_type='COMMENT', tar
 | 手工重跑审核 | 文章置 `state='AI_PENDING'`；评论置 `ai_status='PENDING'` | 别直接改 `ai_verdict`——`finish` 只认状态列，改了也不生效 |
 | 恢复被隐藏评论 | 只翻 `is_hidden=0` | 保留 `ai_verdict='REJECT'` 作为机器判断的证据 |
 | 清理测试数据 | 按 `client_msg_id LIKE 'e2e-%'` / `client_request_id LIKE 'e2e-%'` | 直接 `DELETE`（不是逻辑删），否则配额统计把它们算进去 |
+
+---
+
+## 16. `tts_audio_asset`（V135，语音播报资产）
+
+> 这张表是**索引不是音频**：音频本体在对象存储（`tts/2026/12/<assetKey>.mp3`），表里只记「这段文本、这个音色合成过没有」。
+> 之所以要它：AI 回答里模板句、复诊提醒、常见问答的重复度很高，同一段话第二次播报应当是 0 成本 0 延迟。
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | BIGINT UNSIGNED | 主键 |
+| `asset_key` | CHAR(64) | `sha256(清洗后文本\|音色\|模型\|格式)`，**缓存与单飞的唯一依据** |
+| `storage_key` | VARCHAR(255) | 对象存储键；`status=0`（生成中）时为空 |
+| `voice_code` | VARCHAR(40) | 音色编码（当前单音色 `Cherry`） |
+| `model_code` | VARCHAR(60) | TTS 模型编码（当前 `qwen3-tts-flash`） |
+| `char_count` | INT UNSIGNED | 参与合成的字符数（截断后的值，不是原文长度） |
+| `status` | TINYINT UNSIGNED | `0` 生成中 / `1` 就绪 / `2` 失败（`chk_tta_status` 约束） |
+| `hit_count` | INT UNSIGNED | 缓存命中次数（观测去重收益） |
+| `last_hit_at` | DATETIME(3) | 最近一次命中时间 |
+| `created_by` / `updated_by` / `deleted_by` | BIGINT UNSIGNED | 审计列（`deleted_by` 可空） |
+| `gmt_create` / `gmt_modified` | DATETIME(3) | 由 DB 默认值维护，应用不写 |
+| `deleted_at` | DATETIME(3) | 逻辑删除时间 |
+| `is_deleted` | TINYINT UNSIGNED | 逻辑删除标记 |
+
+**索引与约束**
+
+- `pk_tta_id(id)`；`uk_tta_key(asset_key, is_deleted)` —— 唯一键带 `is_deleted`，所以「同内容」只能存在一条有效行；清理是逻辑删而不是物理删时，需要先清墓碑再重建（同 `chat_user_memory` 的坑）。
+- `chk_tta_status` 限定 `0/1/2`：**状态机是唯一真相**，不要靠 `storage_key` 是否为空来猜进度。
+
+**`status` 迁移语义**
+
+| 从 | 到 | 谁写 | 含义 |
+| --- | --- | --- | --- |
+| （无行） | `0` | `claim(...)` 插入占位 | 本请求负责合成，其他并发请求轮询等它就绪（单飞） |
+| `0` | `1` | `markReady(storageKey)` | 音频已落对象存储，可以对外返回 |
+| `0` | `2` | `markFailed()` | 上游失败；**同一 `asset_key` 之后还能重新 `claim`**（失败行不挡路） |
+| `1` | `1` | `touchHit()` | 命中缓存，`hit_count+1`、`last_hit_at=now` |
+| `1`/`2` | 逻辑删 | 清理任务 `markExpired()` | 超出 `cache-days`（默认 30 天）且**先删对象**再标行 |
+
+**`user_setting` 新增两列（V135）**
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `tts_auto_play` | TINYINT UNSIGNED NOT NULL DEFAULT 0 | 自动播报开关；**默认 0**，用户主动开才随回答自动读 |
+| `tts_voice` | VARCHAR(40) NULL | 音色编码；NULL/空表示用服务端默认（当前 `Cherry`），不写死在前端 |
+
+- 客户端读 `GET /api/v1/users/me` 的 `settings.ttsAutoPlay` / `settings.ttsVoice`，写沿用 `PUT /api/v1/users/me/settings`；两列都在 `user_setting` 的同一行，不额外建表。

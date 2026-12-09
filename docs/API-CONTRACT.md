@@ -1404,3 +1404,21 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 **preview 的只读边界变化**
 
 - 2026-12-08 起 preview **只读**血糖记录与健康档案（餐前血糖、`diabetesType`），仍**不写库、不调大模型**；健康档案缺行时**不建行**（直接按「未填(0)」处理）。
+
+## AI 回复语音播报（TTS，V135，2026-12-09）
+
+**两个接口，客户端只做「按一下播报」和「读缓存」**
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/speech-syntheses` | 入参 `{text, voice?}`，返回 `{assetKey, audioUrl, chars, cached}` |
+| `GET` | `/api/v1/speech-syntheses/{assetKey}` | 返回音频字节流，`Content-Type` 按实际格式（现在上游固定回 wav，故为 `audio/wav`；`Cache-Control: private, max-age=604800`） |
+
+- **播报粒度是整段**：客户端把该轮 AI 回复的整段文本一次提交，服务端整段合成一个音频；不做逐句流式。
+- **上游是百炼原生接口**：`POST {ai.speech.tts.native-base-url}{native-path}`（`/api/v1/services/aigc/multimodal-generation/generation`），body `{"model":"qwen3-tts-flash","input":{"text":…,"voice":…}}`；**兼容层没有 TTS**（`/compatible-mode/v1/audio/speech` 是 404）。上游回的是 OSS 临时地址，服务端再下载一次取字节，`input.format` 不生效、回传固定 `.wav`（24 字 ≈ 246KB，约 48KB/s）。
+- `text` 上限 **600 字**（`ai.speech.tts.max-chars`）：超长时在最后一个句号/问号/感叹号/分号处截断，不切半句；`voice` 缺省取配置 `Cherry`，请求里可覆盖。
+- **缓存键 = 内容指纹**：`sha256(text|voice|model|format)`；命中直接返回同一 `assetKey`（`cached=true`），音频走对象存储 + `tts_audio_asset` 索引，落盘后 30 天过期清理（`ai.speech.tts.cache-days`）。
+- **限流**：每用户 **6 次/分钟**（`ai:tts:rate:{uid}`）+ **100 次/天**（`ai:tts:quota:{uid}:{yyyyMMdd}`，只计缓存未命中的真实合成），超限 `429`。
+- **失败语义**：`text` 为空/纯符号 → `400`；上游不可用/未配置文本模型 → `503`（客户端提示「稍后再试」，不重试）；`assetKey` 不存在或未就绪 → `404`；同一文本并发请求只有一个占位者真正合成，其余轮询等它就绪（单飞）。
+- **客户端设置项**（`GET /api/v1/users/me` 的 `settings`，沿用 `PUT /api/v1/users/me/settings` 更新）：`ttsAutoPlay`（默认 `false`，每次回答后自动播报）、`ttsVoice`（默认 `cherry`）。自动播报默认关闭，用户主动开启后才自动读。
+- 语音输入侧不变：`POST /api/v1/speech-transcriptions`（ASR，音频分段拼接）仍是独立的识别链路，与本节的合成链路互不复用。

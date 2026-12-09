@@ -3,6 +3,8 @@ package com.threadfit.glucopilot.meal.vo;
 import lombok.Builder;
 import lombok.Data;
 
+import com.threadfit.glucopilot.meal.composition.dto.MealCompositionDtos;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -60,7 +62,11 @@ public final class MealVos {
         private Analysis analysis;
         /** 只读血糖上下文；对应时段无血糖记录时为 null */
         private GlucoseContext glucoseContext;
+        /** 统计页归因（attribution）；按 tag_codes 快照读时计算，不落库 */
+        private Attribution attribution;
         private List<MealItemDetail> items;
+        /** 两层营养展示：食材营养卡（每100g，去重）+ 菜品成分与营养 */
+        private MealCompositionDtos.Composition composition;
     }
 
     /** 管理端健康档案：近期饮食记录汇总（窗口内活跃记录）。 */
@@ -115,6 +121,8 @@ public final class MealVos {
         private String adviceReasonCode;
         /** 单项通用建议文案 */
         private String adviceText;
+        /** 成分属性标签展示名列表（快照反查，空=属性未知） */
+        private List<String> tags;
     }
 
     /** 分析快照（整餐 + 单项）。 */
@@ -165,5 +173,24 @@ public final class MealVos {
         private BigDecimal before;
         private BigDecimal after;
         private BigDecimal delta;
+    }
+
+    /** 统计页血糖归因（attribution）输出。 */
+    @Data
+    @Builder
+    public static class Attribution {
+        /** CLEAR_RISK | NO_CLEAR_RISK | INSUFFICIENT */
+        private String level;
+        private List<AttributionDriver> drivers;
+        private String copyKey;
+    }
+
+    /** 归因驱动成分。 */
+    @Data
+    @Builder
+    public static class AttributionDriver {
+        private String tagCode;
+        private String tagName;
+        private List<String> foodNames;
     }
 }

@@ -1,5 +1,19 @@
 # API 契约
 
+## 2026-12-08 餐食两层营养展示（食材营养卡 + 菜品成分）
+
+- **只增字段**：`POST /api/v1/meal-analysis` 与 `GET /api/v1/meal-records?recordDate=` 的每餐对象新增 `composition`；既有 `items[]`、`carbsG`、`caloriesKcal`、`analysis`、`attribution`、`warnings`、`needsConfirmation` 语义不变。
+- **`composition` 结构**：
+  - `ingredientCards[]`：第一层，食材属性，每 100g，同食材只出现一次。字段 `key`（优先 `ingredient_key`，AI 估算行退化为 `N:名称#分类`）、`foodName`、`categoryCode`、`carbsPer100g`、`caloriesPer100g`、`giValue`、`nutritionSource`、`libraryStatus`、`tagCodes`、`tags`；不含菜名与克重。
+  - `dishes[]`：第二层，按 `dish_name` 归组。字段 `dishKey`、`dishName`、`cookMethod`、`ingredients[]`（`foodName`、`role`、`weightG`、`carbsG`、`caloriesKcal`、`carbsPer100g`、`caloriesPer100g`、`ingredientKey`）、`totals`、`oil`、`estimatedTotals`、`dilutedByWater`、`note`、`partial`。
+  - 整餐级：`estimatedCarbsG`、`estimatedCaloriesKcal`、`partial`、`adjustRuleVersion`、`note`。
+- **口径**：`totals` 只累加食材；`oil` 为按做法估算的烹调油（`type=COOKING_OIL`、`estimated=true`、碳水 0）；`estimatedTotals` 只把油计入 `caloriesKcal`，`weightG` 仍只算食材；已保存的 `meal_record.carbs_g` / `meal_food_item.carbs_g|calories_kcal` 不因油改变。
+- **做法规则**：迁移 `V130__meal_composition.sql` 新增 `meal_cook_adjust_rule`（炒 8g、煎 6g、炸 12g、烤 3g；蒸/煮/炖只提示含水）；规则表不可用时后端回退内置默认表，接口不失败。
+- **识别去重**：改为「食物名 + 菜品名」去重；同一道菜内同食材只留一条，不同菜品用到同一食材分别保留（`鸡蛋羹` 的鸡蛋与 `韭菜鸡蛋` 的鸡蛋各一条）。prompt 同步调整。
+- **每 100g 快照**：`meal_food_item` 新增 `carbs_per_100g` / `calories_per_100g`；历史行为 `NULL`，读路径按 `carbs_g/weight_g×100` 反算。
+- **边界**：`composition` 只服务展示，不参与适食判定；`dilutedByWater` 只给提示不给水量克数；同名菜品会合并（无 occurrence 标识）。
+- **`foodsText` 去重**：同一食材可跨菜品出现（鸡蛋 → 鸡蛋羹 + 韭菜鸡蛋），保存简述按 foodName 去重，避免历史列表重复展示；缺省兜底同样去重。
+
 ## 2026-12-08 今日指标折线图轮播
 
 - 新增只读 `GET /api/v1/vitals/trends?date=yyyy-MM-dd&deviceId?`，需要用户登录。只查询当前用户指定日期的有效记录；指定设备时必须属于当前用户，设备无当日数据时返回空点集，不回退到其他设备。
@@ -127,6 +141,7 @@
 - **`items[]` 是归一化后的明细**：其中 `categoryCode` / `giValue` / `nutritionSource` 可能由服务端从营养库补全（例如客户端没传 GI 时补成库内值），它与本次判定实际使用的值完全一致；前端展示与计算依据必须一致，不得再展示请求原始值。`totalCarbsG` / `totalCaloriesKcal` / `summary` 等汇总字段随 2b-2 落地，当前阶段不返回。
 - 判定口径：GI 缺失但分类可用 → 按分类兜底并标 `giSource=CATEGORY_FALLBACK`；分类与营养值均缺失 → `UNKNOWN`，不猜测；整餐取最差项。
 - 文案边界：只输出「升糖负担较低/中等/较高」，禁止「适合/不适合食用」「可以放心吃」「会导致血糖升高 X」等绝对结论。
+- 2026-12-08 起响应**新增** `advices[]`、`structures[]`、`context` 三个顶层字段（饮食建议三层化的 L2/L3），`items[]` / `tier` / `attribution` / `disclaimer` 语义不变。字段与口径见本文末尾「饮食建议三层化（V130）」。
 
 **验收用例表（2026-11-19 2b-1 运行时实测口径，逐条对照 1a 原始清单）**
 
@@ -1318,3 +1333,66 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 - 生日校验：只接受标准 `YYYY-MM` / `YYYY-MM-DD`；下限 `1900-01-01`，上限 `Asia/Shanghai` 当天且含当天；不存在的日期（02-30、非闰年 02-29）、越界与未来日期返回 `BIZ_REJECTED`，文案分别为「请输入正确的日期」「出生日期不能晚于今天」。
 - 已知限制与边界：管理端 `AdminUserService` 已改为按生日派生年龄（与 C 端同源），仅「无生日」用户仍回退库中存量 `age`，跨年后未再保存会有偏差；AI 工具 `HealthProfileTools` 不暴露生日、精度、血型、居住地、职业，保留 `age` 时使用派生值。
 - 前端：个人信息页只保留头像、昵称、出生年月、只读年龄、电话、个性签名，生日改走 PATCH，不再调用全量 PUT；新增 `pages/health-edit` 承载健康字段与性别（性别属 profile 域，走 `PATCH /api/v1/users/me/profile`）；`pages/health-archive` 改为只读看板，移除血糖与小结模块，并合并医院病例列表（ALL/MINI/HOSPITAL 筛选）。
+
+## 餐食成分标签归因（V122 / V123，2026-12-07）
+
+**GL 下线（只停填，不删字段）**
+
+- `POST /api/v1/meal-suitability/preview` 与餐次详情中的 `items[]` 仍保留 `per100gGl`、`giSource`、`giReliability` 三个字段，但**恒为 `null`**；`giValue` 保留（历史快照只读）。判定不再使用 GL：`V123` 停用 `2026.11.1` 版本全部 GL 规则。
+- 适食规则新增 `metric=TAG`：按 `food_suitability_rule.tag_code` 与明细 `tagCodes` 匹配，档位由标签决定；`chk_fsr_metric` 已扩展 `TAG`。当前启用版本 `2026.12.1`（`ADDED_SUGAR→HIGH`、`REFINED_CARB/HIGH_STARCH_VEG/FRIED→MODERATE`、`FIBER→LOW`，`HIGH_FAT_PROTEIN` 不参与定档）。
+- `resolveRuleVersion`：请求的 `ruleVersion` 存在但规则已全部停用（如 `2026.11.1`）时**回退到最新启用版本**，不再抛错；版本完全不存在仍返回 `BIZ_REJECTED`「规则版本不存在」。
+- `missingFields` 取值收敛为「食品库未匹配」「每100g碳水」，**不再标记 `GI`**（GL 下线后 GI 不参与任何规则）。
+
+**成分属性标签（服务端唯一权威）**
+
+- `MealAnalysisDtos.Item`（`POST /api/v1/meal-analysis`）新增 `tagCodes[]`、`tagLabels[]`；`tagLabels` 与 `tagCodes` 同序，供前端直接展示。
+- preview 响应 `items[]` 新增 `tagCodes[]`、`tagLabels[]`；详情响应 `items[]` 新增 `tags[]`。
+- 标签只能由服务端派生（库命中 `food_tag_rel` → `food_alias` 别名 → 品类/做法规则兜底），**模型与客户端提交的标签一律被覆盖**。可取值：`ADDED_SUGAR|REFINED_CARB|HIGH_STARCH_VEG|FRIED|HIGH_FAT_PROTEIN|FIBER`。
+
+**归因（attribution）**
+
+- preview 响应与餐次详情新增顶层 `attribution{level, copyKey, drivers[]}`；`level ∈ CLEAR_RISK|NO_CLEAR_RISK|INSUFFICIENT`，`drivers[]` 为 `{tagCode, tagName, foodNames[]}`，按归因优先级排序。
+- `INSUFFICIENT` 为第三态，**不得当作「无风险」使用**：当超过一半明细未命中食品库（或历史行 `tag_codes` 为 `null`）时返回该态。历史餐次不重算、不回填。
+- 预览与详情两条链路的 `libraryMatched` 口径一致：`tagCodes != null && libraryStatus != UNRESOLVED`。
+
+**克重可选**
+
+- 识别与保存均允许 `weightG` 为空：为空时不计入整餐碳水/热量合计，前端展示「克重未填」；识别告警改为「未识别到重量，可手动补充」。
+- 非空但不在 `(0, 5000]` 的克重仍为非法输入，前端阻止保存。
+
+## 饮食建议三层化（V130，2026-12-08）
+
+**分层与判定口径**
+
+| 层 | 回答的问题 | 判定来源 |
+|---|---|---|
+| L1 单项 | 这道菜该不该吃 | `food_suitability_rule`（`metric=TAG`）→ `items[].tier` / `adviceText` |
+| L2 整餐结构 | 这一餐搭得对不对 | 主食过量 / 无蔬菜 / 无蛋白 / 高淀粉蔬菜当菜 |
+| L3 情境 | 此刻适不适合这么吃 | 餐前血糖（按 `diabetesType` 分档）、正餐 vs 加餐 |
+
+- 优先级固定：**安全（餐前血糖）> 结构缺失 > 单项标签 > 正向结论**；`advices[]` 顺序即优先级，**最多 3 条（1 主 + 2 次）**，`advices[0].primary=true`。
+- 主食过量 = 主食（`category_code=1`）合计克重 **> 200g**，**或** 主食碳水 / 整餐碳水 **≥ 65%**，两者**取或**；两条都中时 `reasonText` 会同时写出两个条件。阈值取自 `meal_suitability_config`（`structure_staple_weight_max_g` / `structure_staple_carb_ratio_max`）。
+- 无蔬菜 = 明细中没有 `structure_veg_category_codes`（默认 3）的项，**且整餐碳水 > 30g**（`structure_veg_required_carb_min_g`）；碳水太低的一餐不提示。
+- 无蛋白质 = 明细中没有 `structure_protein_category_codes`（默认 2/5/6）的项，**仅正餐判定**。
+- 高淀粉蔬菜当菜 = 任一明细带 `HIGH_STARCH_VEG` 标签（提示计入主食）。
+- 血糖分档：餐前血糖 **≥ 7.0 偏高**、**≥ 10.0 过高**；阈值按 `diabetesType` 分键（`glucose_premeal_warn_diabetes_{0..4}` / `glucose_premeal_high_diabetes_{0..4}`）。**当前各型默认值相同，仅为占位**：`context.glucoseThresholdPendingReview=true` 表示**最终阈值须由内分泌医生按糖尿病类型确认（妊娠/1 型另配）**，医生给值后只改配置行与 `glucose_threshold_pending_review`，不改代码。
+
+**新增响应字段（只增不改）**
+
+- `advices[]`：`{code, scope, level, leadText, actionText, reasonText, primary}`。
+  - `code ∈ GLUCOSE_HIGH|GLUCOSE_WARN|STAPLE_OVER|NO_VEG|NO_PROTEIN|STARCH_VEG_AS_DISH|ITEM_HIGH|ITEM_MODERATE|INFO_MISSING|LOW_CONFIDENCE|BALANCED|SNACK_RISK|SNACK_OK`
+  - `scope ∈ MEAL|ITEM|GLUCOSE|SNACK`；`level ∈ HIGH|MODERATE|LOW|UNKNOWN`（与 `items[].tier` 同一套词汇）。
+  - `leadText` / `actionText` 取自配置 `struct_<code小写>_lead` / `struct_<code小写>_action`，支持 `{itemCount}`（项数）与 `{glucose}`（餐前血糖值）占位符。
+  - `reasonText` 固定为「依据：<数据句>。**以上结果为基于食物分类与营养数据的通用参考，不构成医疗建议；具体饮食请遵医嘱。**」——免责声明**每条建议都带**，不依赖前端折叠区展示。
+- `structures[]`：`{code, name, level, detail}`，**全部命中的判定项**（可多于 3 条），供「查看依据」逐条展开；未命中的项不返回。
+- `context`：`{nodeCode, mealType, preMealGlucose, diabetesType, glucoseWarnThreshold, glucoseHighThreshold, glucoseThresholdPendingReview}`。
+  - `mealType ∈ MAIN_MEAL|SNACK`：`breakfast|lunch|dinner` 为正餐，其余节点（含 `nodeCode` 缺省）按加餐处理。
+  - `preMealGlucose`：只取**同一记录日 + 该餐次餐前节点**（`before_breakfast|before_lunch|before_dinner`）的值；未记录为 `null`，**不拿其他时段或历史值凑**。preview 无记录日字段，按服务端当天取。
+
+**加餐：只判风险标签**
+
+- `mealType=SNACK` 时**不做结构判定**（不判主食/蔬菜/蛋白质），只按单项标签风险输出一条轻量话术：有 HIGH → `SNACK_RISK`；仅 MODERATE → `SNACK_RISK`；全部 UNKNOWN → `INFO_MISSING`；其余 → `SNACK_OK`。
+
+**preview 的只读边界变化**
+
+- 2026-12-08 起 preview **只读**血糖记录与健康档案（餐前血糖、`diabetesType`），仍**不写库、不调大模型**；健康档案缺行时**不建行**（直接按「未填(0)」处理）。

@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.ai.business.meal.dto;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
+import com.threadfit.glucopilot.meal.composition.dto.MealCompositionDtos;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -56,6 +57,8 @@ public final class MealAnalysisDtos {
         private Integer matchedCount;
         private Integer newFoodsCount;
         private List<String> warnings;
+        /** 两层营养展示：食材营养卡（每100g，去重）+ 菜品成分与营养 */
+        private MealCompositionDtos.Composition composition;
         /**
          * 整餐是否需要用户确认：任一明细需确认即为 true；明细为空时也恒为 true（空结果最需要用户介入）。
          * <p>
@@ -92,6 +95,12 @@ public final class MealAnalysisDtos {
          * 「蒸的」和「炸的」是同一份食材完全不同的两顿饭。</p>
          */
         private String cookMethod;
+        /**
+         * 成分属性标签编码列表（服务端派生，客户端/模型不能提交）；空列表=属性未知。
+         */
+        private List<String> tagCodes;
+        /** 成分属性标签展示名列表（与 tagCodes 同序）。 */
+        private List<String> tagLabels;
         private String foodId;
         private String libraryFoodId;
         private Integer categoryCode;

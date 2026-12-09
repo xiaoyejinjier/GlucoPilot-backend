@@ -9,7 +9,8 @@ import java.util.List;
 
 /**
  * 适食分析 DTO。
- * <p>判定主指标为 per100gGL（每 100g 升糖负荷 = GI × 每100g碳水 / 100，食物固有属性）；
+ * <p>判定指标为<b>成分属性标签</b>（{@code metric=TAG}，食物固有属性）；per100gGL 已于 2026-12-07 下线，
+ * 相关字段 {@code per100gGl / giSource / giReliability} 只停填不删除，恒为 null。
  * 2026-11-27 起份量彻底退出判定：单项只看「该不该吃」，整餐取最差一档（worst-of）。
  */
 public final class MealSuitabilityDtos {
@@ -21,7 +22,7 @@ public final class MealSuitabilityDtos {
     /** GI 可信度：客户端值与库值差异过大时置 LOW，提示“结果仅供参考” */
     public static final String GI_RELIABILITY_LOW = "LOW";
 
-    /** 重点关注原因：单项本身 per100gGL 偏高（份量口径已下线，只剩这一种原因） */
+    /** 重点关注原因：单项标签命中高风险标签（份量口径已下线，只剩这一种原因） */
     public static final String FOCUS_INTRINSIC = "INTRINSIC";
 
     private MealSuitabilityDtos() {
@@ -48,6 +49,8 @@ public final class MealSuitabilityDtos {
         private BigDecimal giValue;
         /** 每 100g 碳水 g；仅由 resolver 从营养库回填，判定只用库值 */
         private BigDecimal carbsPer100g;
+        /** 每 100g 热量 kcal；展示用快照，仅由 resolver 从营养库回填，不参与判定 */
+        private BigDecimal caloriesPer100g;
         /** 每 100g 升糖负荷 = giValue × carbsPer100g / 100；库未命中或缺字段时为 null */
         private BigDecimal per100gGl;
         /** GI 来源 CLIENT|LIBRARY，由 resolver 填充 */
@@ -76,6 +79,8 @@ public final class MealSuitabilityDtos {
         private String role;
         /** 烹饪方式，仅展示用，不参与判定。 */
         private String cookMethod;
+        /** 成分属性标签编码列表（服务端派生，客户端/模型不能提交）；空=属性未知 */
+        private List<String> tagCodes;
     }
 
     /** 引擎输出：单个食物项的判定结果。 */
@@ -111,6 +116,8 @@ public final class MealSuitabilityDtos {
         private String libraryStatus;
         /** 归一化后的营养来源 LIBRARY|AI_ESTIMATE|MANUAL|UNKNOWN，由响应组装层回填 */
         private String nutritionSource;
+        /** 成分属性标签编码列表（透传自归一化结果） */
+        private List<String> tagCodes;
     }
 
     /** 重点关注项（单项 HIGH 的标记，只标注元凶，不改整餐档位）。 */
@@ -184,6 +191,10 @@ public final class MealSuitabilityDtos {
         private String libraryStatus;
         /** 归一化后的营养来源 LIBRARY|AI_ESTIMATE|MANUAL|UNKNOWN */
         private String nutritionSource;
+        /** 成分属性标签编码列表 */
+        private List<String> tagCodes;
+        /** 成分属性标签展示名列表（与 tagCodes 同序） */
+        private List<String> tagLabels;
     }
 
     /** 预览响应：整餐。 */
@@ -199,7 +210,90 @@ public final class MealSuitabilityDtos {
         /** 重点关注项列表（单项 HIGH 的标记） */
         private List<FocusItem> focusItems;
         private List<PreviewItem> items;
+        /** 统计页归因（attribution）输出；与 tier 并存，互不覆盖 */
+        private Attribution attribution;
         /** 免责声明（定稿待法务/营养师双签） */
         private String disclaimer;
+        /**
+         * 饮食建议：最多 3 条，<b>第 1 条为主结论</b>，第 2、3 条为主要结论之外的次要提示（前端折叠）。
+         * 顺序即优先级：安全（餐前血糖）&gt; 结构缺失 &gt; 单项标签 &gt; 正向结论。
+         */
+        private List<MealAdvice> advices;
+        /** 整餐结构判定明细，只含<b>已命中</b>的项，供「查看依据」逐条展开 */
+        private List<StructureFinding> structures;
+        /** 情境：餐次类型与餐前血糖取数结果（未记录血糖时 preMealGlucose 为 null） */
+        private MealContext context;
+    }
+
+    /**
+     * 一条饮食建议。
+     * <p>文案三段式：{@code leadText}（结论）+ {@code actionText}（怎么做）+ {@code reasonText}（依据，含免责声明）。
+     * 服务端只给「通用参考」口气，不下诊断结论。
+     */
+    @Data
+    public static class MealAdvice {
+        /** 建议编码：STAPLE_OVER|NO_VEG|NO_PROTEIN|STARCH_VEG_AS_DISH|ITEM_HIGH|ITEM_MODERATE|INFO_MISSING|LOW_CONFIDENCE|GLUCOSE_WARN|GLUCOSE_HIGH|BALANCED|SNACK_RISK|SNACK_OK */
+        private String code;
+        /** 建议来源域：MEAL=整餐结构|ITEM=单项标签|GLUCOSE=餐前血糖|SNACK=加餐 */
+        private String scope;
+        /** 严重度：HIGH|MODERATE|LOW|UNKNOWN（与单项档位同一套词汇） */
+        private String level;
+        /** 结论句 */
+        private String leadText;
+        /** 建议动作句 */
+        private String actionText;
+        /** 依据句（含「仅供参考，不构成医疗建议」免责声明） */
+        private String reasonText;
+        /** 是否主结论（最多 1 条为 true） */
+        private Boolean primary;
+    }
+
+    /** 整餐结构判定明细（依据展示用）。 */
+    @Data
+    public static class StructureFinding {
+        /** 与 MealAdvice.code 同编码 */
+        private String code;
+        /** 展示名，如「主食偏多」 */
+        private String name;
+        /** HIGH|MODERATE|LOW|UNKNOWN */
+        private String level;
+        /** 判定数据依据，如「主食合计 260g（>200g）」 */
+        private String detail;
+    }
+
+    /** 判定情境：餐次类型 + 餐前血糖 + 本次使用的血糖阈值。 */
+    @Data
+    public static class MealContext {
+        /** 请求的餐点节点；未知时为 null */
+        private String nodeCode;
+        /** MAIN_MEAL=正餐（结构判定）| SNACK=加餐/其他（只判风险标签） */
+        private String mealType;
+        /** 餐前血糖 mmol/L；当日该餐次未记录时为 null（不拿旧值凑） */
+        private BigDecimal preMealGlucose;
+        /** 健康档案糖尿病类型 0未填/1一型/2二型/3妊娠/4其他 */
+        private Integer diabetesType;
+        /** 本次使用的「偏高」阈值 */
+        private BigDecimal glucoseWarnThreshold;
+        /** 本次使用的「过高」阈值 */
+        private BigDecimal glucoseHighThreshold;
+        /** 血糖阈值是否仍待内分泌医生按 diabetesType 确认（当前为默认值） */
+        private Boolean glucoseThresholdPendingReview;
+    }
+
+    /** 统计页血糖归因（attribution）输出。 */
+    @Data
+    public static class Attribution {
+        /** CLEAR_RISK | NO_CLEAR_RISK | INSUFFICIENT */
+        private String level;
+        private List<AttributionDriver> drivers;
+        private String copyKey;
+    }
+
+    /** 归因驱动成分。 */
+    @Data
+    public static class AttributionDriver {
+        private String tagCode;
+        private String tagName;
+        private List<String> foodNames;
     }
 }

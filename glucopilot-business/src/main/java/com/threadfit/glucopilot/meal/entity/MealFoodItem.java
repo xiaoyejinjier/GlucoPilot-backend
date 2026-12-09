@@ -1,5 +1,6 @@
 package com.threadfit.glucopilot.meal.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.threadfit.glucopilot.common.model.BaseEntity;
 import lombok.Data;
@@ -27,12 +28,25 @@ public class MealFoodItem extends BaseEntity {
     private String itemRole;
     /** 烹饪方式：炒/炸/煎/烤/蒸/煮/炖/凉拌/生食/其他，可空（V99） */
     private String cookMethod;
+    /** 成分归一化键：F:{foodId} 或 N:{归一化名}#{分类}，可空（V122） */
+    private String ingredientKey;
+    /** 保存时点的标签快照，逗号分隔，可空（V122）；null=历史行未打标 */
+    private String tagCodes;
     /** 克重快照 */
     private BigDecimal weightG;
     /** 碳水克数快照 */
     private BigDecimal carbsG;
     /** 热量（kcal）快照 */
     private BigDecimal caloriesKcal;
+    /**
+     * 每 100g 碳水快照（V129，展示用；历史行为 null，读路径反算）。
+     * 默认驼峰会映射成 carbs_per100g，与 DDL 的 carbs_per_100g 不一致，必须显式指定列名。
+     */
+    @TableField("carbs_per_100g")
+    private BigDecimal carbsPer100g;
+    /** 每 100g 热量快照（V129，展示用；历史行为 null，读路径反算）。同上，需显式映射。 */
+    @TableField("calories_per_100g")
+    private BigDecimal caloriesPer100g;
     /** 明细顺序（0 起） */
     private Integer sortNo;
     /** 营养库待审行 ID（AI 估算在 food_nutrition 的草稿行），可空 */

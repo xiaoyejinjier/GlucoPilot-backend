@@ -27,22 +27,26 @@ import com.threadfit.glucopilot.ai.business.meal.dto.MealAnalysisDtos;
 import com.threadfit.glucopilot.ai.business.meal.service.MealAnalysisService;
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
 import com.threadfit.glucopilot.ai.business.meal.service.impl.MealAnalysisServiceImpl;
+import com.threadfit.glucopilot.meal.attribution.service.MealTagResolver;
+import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
 
 @ExtendWith(MockitoExtension.class)
 class MealAnalysisServiceTest {
     @Mock private MediaFileService media;
     @Mock private VisionAnalyzer vision;
     @Mock private MealFoodCatalogService catalog;
+    @Mock private MealTagResolver tagResolver;
     @Mock private SceneModelResolver sceneModelResolver;
     @Mock private IdempotencyStore idempotency;
     @Mock private MealAnalysisSnapshotStore snapshots;
+    @Mock private CookAdjustRuleService cookAdjustRuleService;
     private JsonUtils json;
     private MealAnalysisServiceImpl service;
 
     @BeforeEach void setup() {
         json = new JsonUtils(JsonMapper.builder().build());
         lenient().when(sceneModelResolver.modelCode(any())).thenReturn("qwen3-vl-plus");
-        service = new MealAnalysisServiceImpl(media, vision, catalog, sceneModelResolver, json, idempotency, snapshots);
+        service = new MealAnalysisServiceImpl(media, vision, catalog, tagResolver, sceneModelResolver, json, idempotency, snapshots, cookAdjustRuleService);
     }
     @AfterEach void cleanup() { RequestContext.clear(); }
 
@@ -68,6 +72,63 @@ class MealAnalysisServiceTest {
         assertEquals(1, result.getMatchedCount());
         assertEquals(0, result.getNewFoodsCount());
     }
+    @Test void keepsSameFoodFromDifferentDishes() {
+        MediaFile photo = new MediaFile(); photo.setId(8L);
+        when(media.findOwnedMedia(8L, 1L, MediaBizType.MEAL)).thenReturn(photo);
+        when(vision.analyze(any(), eq(SceneCode.MEAL_ANALYSIS), anyString())).thenReturn(
+                "{\"schemaVersion\":1,\"foods\":["
+                        + "{\"name\":\"鸡蛋\",\"dishName\":\"鸡蛋羹\",\"categoryCode\":2,\"weightG\":100,\"confidence\":95},"
+                        + "{\"name\":\"鸡蛋\",\"dishName\":\"韭菜鸡蛋\",\"categoryCode\":2,\"weightG\":100,\"confidence\":95}]}");
+        when(catalog.resolve(any(), anyString(), eq(8L))).thenAnswer(invocation -> {
+            MealAnalysisDtos.ModelFood food = invocation.getArgument(0);
+            return new MealFoodCatalogService.Resolution(
+                    MealAnalysisDtos.Item.builder()
+                            .foodName(food.getName())
+                            .dishName(food.getDishName())
+                            .foodId("12")
+                            .libraryFoodId("12")
+                            .categoryCode(2)
+                            .nutritionSource("LIBRARY")
+                            .libraryStatus("AVAILABLE")
+                            .weightG(food.getWeightG())
+                            .carbsPer100g(new BigDecimal("2.8"))
+                            .caloriesPer100g(new BigDecimal("144.0"))
+                            .carbsG(new BigDecimal("2.8"))
+                            .caloriesKcal(new BigDecimal("144.0"))
+                            .confidence(95)
+                            .build(),
+                    false);
+        });
+
+        var result = service.analyze(1L, request());
+
+        assertEquals(2, result.getItems().size());
+        assertNotNull(result.getComposition());
+        assertEquals(1, result.getComposition().getIngredientCards().size());
+        assertEquals(2, result.getComposition().getDishes().size());
+        assertEquals("鸡蛋羹", result.getComposition().getDishes().get(0).getDishName());
+        assertEquals("韭菜鸡蛋", result.getComposition().getDishes().get(1).getDishName());
+    }
+
+    @Test void dedupesSameFoodWithinOneDish() {
+        MediaFile photo = new MediaFile(); photo.setId(8L);
+        when(media.findOwnedMedia(8L, 1L, MediaBizType.MEAL)).thenReturn(photo);
+        when(vision.analyze(any(), eq(SceneCode.MEAL_ANALYSIS), anyString())).thenReturn(
+                "{\"schemaVersion\":1,\"foods\":["
+                        + "{\"name\":\"鸡蛋\",\"dishName\":\"韭菜鸡蛋\",\"categoryCode\":2,\"weightG\":100,\"confidence\":95},"
+                        + "{\"name\":\"鸡蛋\",\"dishName\":\"韭菜鸡蛋\",\"categoryCode\":2,\"weightG\":50,\"confidence\":95}]}");
+        when(catalog.resolve(any(), anyString(), eq(8L))).thenReturn(new MealFoodCatalogService.Resolution(
+                MealAnalysisDtos.Item.builder().foodName("鸡蛋").dishName("韭菜鸡蛋").foodId("12")
+                        .libraryFoodId("12").categoryCode(2).nutritionSource("LIBRARY")
+                        .libraryStatus("AVAILABLE").weightG(new BigDecimal("100"))
+                        .carbsG(new BigDecimal("2.8")).caloriesKcal(new BigDecimal("144.0"))
+                        .confidence(95).build(), false));
+
+        var result = service.analyze(1L, request());
+
+        assertEquals(1, result.getItems().size());
+    }
+
     @Test void invalidAndNonFoodOutputsCannotInsertFoods() {
         assertThrows(BizException.class, () -> service.parse("not-json"));
         assertThrows(BizException.class, () -> service.parse("{\"schemaVersion\":1}"));

@@ -33,7 +33,6 @@ import lombok.RequiredArgsConstructor;
 @Component
 @ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
-@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
     /**
      * <p>{@code KB_INDEX} 类型任务的处理器：把 MQ 消息翻译成一次管道执行，并把结果映射成
      * {@code JobOutcome}（SUCCESS/RETRYABLE/PERMANENT）。</p>

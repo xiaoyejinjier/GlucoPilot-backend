@@ -7,7 +7,6 @@ import com.threadfit.glucopilot.ai.business.kb.index.service.KbIndexTaskService;
 import com.threadfit.glucopilot.common.api.ApiResponse;
 import com.ruoyi.common.utils.SecurityUtils;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -42,7 +41,6 @@ import lombok.RequiredArgsConstructor;
  */
 @RestController
 @RequestMapping("/admin/v1/ai/kb/docs")
-@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
     /**
      * <p>知识库管理端接口：文档、版本、解析预览、块级修订、审阅、发布与索引任务。</p>

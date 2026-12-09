@@ -6,6 +6,7 @@
 - 更新和删除与接诊共享问诊行锁，校验展示版本后条件更新，图片按患者归属验证并在同一事务替换关联；软删除保留原求助及图片对象，列表/详情/接诊排除删除记录，修改删除写入操作记录。
 - 新增V134：软删除和更新时间字段、consultation_request_change及医生管理下问诊管理菜单；管理接口要求admin角色和doctor:case:manage，医生后台拒绝访问该管理路径。原未发布V128在合入远端V128～V133后顺延，未改写已发布迁移。
 - 验证：隔离后端相关测试合计87项通过，其中问诊工作流36项含编辑冲突、他人越权、软删除、接诊/删除并发和已支付余额/流水/问诊单保护；已完成全模块打包。未执行本机业务数据库迁移，需重建重启加载V134。
+- 上传前合入远端知识库版本级向量清理、评测重排记录和饮食成分/三层建议更新，保留双方接口契约；合并版隔离回归386项，0失败、0错误、3跳过，全模块打包通过。本次不操作业务数据库或服务器部署，私有配置和联调笔记未提交。
 
 ## 2026-12-09 同步知识库更新并保留已发布迁移校验值
 
@@ -32,7 +33,7 @@
 - Mock/演示同步支持 payload.vitals 与按时段 recordedAt；DeviceSyncFacade 入库 VitalIngestService。
 ## 2026-12-07 多体征与血糖设备切换合入独立仓
 
-- 对照 CI/CD：先 `fetch/rebase origin/main`；本仓已有 V98 `device_sync_sample` 与云拉取，新增迁移顺延为 **V122**（体征表）/ **V123**（快照索引），避免与远端 V99–V121 撞号。
+- 对照 CI/CD：先 `fetch/rebase origin/main`；本仓已有 V98 `device_sync_sample` 与云拉取，新增迁移顺延为 **V124**（体征表）/ **V125**（快照索引），避免与远端 V99–V123 撞号。
 - 落地 `GET /vitals/summary|day`、`GET /glucose/device-day`、summary `deviceId`、cloud-pull 体征计数与管理端 `vital-samples`；华为 `HuaweiVitalAdapter` + `VitalIngestService`。
 - 本地需跑 `MigrationFilesTest` 与 vitals/device-day/统计相关单测后再推送。
 
@@ -1225,3 +1226,12 @@
 - 前端新增 `utils/birth-date.js`（归一化、校验、格式化、年龄计算）与 `components/birth-date-field`（手输 + 月历面板选择，周一起始、按真实月份生成可选 31 号、上限当天，选中当天给出确认提示，并移除格式说明文案）；`pages/profile-edit` 精简为头像/昵称/出生年月/只读年龄/电话/签名并改走 PATCH；新增 `pages/health-edit` 承载健康字段与性别（性别走 `PATCH /users/me/profile`）；`pages/health-archive` 改为只读看板，删除血糖记录与整月小结请求，新增「历史病例」静态占位。
 - 测试：后端 `HealthProfileServiceImplTest` 16 项通过，`test-compile` BUILD SUCCESS；前端 `birth-date`、`health-edit`、`profile-avatar` 等全部 745 项测试与 i18n、模块图检查通过，i18n 产物已按 en.tsv 重建。
 - 未操作真实业务数据库或重启服务，未提交部署；需重建后端由 Flyway 应用 V103，并重新编译小程序后复核运行接口。本期不实现 `show_birthday` 隐私开关。
+
+## 2026-12-08 饮食记录页两层营养展示落地
+
+- 按原型把饮食记录页（`pages/food-analysis`）改为两层信息架构：食材营养表按食材去重、只保留每 100g 参考值；菜品营养明细按菜品分组，含烹调油估算与水（不计营养），菜品合计含油热量。
+- 页面消费识别接口已返回的 `composition`，并新增 `utils/meal-composition.js` 做“编辑后实时重算”：做法油量优先取服务端规则，缺失才用本地兜底；整餐合计口径为 `菜品数 · 食材种类数 · 含烹调油估算`，重量免责降为合计块内脚注。
+- 收起交互改为胶囊按钮（食材表默认展开、收起保留 4 项；菜品默认收起、保留前 2 条成分、`菜品合计` 始终可见；1–2 行菜不出现折叠入口）；饮食建议收敛为一条最需要调整的结论 + 可展开依据。
+- 修复前端缺失的 `previewMealSuitability`（此前页面调用未导出的函数，适食分析恒为不可用），新增 `POST /meal-suitability/preview` 封装。
+- 后端修补保存简述：`foodsText` 按 foodName 去重（鸡蛋可同属鸡蛋羹与韭菜鸡蛋），缺省兜底同步去重；`matchedCount` 维持原语义不动，页面展示改为本地按 `AVAILABLE` 计数。
+- 校验：`node --check` 通过，`meal-composition` 以 4 菜 9 食材样例核对得 4 道菜品 / 8 种食材 / 烹调油 16g，折叠、去重与合计口径符合原型。未重启后端、未跑完整 Maven 测试。

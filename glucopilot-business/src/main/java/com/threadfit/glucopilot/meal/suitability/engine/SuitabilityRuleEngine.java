@@ -17,17 +17,18 @@ import java.util.List;
  * 2026-11-27 起份量彻底退出判定：识别出来的克重误差本来就大（同一盘菜两次识别能差一倍），
  * 用它去上下挪档位，等于把「识别噪声」当成「饮食建议」。所以：
  * <ul>
- *   <li>单项档位只由 per100gGL（每 100g 升糖负荷 = GI × 每 100g 碳水 / 100）决定，
- *       这是食物固有属性，同一种食物无论吃多少，档位都一样；</li>
+ *   <li>单项档位只由<b>成分属性标签</b>（{@code metric=TAG}，如添加糖/精制主食/油炸）决定，
+ *       这是食物固有属性，同一种食物无论吃多少，档位都一样；
+ *       per100gGL 口径已于 2026-12-07 随 GL 下线（V123 停用 GL 规则，字段保留但恒为 null）；</li>
  *   <li>克重与「这一份多少碳水/多少千卡」只用于营养展示与整餐合计，<b>不参与判定</b>；</li>
  *   <li>份量修正规则表（{@code meal_portion_adjust_rule}）保留不读——表还在，逻辑已下线，
  *       哪天要恢复有据可查。</li>
  * </ul>
  *
  * <h2>单项匹配</h2>
- * 每项按 priority 升序匹配规则（glMin/glMax 均含边界），取首个命中得到档位；
- * 不再用类别规则兜底（类别仅展示）。兼容旧行：metric 为 NULL 时按 GI 解释（giMin/giMax），
- * CARB 规则按每 100g 碳水匹配。库未命中或缺 GI/碳水密度 → UNKNOWN。
+ * 每项按 priority 升序匹配规则，取首个命中得到档位；不再用类别规则兜底（类别仅展示）。
+ * metric=TAG 时按 {@code tagCodes.contains(rule.tagCode)} 命中；兼容旧行：metric 为 NULL 时按 GI 解释
+ * （giMin/giMax），CARB 规则按每 100g 碳水匹配。TAG 规则下无标签 → UNKNOWN。
  *
  * <h2>整餐聚合：最差一档（worst-of）</h2>
  * 不做「碳水占比最大的那项定档」——那是拿量说话。既然判定只看「该不该吃」，
@@ -44,6 +45,7 @@ public class SuitabilityRuleEngine {
     public static final String METRIC_GL = "GL";
     public static final String METRIC_GI = "GI";
     public static final String METRIC_CARB = "CARB";
+    public static final String METRIC_TAG = "TAG";
     public static final String SCOPE_ITEM = "ITEM";
     public static final String SCOPE_MEAL = "MEAL";
 
@@ -182,7 +184,7 @@ public class SuitabilityRuleEngine {
         return null;
     }
 
-    /** 按 metric 匹配：GL→per100gGL，GI（含旧行 NULL）→giValue，CARB→每100g碳水；均含边界。 */
+    /** 按 metric 匹配：GL→per100gGL，GI（含旧行 NULL）→giValue，CARB→每100g碳水，TAG→tagCodes 包含；均含边界。 */
     private boolean matches(FoodSuitabilityRule rule, ItemInput item) {
         if (rule.getCategoryCode() != null && !rule.getCategoryCode().equals(item.getCategoryCode())) {
             return false;
@@ -190,6 +192,7 @@ public class SuitabilityRuleEngine {
         return switch (metricOf(rule)) {
             case METRIC_GL -> inRange(item.getPer100gGl(), rule.getGlMin(), rule.getGlMax());
             case METRIC_CARB -> inRange(item.getCarbsPer100g(), rule.getCarbsMin(), rule.getCarbsMax());
+            case METRIC_TAG -> item.getTagCodes() != null && item.getTagCodes().contains(rule.getTagCode());
             default -> inRange(item.getGiValue(), rule.getGiMin(), rule.getGiMax());
         };
     }

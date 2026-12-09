@@ -38,14 +38,13 @@ class AdviceResolverTest {
     @Test
     void placeholdersAreReplaced() {
         FoodSuitabilityRule rule = new FoodSuitabilityRule();
-        rule.setAdviceText("{foodName}碳水约{carbG}，GL约{glValue}，建议控制");
+        rule.setAdviceText("{foodName}碳水约{carbG}，建议控制");
 
         ItemInput item = item("米饭", "45");
-        item.setPer100gGl(new BigDecimal("21.60"));
 
         String advice = AdviceResolver.resolve(rule, "HIGH", item, 0, TEXTS);
 
-        assertEquals("米饭碳水约45g，GL约21.6，建议控制", advice);
+        assertEquals("米饭碳水约45g，建议控制", advice);
     }
 
     @Test

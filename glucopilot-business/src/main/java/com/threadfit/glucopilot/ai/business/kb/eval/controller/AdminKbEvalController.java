@@ -2,6 +2,7 @@ package com.threadfit.glucopilot.ai.business.kb.eval.controller;
 
 import com.ruoyi.common.utils.SecurityUtils;
 import com.threadfit.glucopilot.common.api.ApiResponse;
+import com.threadfit.glucopilot.ai.business.kb.eval.dto.KbEvalRunRequest;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -37,6 +39,9 @@ import java.util.List;
      */
 public class AdminKbEvalController {
 
+    /** 不传 topK 时的默认条数：与页面下拉框的默认值保持一致。 */
+    private static final int DEFAULT_TOP_K = 5;
+
     private final KbEvalService evalService;
 
     /** 跑一轮。同步执行：几十条用例、每轮 1~2 秒，异步反而要处理"跑完了吗"。 */
@@ -45,11 +50,20 @@ public class AdminKbEvalController {
     @PostMapping("/runs")
     /**
      * 跑一次评测：对全部启用用例各检索一遍，算四个指标并落库。
+     *
+     * <p>参数位置两个都收：{@code ?topK=3} 与 {@code {"topK":3}}。之所以两份都留，
+     * 是因为最初只认 query 参数，用 JSON body 调用的脚本会被静默忽略、按默认 5 跑完整轮——
+     * 那种"跑出来了但不是你要的那轮"比报错难查得多。body 优先，其次 query，都没有按 5。</p>
+     *
+     * @param topK query 参数形式的返回条数（可缺省）
+     * @param body  请求体形式的返回条数（可缺省；非空时优先）
      * @return 本次运行的指标与逐题结果
-     * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
      */
-    public ApiResponse<?> run(@RequestParam(defaultValue = "5") int topK) {
-        return ApiResponse.ok(evalService.run(SecurityUtils.getUserId(), topK));
+    public ApiResponse<?> run(@RequestParam(required = false) Integer topK,
+                              @RequestBody(required = false) KbEvalRunRequest body) {
+        Integer fromBody = body == null ? null : body.topK();
+        int limit = fromBody != null ? fromBody : topK != null ? topK : DEFAULT_TOP_K;
+        return ApiResponse.ok(evalService.run(SecurityUtils.getUserId(), limit));
     }
 
     @Operation(summary = "最近的评测批次")

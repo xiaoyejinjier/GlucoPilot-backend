@@ -4,14 +4,13 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
 import com.threadfit.glucopilot.food.entity.FoodNutrition;
 import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
+import com.threadfit.glucopilot.meal.attribution.service.MealTagResolver;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos.ItemInput;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,13 +39,13 @@ import java.util.stream.Collectors;
  *       它必须由「分析快照」提供，因此本方法在 save 模式下<b>不填也不改 confidence</b>。</li>
  * </ul>
  *
- * <h2>per100gGL（每 100g 升糖负荷，判定主指标）</h2>
- * per100gGL = GI × 每100g碳水 / 100，是食物固有属性，识别重量误差不影响它。
+ * <h2>per100gGL 已下线（M1，2026-12-07）</h2>
+ * per100gGL 曾作为判定主指标（GI × 每100g碳水 / 100），现由「成分属性标签 + 归因」取代。
  * <ul>
- *   <li>仅当<b>库命中且 carbsPer100g 非空且 GI 非空</b>时计算；碳水密度一律取库值。</li>
- *   <li>UNRESOLVED（库未命中）→ per100gGL 置空并标记缺失字段，<b>不做客户端 carbsG/weightG 比值兜底</b>
- *       （比值随重量误差跳变，违反「不依赖精确量」约束）。</li>
- *   <li>GI 来源透明：客户端 GI 保留时 giSource=CLIENT，与库值差异 &gt;20 时 giReliability=LOW。</li>
+ *   <li>{@code per100gGl} / {@code giSource} / {@code giReliability} 三字段<b>只停填、不删除</b>，
+ *       恒为 null，保留是为了历史快照只读时字段不消失。</li>
+ *   <li>碳水密度 {@code carbsPer100g} 仍一律取库值：它是归因「信息不足」判定的数据源，不能随 GL 一起删。</li>
+ *   <li>标签派生不在本类，统一由 {@link MealTagResolver} 在归一化末尾回填。</li>
  * </ul>
  *
  * <h2>已知边界</h2>
@@ -64,13 +63,11 @@ public class MealNutritionResolver {
      */
     static final int MAX_IN_SIZE = 500;
 
-    private static final String GI_MISSING = "GI";
     private static final String CARBS_PER_100G_MISSING = "每100g碳水";
     private static final String LIBRARY_UNMATCHED = "食品库未匹配";
-    /** 客户端 GI 与库 GI 差异超过该值时 giReliability=LOW（V94 口径，提示「结果仅供参考」）。 */
-    private static final BigDecimal GI_DIVERGENCE_LIMIT = BigDecimal.valueOf(20);
 
     private final FoodNutritionMapper foods;
+    private final MealTagResolver tagResolver;
 
     /**
      * 归一化明细。返回新列表，元素为入参对象的浅拷贝结果（入参本身不被修改，避免调用方拿到被改写的请求体）。
@@ -103,10 +100,9 @@ public class MealNutritionResolver {
         List<ItemInput> resolved = new ArrayList<>(targets.size());
         for (ItemInput item : targets) {
             FoodNutrition row = find(item, byId, byName);
-            // enrich 需要 apply 前的客户端原始值（GI 来源/可信度判断），必须先取快照
-            ItemInput beforeApply = copyOf(item);
-            resolved.add(enrich(beforeApply, row, clientValuesFirst, apply(item, row, clientValuesFirst)));
+            resolved.add(enrich(row, apply(item, row, clientValuesFirst)));
         }
+        tagResolver.enrichTags(resolved);
         return resolved;
     }
 
@@ -171,51 +167,33 @@ public class MealNutritionResolver {
     }
 
     /**
-     * 判定字段回填：碳水密度取库值、per100gGL 计算、GI 来源与可信度、缺失字段标记。
-     * <p>apply 只管「值归一化」；本方法管「判定输入」，两者分离便于单测覆盖 per100gGL 口径。
-     *
-     * @param clientInputBeforeApply apply 前的客户端原始输入（浅拷贝），用于判断 GI 是否来自客户端
+     * 判定字段回填：碳水密度取库值、GL 附属字段清空、缺失字段标记。
+     * <p>apply 只管「值归一化」；本方法管「判定输入」，两者分离便于单测覆盖缺失字段口径。
      */
-    private ItemInput enrich(ItemInput clientInputBeforeApply, FoodNutrition row,
-                             boolean clientValuesFirst, ItemInput item) {
-        boolean clientFirst = clientValuesFirst || Boolean.TRUE.equals(clientInputBeforeApply.getUserCorrected());
+    private ItemInput enrich(FoodNutrition row, ItemInput item) {
         boolean matched = row != null;
-        BigDecimal clientGi = clientInputBeforeApply.getGiValue();
 
-        // 碳水密度一律取库值（判定输入不接受客户端 carbsPer100g，保证 per100gGL 是食物固有属性）
+        // 碳水密度一律取库值（保留：归因 INSUFFICIENT 判定的数据源，不能随 GL 一起删）
         item.setCarbsPer100g(matched ? row.getCarbsPer100g() : null);
+        // 每100g热量只做展示快照，不参与判定；未命中库时留空，由保存链路按份量反算
+        item.setCaloriesPer100g(matched ? row.getCaloriesPer100g() : null);
 
-        // GI 来源：客户端值被保留（clientFirst 且客户端有值）→ CLIENT，否则库补全 → LIBRARY
-        boolean giFromClient = clientFirst && clientGi != null;
-        item.setGiSource(item.getGiValue() == null ? null
-                : giFromClient ? MealSuitabilityDtos.GI_SOURCE_CLIENT : MealSuitabilityDtos.GI_SOURCE_LIBRARY);
+        // per100gGL 下线（M1）：不再计算，字段保留标 @Deprecated，只停填不停用。
+        // giSource / giReliability 是 GL 的附属字段，同步停填；giValue 本身保留（历史快照只读）。
+        item.setPer100gGl(null);
+        item.setGiSource(null);
+        item.setGiReliability(null);
 
-        // 可信度：客户端 GI 与库 GI 差异过大时置 LOW（只降不升，未知保持 null）
-        if (giFromClient && matched && row.getGiValue() != null
-                && clientGi.subtract(row.getGiValue()).abs().compareTo(GI_DIVERGENCE_LIMIT) > 0) {
-            item.setGiReliability(MealSuitabilityDtos.GI_RELIABILITY_LOW);
+        // missingFields 独立填充（保留）：服务适食引擎 TAG 规则的 UNKNOWN 档与归因 INSUFFICIENT 判定。
+        // GI 不再标记：GL 下线后 GI 不参与任何规则，继续标会让前端显示「信息不足：GI」这类误导项。
+        List<String> missing = new ArrayList<>(2);
+        if (!matched) {
+            missing.add(LIBRARY_UNMATCHED);
         }
-
-        // per100gGL：仅库命中且 GI 与每100g碳水齐全时计算；缺失置空并说明缺哪个字段，不用 0 冒充
-        if (item.getGiValue() != null && item.getCarbsPer100g() != null) {
-            item.setPer100gGl(item.getGiValue()
-                    .multiply(item.getCarbsPer100g())
-                    .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP));
-            item.setMissingFields(null);
-        } else {
-            item.setPer100gGl(null);
-            List<String> missing = new ArrayList<>(2);
-            if (!matched) {
-                missing.add(LIBRARY_UNMATCHED);
-            }
-            if (item.getGiValue() == null) {
-                missing.add(GI_MISSING);
-            }
-            if (item.getCarbsPer100g() == null) {
-                missing.add(CARBS_PER_100G_MISSING);
-            }
-            item.setMissingFields(missing);
+        if (item.getCarbsPer100g() == null) {
+            missing.add(CARBS_PER_100G_MISSING);
         }
+        item.setMissingFields(missing.isEmpty() ? null : missing);
         return item;
     }
 
@@ -235,6 +213,7 @@ public class MealNutritionResolver {
         target.setCaloriesKcal(source.getCaloriesKcal());
         target.setGiValue(source.getGiValue());
         target.setCarbsPer100g(source.getCarbsPer100g());
+        target.setCaloriesPer100g(source.getCaloriesPer100g());
         target.setPer100gGl(source.getPer100gGl());
         target.setGiSource(source.getGiSource());
         target.setGiReliability(source.getGiReliability());
@@ -248,6 +227,7 @@ public class MealNutritionResolver {
         target.setDishName(source.getDishName());
         target.setRole(source.getRole());
         target.setCookMethod(source.getCookMethod());
+        target.setTagCodes(source.getTagCodes());
         return target;
     }
 }

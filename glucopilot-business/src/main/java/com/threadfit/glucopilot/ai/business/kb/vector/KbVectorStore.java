@@ -40,13 +40,30 @@ public interface KbVectorStore {
     int deleteByDoc(long docId);
 
     /**
-     * 删掉某个文档里<b>不在</b> {@code keepChunkIds} 中的向量（文档出新版本、部分 chunk 复用时的清理）。
+     * 删掉某个版本的<b>全部</b>向量（版本下架、或索引过程中发现版本已失效时的清场）。
      *
-     * <p>{@code keepChunkIds} 为空等价于 {@link #deleteByDoc(long)}。</p>
+     * <p>按 {@code (docId, docVersion)} 精确删除：同一文档可能同时存在多个 PUBLISHED 版本
+     * （靠有效期窗口区分），按文档删会把仍在服务的那一版一起清空。</p>
      *
+     * @param docId      文档 ID（{@code kb_doc.id}）
+     * @param docVersion 版本号（{@code kb_doc_version.doc_version}）
      * @return 实际删除条数
      */
-    int deleteByDocExcept(long docId, Collection<Long> keepChunkIds);
+    int deleteByDocVersion(long docId, int docVersion);
+
+    /**
+     * 删掉某个版本里<b>不在</b> {@code keepChunkIds} 中的向量（重切后尾部块消失时的孤儿清理）。
+     *
+     * <p>三个条件缺一不可：同一文档的其它版本、同一块的其它模型，都不属于"这条索引的残留"。
+     * {@code keepChunkIds} 为空等价于只删这一版、这一模型的向量。</p>
+     *
+     * @param docId        文档 ID（{@code kb_doc.id}）
+     * @param docVersion   版本号（{@code kb_doc_version.doc_version}）
+     * @param embedModel   向量模型标识（只清这个模型的向量）
+     * @param keepChunkIds 需要保留的块 ID（重切后仍然存在的块）
+     * @return 实际删除条数
+     */
+    int deleteByDocVersionExcept(long docId, int docVersion, String embedModel, Collection<Long> keepChunkIds);
 
     /**
      * 向量检索，按余弦相似度从高到低返回，最多 {@code query.limit()} 条。

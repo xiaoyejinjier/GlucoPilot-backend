@@ -38,6 +38,7 @@ import com.threadfit.glucopilot.file.storage.ObjectStorageService;
 import com.threadfit.glucopilot.file.vo.FileVos;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -78,6 +79,7 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Service
+@ConditionalOnProperty(prefix = "ai.kb", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
     /**
      * <p>知识库文档的写侧与读侧实现：建文档、传版本、解析、块级修订、提交、审阅、下架、
@@ -685,7 +687,8 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         if (vectorStore != null) {
             try {
                 // 状态已下架后再清理向量；检索侧仍需回源校验，清理失败不能恢复已下架内容。
-                vectorStore.deleteByDoc(docId);
+                // 只清这一版：同文档的其它 PUBLISHED 版本可能还在有效期窗口内服务
+                vectorStore.deleteByDocVersion(docId, docVersion);
                 purged = true;
             } catch (RuntimeException e) {
                 log.warn("下架后清理向量失败，需人工重试 docId={} version={}", docId, docVersion, e);

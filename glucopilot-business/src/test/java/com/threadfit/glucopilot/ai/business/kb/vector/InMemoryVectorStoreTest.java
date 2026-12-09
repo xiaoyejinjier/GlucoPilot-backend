@@ -107,7 +107,7 @@ class InMemoryVectorStoreTest {
     }
 
     @Test
-    @DisplayName("按文档删除时应保留复用的 chunkId")
+    @DisplayName("按版本删除时应保留复用的 chunkId（同版本、同模型内）")
     void shouldKeepReusedChunksWhenDeletingOthers() {
         InMemoryVectorStore store = new InMemoryVectorStore();
         store.upsertAll(MODEL, List.of(
@@ -115,7 +115,7 @@ class InMemoryVectorStoreTest {
                 row(2L, 10L, "MEDICAL", vec(4, 1, 1f)),
                 row(3L, 10L, "MEDICAL", vec(4, 2, 1f))));
 
-        assertThat(store.deleteByDocExcept(10L, List.of(1L, 3L))).isEqualTo(1);
+        assertThat(store.deleteByDocVersionExcept(10L, 1, MODEL, List.of(1L, 3L))).isEqualTo(1);
         assertThat(store.size()).isEqualTo(2);
     }
 

@@ -16,3 +16,12 @@
 4. 恢复默认outOfOrder=false后再次validate，确认没有待迁移项，再对比核心业务表。验证通过后才对原开发库执行同样操作。
 
 当前工作区开发库已完成上述备份、验证与对齐，57项迁移按默认配置验证通过，14张核心业务表校验和未改变。此处记录迁移冲突处理，不要求更改应用的常规Flyway配置，也不要求在其他数据库无条件执行相同操作。
+
+## 2026-12-08 同步 origin/main：体征/评测/餐食迁移编号收口
+
+两条分支曾对同一批脚本各自重排版本号，合并后出现 V122、V124、V125、V126 重号。收口原则：远端已发布的编号不动，个人分支新增脚本顺延。
+
+- 保留远端：`V122__health_vital_and_sync_sample`、`V123__device_sync_sample_user_device_time_idx`、`V124__kb_eval_cases_seed`、`V125__kb_eval_cases_expanded`、`V126__ai_model_embedding_dim`。
+- 本地新增顺延：`food_tag_attribution` 122→127、`tag_suitability_rules` 123→128、`food_library_promote_dinner_items` 128→129、`meal_composition` 129→130、`meal_structure_advices` 130→131。仅改文件名，内容与 checksum 不变。
+- 已按旧编号执行过的本地开发库，只对齐 `flyway_schema_history.version`（rank 126–134），description / checksum / 执行时间保持不变。
+- 本地库已到 V131，而远端新增的 V126 低于本地最新版本，因此仅在本机 `application-local.yaml`（已 gitignore）临时开启 `spring.flyway.out-of-order`；V126 执行完成后可删除该行，常规配置仍保持 `out-of-order=false`。

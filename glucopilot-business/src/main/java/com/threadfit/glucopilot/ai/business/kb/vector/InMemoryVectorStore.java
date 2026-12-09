@@ -3,8 +3,10 @@ package com.threadfit.glucopilot.ai.business.kb.vector;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -74,15 +76,12 @@ public class InMemoryVectorStore implements KbVectorStore {
     /**
      * {@inheritDoc}
      * @param docId 文档 ID（`kb_doc.id`）
-     * @param keepChunkIds 需要保留的块 ID（命中内容指纹而复用的块，不删）
+     * @param docVersion 版本号（`kb_doc_version.doc_version`）
      */
-    public int deleteByDocExcept(long docId, Collection<Long> keepChunkIds) {
-        if (keepChunkIds == null || keepChunkIds.isEmpty()) {
-            return deleteByDoc(docId);
-        }
+    public int deleteByDocVersion(long docId, int docVersion) {
         List<Long> victims = new ArrayList<>();
         byChunkId.forEach((chunkId, stored) -> {
-            if (stored.row().docId() == docId && !keepChunkIds.contains(chunkId)) {
+            if (stored.row().docId() == docId && stored.row().docVersion() == docVersion) {
                 victims.add(chunkId);
             }
         });
@@ -90,6 +89,29 @@ public class InMemoryVectorStore implements KbVectorStore {
         return victims.size();
     }
 
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 版本号（`kb_doc_version.doc_version`）
+     * @param embedModel 向量模型标识（只清这个模型的向量）
+     * @param keepChunkIds 需要保留的块 ID（重切后仍然存在的块）
+     */
+    public int deleteByDocVersionExcept(long docId, int docVersion, String embedModel,
+                                        Collection<Long> keepChunkIds) {
+        Set<Long> keep = keepChunkIds == null ? Set.of() : new HashSet<>(keepChunkIds);
+        List<Long> victims = new ArrayList<>();
+        byChunkId.forEach((chunkId, stored) -> {
+            if (stored.row().docId() == docId
+                    && stored.row().docVersion() == docVersion
+                    && stored.embedModel().equals(embedModel)
+                    && !keep.contains(chunkId)) {
+                victims.add(chunkId);
+            }
+        });
+        victims.forEach(byChunkId::remove);
+        return victims.size();
+    }
     @Override
     /**
      * {@inheritDoc}

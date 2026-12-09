@@ -181,6 +181,33 @@ class MealAnalysisTxWriterTest {
     }
 
     @Test
+    void ingredientKeyUsesSharedConvention() {
+        when(mealFoodItemMapper.selectList(any()))
+                .thenReturn(List.of(food(1L, "米饭", "21.6", "45"), food(2L, "自制炖菜", "18.0", "40")));
+        when(ruleMapper.selectList(any()))
+                .thenReturn(List.of(glRule("GL_ITEM_HIGH", "20.0", null, "HIGH", 30, "2026.11.1")));
+        MealSuitabilityDtos.ItemInput hit = resolved("米饭", "21.6", "45");
+        hit.setLibraryFoodId(77L);
+        hit.setNutritionSource("LIBRARY");
+        hit.setCategoryCode(1);
+        MealSuitabilityDtos.ItemInput draft = resolved("自制炖菜", "18.0", "40");
+        draft.setLibraryFoodId(88L);
+        draft.setNutritionSource("AI_ESTIMATE");
+        when(nutritionResolver.resolve(any(), eq(false))).thenReturn(List.of(hit, draft));
+        when(configService.configMap()).thenReturn(CONFIG);
+        when(configService.focusText(eq(CONFIG), any())).thenReturn("重点关注：米饭");
+
+        writer.write(1L, 2L);
+
+        ArgumentCaptor<MealFoodItem> items = ArgumentCaptor.forClass(MealFoodItem.class);
+        verify(mealFoodItemMapper, times(2)).updateById(items.capture());
+        // 与 MealRecordServiceImplTest#persistsIngredientKeyAlongWithTagSnapshot 同一字面量：两链路共用 IngredientKeyUtils
+        assertEquals("F:77", items.getAllValues().get(0).getIngredientKey());
+        // 草稿行（AI 估算）不入键
+        assertNull(items.getAllValues().get(1).getIngredientKey());
+    }
+
+    @Test
     void unmatchedItemIsUnknownWithoutRuleCode() {
         MealFoodItem mystery = food(1L, "未知食物", null, "50");
         when(mealFoodItemMapper.selectList(any())).thenReturn(List.of(mystery));

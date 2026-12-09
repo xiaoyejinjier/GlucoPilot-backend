@@ -56,6 +56,19 @@ public interface KbChunkMapper extends BaseMapper<KbChunk> {
                         @Param("docVersion") int docVersion,
                         @Param("fromIndex") int fromIndex);
 
+    /**
+     * 本版本仍然存在的块 ID（按 {@code chunk_index} 升序）。
+     *
+     * <p>重切变短时 {@code deleteFromIndex} 会物理删掉尾部块，它们在向量库里没有对应正文了；
+     * 管道拿这份清单去清孤儿向量，避免 PG 越积越多。</p>
+     *
+     * @param docId      文档 ID（{@code kb_doc.id}）
+     * @param docVersion 版本号（{@code kb_doc_version.doc_version}）
+     * @return 存活的块 ID；没有则空列表
+     */
+    @Select("SELECT id FROM kb_chunk WHERE doc_id = #{docId} AND doc_version = #{docVersion} "
+            + "AND chunk_state = 'ACTIVE' ORDER BY chunk_index")
+    List<Long> selectActiveIds(@Param("docId") long docId, @Param("docVersion") int docVersion);
     /** 待算向量的块（按批取）；{@code FAILED} 不参与——它们要人看，不该被重试反复烧钱。 */
     @Select("SELECT id, doc_id, doc_version, chunk_index, heading_path, content, content_hash, token_estimate, "
             + "edited, char_count, strategy, block_from, block_to, page_from, page_to, chunk_state, vector_state, "

@@ -37,7 +37,7 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      * 按 (docId, docVersion) 取一行（管道用，不含大字段）。
      *
      * <p>用一条查询取回全部需要的字段（状态 + 有效期 + 解析修订号 + 原文位置），
-     * 步⑤ 的回源校验也复用它——每批一次主键级查询（&lt;1ms），换的是"下架必定生效"。
+     * 步⑤ 的回源校验也复用它——每批一次主键级查询（<1ms），换的是"下架必定生效"。
      */
     @Select("SELECT id, doc_id, doc_version, source_type, storage_key, file_type, content_hash, "
             + "chunk_count, token_count, review_state, effective_from, effective_to, parsed_revision, gmt_create "
@@ -157,6 +157,45 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
     int markArchived(@Param("id") long id, @Param("now") LocalDateTime now);
 
     /**
+     * 新版本索引完成后，把同一文档下更旧的已发布版本退役（ARCHIVED + 有效期终点钉为 {@code now}）。
+     *
+     * <p>为什么必须由索引任务来调，而不是在"审阅通过"里顺手做：审阅通过时新版本还没有块，
+     * 若那时就退役旧版本，检索会出现"新版本未就绪、旧版本已退役"的空窗。索引任务走到这一步时，
+     * 新版本已经全篇 READY（调用方保证），退役的下一刻检索就能无隙切到新版本。</p>
+     *
+     * <p>幂等：{@code WHERE review_state = 'PUBLISHED'} 保证重复执行只会命中还没退役的那些。
+     *
+     * @param docId      文档 ID
+     * @param docVersion 刚刚索引完成的新版本号（不小于它的版本不动）
+     * @param now        退役时刻，同时作为旧版本的 {@code effective_to}
+     * @return 被退役的版本数
+     */
+    @Update("<script>UPDATE kb_doc_version SET review_state = 'ARCHIVED', effective_to = #{now} "
+            + "WHERE doc_id = #{docId} AND doc_version &lt; #{docVersion} AND review_state = 'PUBLISHED'</script>")
+    int archiveOlderPublished(@Param("docId") long docId, @Param("docVersion") int docVersion,
+                              @Param("now") LocalDateTime now);
+
+    /**
+     * 回滚用：找同文档下比 {@code docVersion} 更旧、且已被归档的最近一个版本。
+     *
+     * <p>只取 {@code ARCHIVED}：它正是 {@link #archiveOlderPublished} 在上一轮退役时打上的印记，
+     * 也是"这个版本曾经通过审阅"的凭据。返回 {@code null} 表示没有可回滚的版本。
+     */
+    @Select("<script>SELECT id FROM kb_doc_version WHERE doc_id = #{docId} AND doc_version &lt; #{docVersion} "
+            + "AND review_state = 'ARCHIVED' ORDER BY doc_version DESC LIMIT 1</script>")
+    Long selectPreviousArchivedId(@Param("docId") long docId, @Param("docVersion") int docVersion);
+
+    /**
+     * 回滚用：把一个已归档版本恢复成"已发布且无有效期终点"。
+     *
+     * <p>必须把 {@code effective_to} 清回 {@code NULL}：退役时它被钉成了退役时刻，
+     * 不清的话恢复出来的版本一出生就"已过期"，{@code selectVisible} 依然取不到它。</p>
+     */
+    @Update("UPDATE kb_doc_version SET review_state = 'PUBLISHED', effective_to = NULL "
+            + "WHERE id = #{id} AND review_state = 'ARCHIVED'")
+    int reviveArchived(@Param("id") long id);
+
+    /**
      * 文档类别（MEDICAL / PRODUCT）——PG 侧 {@code kb_chunk_vec.category} 的 CHECK 只认这两个值。
      *
      * <p>管道在步⑤ 组装 {@code KbVector} 时需要它；管理端现在有 {@code KbDocMapper} 了，
@@ -180,16 +219,39 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      *       不给调用方传参：它是安全边界，不是业务选项。</li>
      * </ul>
      *
-     * <p>一次 {@code IN} 查询（候选 ≤20 个文档，主键级），代价 &lt;1ms，换来"下架必定生效"。
+     * <p>一次 {@code IN} 查询（候选 ≤20 个文档，主键级），代价 <1ms，换来"下架必定生效"。
+     *
+     * <p><b>一个文档只认一个版本，且只认"落定"的版本</b>：{@code rn = 1} 是在
+     * <b>已落定的版本集合</b>上取的（{@code NOT EXISTS} 挡掉还有 PENDING 块的版本），不是在所有
+     * 已发布版本上取的。这一条决定了"上传新版本"的切换语义：
+     * <ul>
+     *   <li>新版本发布后开始切块/嵌入，块是 PENDING → 新版不落定 → {@code rn = 1} 仍是旧版，
+     *       检索无缝继续；</li>
+     *   <li>最后一批块落定，新版进集合且版本号更大 → 下一次查询自然切过去，不需要任何切换事务；</li>
+     *   <li>旧版随后由索引任务退役（{@link #archiveOlderPublished}），两代并存的窗口就此关闭。</li>
+     * </ul>
+     *
+     * <p><b>为什么是"没有 PENDING"而不是"全部 READY"</b>：{@code FAILED} 是"落定但失败"，
+     * 词法召回复用同一批块，失败的块照样能被检索到，不该因为个别块失败就让整篇消失；
+     * 而 {@code PENDING} 是"正在写"，这时返回它才真的会半发布。零块版本也不额外排除：
+     * 它召回为空，挡它反而会造成"发布瞬间新旧都不可见"的空窗。
      */
-    @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, "
-            + "d.title AS title, v.app_version_label AS appVersionLabel " + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+    @Select("<script>"
+            + "SELECT t.docId AS docId, t.docVersion AS docVersion, t.category AS category, t.title AS title, "
+            + "t.appVersionLabel AS appVersionLabel FROM ("
+            + "SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, d.title AS title, "
+            + "v.app_version_label AS appVersionLabel, "
+            + "ROW_NUMBER() OVER (PARTITION BY v.doc_id ORDER BY v.doc_version DESC) AS rn "
+            + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
             + "WHERE v.doc_id IN "
             + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
             + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "
             + "AND d.audience IN ('USER','BOTH') "
             + "AND (v.effective_from IS NULL OR v.effective_from &lt;= #{now}) "
-            + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now})</script>")
+            + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now}) "
+            + "AND NOT EXISTS (SELECT 1 FROM kb_chunk c WHERE c.doc_id = v.doc_id AND c.doc_version = v.doc_version "
+            + "AND c.chunk_state = 'ACTIVE' AND c.vector_state = 'PENDING') "
+            + ") t WHERE t.rn = 1</script>")
     List<KbVisibleVersionRow> selectVisible(@Param("docIds") java.util.Collection<Long> docIds,
                                             @Param("now") LocalDateTime now);
 
@@ -199,16 +261,26 @@ public interface KbDocVersionMapper extends BaseMapper<KbDocVersion> {
      * <p>为什么不复用一条 SQL 加个参数：受众语义是「这一侧要看到哪些」，
      * 让每个调用点显式写出自己的口径（USER → ('USER','BOTH')，DOCTOR → ('DOCTOR','BOTH')），
      * 比在 SQL 里做 DEFAULT 更难被误用——医生侧漏掉 BOTH 会让人以为"库里有却搜不到"。</p>
+     *
+     * <p>版本收敛与"整篇就绪"两条约束与 {@link #selectVisible} 完全一致，两处必须同改。
      */
-    @Select("<script>SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, "
-            + "d.title AS title, v.app_version_label AS appVersionLabel " + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
+    @Select("<script>"
+            + "SELECT t.docId AS docId, t.docVersion AS docVersion, t.category AS category, t.title AS title, "
+            + "t.appVersionLabel AS appVersionLabel FROM ("
+            + "SELECT v.doc_id AS docId, v.doc_version AS docVersion, d.category AS category, d.title AS title, "
+            + "v.app_version_label AS appVersionLabel, "
+            + "ROW_NUMBER() OVER (PARTITION BY v.doc_id ORDER BY v.doc_version DESC) AS rn "
+            + "FROM kb_doc_version v JOIN kb_doc d ON d.id = v.doc_id "
             + "WHERE v.doc_id IN "
             + "<foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
             + "AND v.review_state = 'PUBLISHED' AND d.is_deleted = 0 "
             + "AND d.audience IN "
             + "<foreach collection='audiences' item='a' open='(' separator=',' close=')'>#{a}</foreach> "
             + "AND (v.effective_from IS NULL OR v.effective_from &lt;= #{now}) "
-            + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now})</script>")
+            + "AND (v.effective_to IS NULL OR v.effective_to &gt; #{now}) "
+            + "AND NOT EXISTS (SELECT 1 FROM kb_chunk c WHERE c.doc_id = v.doc_id AND c.doc_version = v.doc_version "
+            + "AND c.chunk_state = 'ACTIVE' AND c.vector_state = 'PENDING') "
+            + ") t WHERE t.rn = 1</script>")
     List<KbVisibleVersionRow> selectVisibleForAudience(
             @Param("docIds") java.util.Collection<Long> docIds,
             @Param("now") LocalDateTime now,

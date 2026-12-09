@@ -130,7 +130,8 @@ public interface KbChunkMapper extends BaseMapper<KbChunk> {
     int countReadyAll();
     @Select("SELECT id AS chunkId, doc_id AS docId, doc_version AS docVersion, "
             + "MATCH(content) AGAINST(#{query}) AS score FROM kb_chunk "
-            + "WHERE chunk_state = 'ACTIVE' AND MATCH(content) AGAINST(#{query}) "
+            + "WHERE chunk_state = 'ACTIVE' "
+            + "AND MATCH(content) AGAINST(#{query}) "
             + "ORDER BY score DESC, id ASC LIMIT #{limit}")
     List<KbChunkLexicalRow> searchLexical(@Param("query") String query, @Param("limit") int limit);
 

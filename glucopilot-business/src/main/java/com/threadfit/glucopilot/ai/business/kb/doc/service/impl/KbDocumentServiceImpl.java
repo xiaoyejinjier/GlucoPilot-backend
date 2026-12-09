@@ -680,6 +680,21 @@ public class KbDocumentServiceImpl implements KbDocumentService {
         if (versionMapper.markArchived(version.getId(), LocalDateTime.now()) == 0) {
             throw new BizException(ErrorCode.CONFLICT, "状态已变化，请刷新后再试");
         }
+        // 下架「最新版本」在语义上就是回滚：把上一个曾被退役的版本恢复为已发布。
+        // 不恢复的话该文档会整体从检索面消失——退役时旧版本的 effective_to 已被钉成退役时刻，
+        // 只把状态改回 PUBLISHED 依然算"已过期"，所以 reviveArchived 会连 effective_to 一起清空。
+        Long revivedVersionId = null;
+        try {
+            Long previousId = versionMapper.selectPreviousArchivedId(docId, docVersion);
+            if (previousId != null && versionMapper.reviveArchived(previousId) > 0) {
+                revivedVersionId = previousId;
+                log.info("下架后回滚到上一个版本 docId={} 下架={} 恢复={}", docId, docVersion, previousId);
+            }
+        } catch (RuntimeException e) {
+            // 状态已改，不能因为回滚失败就报错；但要留下明确线索：此刻该文档可能整篇不可检索
+            log.error("下架后回滚失败 docId={} version={}（该文档可能暂时不可检索，请人工确认）",
+                    docId, docVersion, e);
+        }
         boolean purged = false;
         KbVectorStore vectorStore = vectorStoreProvider.getIfAvailable();
         if (vectorStore != null) {
@@ -696,7 +711,8 @@ public class KbDocumentServiceImpl implements KbDocumentService {
             log.info("知识库向量后端未启用，跳过下架向量清理 docId={} version={}", docId, docVersion);
         }
         audit.record("kb", "kb_version_archive", "下架知识库文档", "kb_doc_version", version.getId(),
-                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"vectorPurged\":" + purged + "}");
+                "{\"docId\":" + docId + ",\"docVersion\":" + docVersion + ",\"vectorPurged\":" + purged
+                        + ",\"revivedVersionId\":" + revivedVersionId + "}");
         return toVersionRow(versionMapper.selectFull(docId, docVersion));
     }
 

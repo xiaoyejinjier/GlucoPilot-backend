@@ -367,7 +367,7 @@ class KbIndexPipelineTest {
                         + "chunk_index INT, heading_path VARCHAR(512), content CLOB, content_hash VARCHAR(64), "
                         + "token_estimate INT, edited INT DEFAULT 0, char_count INT, strategy VARCHAR(16), "
                         + "block_from INT, block_to INT, page_from INT, page_to INT, "
-                        + "chunk_state VARCHAR(16) DEFAULT 'ACTIVE', vector_state VARCHAR(16) DEFAULT 'PENDING', "
+                        + "chunk_state VARCHAR(16) DEFAULT 'ACTIVE', vector_state VARCHAR(16) DEFAULT 'READY', "
                         + "embed_model VARCHAR(64), gmt_create TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
                         + "gmt_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
                 "CREATE TABLE kb_index_task (id BIGINT PRIMARY KEY, doc_id BIGINT, doc_version INT, "

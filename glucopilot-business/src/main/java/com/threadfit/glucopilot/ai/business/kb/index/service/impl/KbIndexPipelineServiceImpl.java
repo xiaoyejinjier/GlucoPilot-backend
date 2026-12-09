@@ -231,9 +231,44 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
 
         taskMapper.finishSuccess(task.getId());
         int chunkCount = chunkMapper.countActive(docId, docVersion);
+        // ⑥ 旧版本退役：放在"本版本全就绪"之后（见方法注释），顺序错了会出现检索空窗
+        retireOlderVersions(docId, docVersion);
         LOG.info("索引任务完成 taskId={} docId={} version={} 块={} 就绪={} 耗时={}ms",
                 task.getId(), docId, docVersion, chunkCount, ready.get(), elapsed(start));
         return KbIndexResult.success(task.getId(), docId, docVersion, chunkCount, ready.get(), elapsed(start));
+    }
+
+    /**
+     * 新版本索引完成后，把同一文档下更旧的已发布版本退役。
+     *
+     * <p><b>为什么必须在"全就绪"之后</b>：检索侧的可见性（{@code KbDocVersionMapper#selectVisible}）
+     * 只认「每个文档最新的、整篇无 PENDING 块的 PUBLISHED 版本」。新版本没就绪时旧版本仍满足条件，
+     * 所以检索不受影响；新版本一满足条件就自动接管。若反过来"先退役后索引"，
+     * 中间那段就会出现"新版未就绪、旧版已退役"的空窗——文档整体搜不到。</p>
+     *
+     * <p><b>失败不影响任务结果</b>：可见性查询本身已经保证了正确性（旧版本只是多留一会儿，
+     * 因为新版本版本号更大、已就绪，永远优先被选中）。这里只记录，供后续补扫。</p>
+     *
+     * @param docId      文档 ID
+     * @param docVersion 刚刚索引完成的版本号
+     */
+    private void retireOlderVersions(long docId, int docVersion) {
+        int active = chunkMapper.countActive(docId, docVersion);
+        int ready = chunkMapper.countReady(docId, docVersion);
+        if (active <= 0 || ready != active) {
+            // 理论上不该发生（走到这里说明 selectPendingVectors 已经为空），留一条痕迹便于排查
+            LOG.warn("跳过旧版本退役：本版本未完全就绪 docId={} version={} 块={} 就绪={}",
+                    docId, docVersion, active, ready);
+            return;
+        }
+        try {
+            int retired = versionMapper.archiveOlderPublished(docId, docVersion, LocalDateTime.now());
+            if (retired > 0) {
+                LOG.info("旧版本已退役 docId={} 新版本={} 退役数={}", docId, docVersion, retired);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("旧版本退役失败 docId={} version={}（检索正确性由可见性查询保证）", docId, docVersion, e);
+        }
     }
 
     private ParsedDocument parse(KbDocVersion version) {

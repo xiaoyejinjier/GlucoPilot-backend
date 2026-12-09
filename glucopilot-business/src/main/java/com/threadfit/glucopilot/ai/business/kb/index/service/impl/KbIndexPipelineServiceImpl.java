@@ -227,6 +227,10 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
             ready.addAndGet(writer.markReady(ids, embeddingClient.model()));
         }
 
+        // ⑥ 孤儿清理：重切变短时尾部块已被物理删除，它们在 PG 里的向量不再有对应正文。
+        // 放在 finishSuccess 之前：即便清理失败也不影响任务成功（下面 catch 掉了）。
+        cleanupOrphans(docId, docVersion);
+
         taskMapper.finishSuccess(task.getId());
         int chunkCount = chunkMapper.countActive(docId, docVersion);
         LOG.info("索引任务完成 taskId={} docId={} version={} 块={} 就绪={} 耗时={}ms",
@@ -296,9 +300,35 @@ public class KbIndexPipelineServiceImpl implements KbIndexPipelineService {
         return null;
     }
 
+    /**
+     * 清掉本版本在向量库里已经没有对应块的向量。
+     *
+     * <p>重切变短时 {@code persistChunks} 会删掉尾部块，但它们的向量还留在 PG 里：
+     * 检索靠回源（{@code chunkId} 查不到正文就跳过）不会返回它们，所以不影响正确性，
+     * 却会持续占用空间、拖慢 top-k 扫描。清理失败只告警——索引本身已经成功，
+     * 孤儿向量属于存储噪声而不是数据错误。</p>
+     *
+     * @param docId      文档 ID
+     * @param docVersion 版本号
+     */
+    private void cleanupOrphans(long docId, int docVersion) {
+        try {
+            List<Long> activeIds = chunkMapper.selectActiveIds(docId, docVersion);
+            int deleted = vectorStore.deleteByDocVersionExcept(
+                    docId, docVersion, embeddingClient.model(), activeIds);
+            if (deleted > 0) {
+                LOG.info("清理重切后的孤儿向量 docId={} version={} 删除={} 保留={}",
+                        docId, docVersion, deleted, activeIds.size());
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("孤儿向量清理失败 docId={} version={}（不影响检索，下次重索引会再试）", docId, docVersion, e);
+        }
+    }
+
     private void safeDelete(long docId, int docVersion) {
         try {
-            vectorStore.deleteByDoc(docId);
+            // 只清这一版：同文档的其它 PUBLISHED 版本可能还在有效期窗口内服务
+            vectorStore.deleteByDocVersion(docId, docVersion);
             chunkMapper.deleteFromIndex(docId, docVersion, 0);
             LOG.warn("已清空过期版本的向量与分块 docId={} version={}", docId, docVersion);
         } catch (RuntimeException e) {

@@ -204,6 +204,53 @@ class KbIndexPipelineTest {
     }
 
     @Test
+    void cleansOrphanVectorsLeftByShrinkingRechunk() {
+        pipeline.run(taskId, "event");
+        int realVectors = vectorStore.size();
+        assertTrue(realVectors > 0, "这个夹具至少要切出一块");
+
+        // 模拟"上一版块更多"：本版本里塞一条已不存在的块的向量（重切变短后就是这样残留的）
+        vectorStore.upsertAll(MODEL, List.of(new KbVector(999_001L, DOC_ID, DOC_VERSION, "MEDICAL",
+                new float[] {1f, 0f, 0f, 0f})));
+        assertEquals(realVectors + 1, vectorStore.size());
+
+        jdbc.update("UPDATE kb_index_task SET status = 'PENDING', lease_owner = NULL, lease_until = NULL, "
+                + "finished_at = NULL WHERE id = ?", taskId);
+
+        KbIndexResult result = pipeline.run(taskId, "event");
+
+        assertEquals("SUCCESS", result.status(), result.message());
+        assertEquals(realVectors, vectorStore.size(), "没有对应正文的向量必须被清掉");
+    }
+
+    @Test
+    void cancellingOneVersionDoesNotWipeAnotherVersionsVectors() {
+        // v1 索引完成，留下它的向量
+        pipeline.run(taskId, "event");
+        int v1Vectors = vectorStore.size();
+        assertTrue(v1Vectors > 0, "这个夹具至少要切出一块");
+        int v1Chunks = count("SELECT COUNT(*) FROM kb_chunk WHERE doc_version = 1");
+
+        // v2：同样 PUBLISHED、任务与版本对得上，能进到向量化阶段
+        jdbc.update("INSERT INTO kb_doc_version (id, doc_id, doc_version, source_type, storage_key, file_type, "
+                        + "content_hash, review_state, parsed_revision) VALUES (?,?,?,?,?,?,?,?,?)",
+                2L, DOC_ID, 2, "UPLOAD", "kb/demo-v2.md", "md", "hash-2", "PUBLISHED", 1);
+        jdbc.update("INSERT INTO kb_index_task (id, doc_id, doc_version, parsed_revision, task_type, status, "
+                        + "attempt, max_attempt) VALUES (?,?,?,?,?,?,?,?)",
+                9002L, DOC_ID, 2, 1, "INDEX", "PENDING", 0, 3);
+
+        // 算向量的那一刻把 v2 下架：触发批次回查取消 + 清场
+        embeddingClient.onCall = () -> jdbc.update(
+                "UPDATE kb_doc_version SET review_state = 'ARCHIVED' WHERE doc_id = ? AND doc_version = 2", DOC_ID);
+
+        KbIndexResult result = pipeline.run(9002L, "event");
+
+        assertEquals("CANCELLED", result.status(), result.message());
+        assertEquals(v1Vectors, vectorStore.size(), "取消 v2 不能把 v1 的向量一起清掉（按文档删就是旧 bug）");
+        assertEquals(v1Chunks, count("SELECT COUNT(*) FROM kb_chunk WHERE doc_version = 1"), "v1 的块也不能被清掉");
+    }
+
+    @Test
     void cancelsWhenParsedRevisionChanged() {
         jdbc.update("UPDATE kb_index_task SET parsed_revision = 1 WHERE id = ?", taskId);
         jdbc.update("UPDATE kb_doc_version SET parsed_revision = 2 WHERE doc_id = ?", DOC_ID);

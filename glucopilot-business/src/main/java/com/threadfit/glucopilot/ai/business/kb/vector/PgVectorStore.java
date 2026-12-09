@@ -161,16 +161,42 @@ public class PgVectorStore implements KbVectorStore {
     /**
      * {@inheritDoc}
      * @param docId 文档 ID（`kb_doc.id`）
-     * @param keepChunkIds 需要保留的块 ID（命中内容指纹而复用的块，不删）
+     * @param docVersion 版本号（`kb_doc_version.doc_version`）
      */
-    public int deleteByDocExcept(long docId, Collection<Long> keepChunkIds) {
+    public int deleteByDocVersion(long docId, int docVersion) {
+        int deleted = jdbc.update("DELETE FROM " + table + " WHERE doc_id = ? AND doc_version = ?",
+                docId, docVersion);
+        if (deleted > 0) {
+            log.debug("按版本清理向量：docId={} version={} 删除 {} 条", docId, docVersion, deleted);
+        }
+        return deleted;
+    }
+
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param docId 文档 ID（`kb_doc.id`）
+     * @param docVersion 版本号（`kb_doc_version.doc_version`）
+     * @param embedModel 向量模型标识（只清这个模型的向量，不碰其它模型）
+     * @param keepChunkIds 需要保留的块 ID（重切后仍然存在的块）
+     */
+    public int deleteByDocVersionExcept(long docId, int docVersion, String embedModel,
+                                        Collection<Long> keepChunkIds) {
         if (keepChunkIds == null || keepChunkIds.isEmpty()) {
-            return deleteByDoc(docId);
+            int deleted = jdbc.update("DELETE FROM " + table
+                    + " WHERE doc_id = ? AND doc_version = ? AND embed_model = ?", docId, docVersion, embedModel);
+            if (deleted > 0) {
+                log.debug("按版本清理向量：docId={} version={} model={} 删除 {} 条",
+                        docId, docVersion, embedModel, deleted);
+            }
+            return deleted;
         }
         StringBuilder sql = new StringBuilder("DELETE FROM ").append(table)
-                .append(" WHERE doc_id = ? AND chunk_id NOT IN (");
-        List<Object> args = new ArrayList<>(keepChunkIds.size() + 1);
+                .append(" WHERE doc_id = ? AND doc_version = ? AND embed_model = ? AND chunk_id NOT IN (");
+        List<Object> args = new ArrayList<>(keepChunkIds.size() + 3);
         args.add(docId);
+        args.add(docVersion);
+        args.add(embedModel);
         boolean first = true;
         for (Long chunkId : keepChunkIds) {
             if (!first) {
@@ -183,11 +209,11 @@ public class PgVectorStore implements KbVectorStore {
         sql.append(')');
         int deleted = jdbc.update(sql.toString(), args.toArray());
         if (deleted > 0) {
-            log.debug("按文档清理过期向量：docId={} 保留 {} 条，删除 {} 条", docId, keepChunkIds.size(), deleted);
+            log.debug("清理重切后的孤儿向量：docId={} version={} model={} 保留 {} 条，删除 {} 条",
+                    docId, docVersion, embedModel, keepChunkIds.size(), deleted);
         }
         return deleted;
     }
-
     @Override
     /** {@inheritDoc} */
     /**

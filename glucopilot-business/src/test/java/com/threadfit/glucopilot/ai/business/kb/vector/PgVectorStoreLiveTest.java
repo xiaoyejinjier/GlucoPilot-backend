@@ -134,8 +134,8 @@ class PgVectorStoreLiveTest {
     }
 
     @Test
-    @DisplayName("真实 PG：按文档删除会保留复用的 chunkId")
-    void shouldDeleteByDocExcept() {
+    @DisplayName("真实 PG：按版本删除会保留复用的 chunkId")
+    void shouldDeleteByDocVersionExcept() {
         // 先清空本文档：本类几个用例共用 DOC_A，JUnit 不保证方法顺序，
         // 不清场就会把「别的用例留下的行」也算进删除条数
         store.deleteByDoc(DOC_A);
@@ -144,7 +144,7 @@ class PgVectorStoreLiveTest {
                 new KbVector(900_032L, DOC_A, 1, "MEDICAL", axis(6, 1f)),
                 new KbVector(900_033L, DOC_A, 1, "MEDICAL", axis(7, 1f))));
 
-        assertThat(store.deleteByDocExcept(DOC_A, List.of(900_031L, 900_033L))).isEqualTo(1);
+        assertThat(store.deleteByDocVersionExcept(DOC_A, 1, MODEL, List.of(900_031L, 900_033L))).isEqualTo(1);
 
         List<KbVectorHit> hits = store.search(
                 new KbVectorQuery(axis(6, 1f), MODEL, List.of(), 100));

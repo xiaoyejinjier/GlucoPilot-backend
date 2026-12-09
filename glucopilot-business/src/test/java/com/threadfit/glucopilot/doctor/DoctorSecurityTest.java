@@ -54,6 +54,9 @@ class DoctorSecurityTest {
         assertFalse(realm.allowed("GET", "/admin/v1/users"));
         assertFalse(realm.allowed("PUT", "/admin/v1/doctor-accounts/1"));
         assertFalse(realm.allowed("PUT", "/admin/v1/doctor-role-permissions"));
+        assertFalse(realm.allowed("GET", "/admin/v1/consultations"));
+        assertFalse(realm.allowed("PUT", "/admin/v1/consultations/1"));
+        assertFalse(realm.allowed("DELETE", "/admin/v1/consultations/1"));
         assertTrue(realm.allowed("GET", "/admin/v1/doctor/income"));
         assertTrue(realm.allowed("GET", "/admin/v1/system/user-info"));
         assertTrue(realm.allowed("DELETE", "/admin/v1/auth/sessions/current"));

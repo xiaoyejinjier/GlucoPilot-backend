@@ -72,6 +72,21 @@ public class ConsultationController {
         return ok(service.publish(RequestContext.requireUserId(), request));
     }
 
+    /** 本人只能编辑待接诊求助，服务端校验归属和展示版本。 */
+    @PutMapping("/consultations/{id}")
+    public ResponseEntity<ApiResponse<CaseView>> edit(@PathVariable @Positive long id,
+            @Valid @RequestBody EditRequest request) {
+        return ok(service.edit(RequestContext.requireUserId(), id, request));
+    }
+
+    /** 带版本软删除，避免旧页面删除已被接诊的求助。 */
+    @DeleteMapping("/consultations/{id}")
+    public ResponseEntity<ApiResponse<Void>> delete(@PathVariable @Positive long id,
+            @Valid @RequestBody DeleteRequest request) {
+        service.delete(RequestContext.requireUserId(), id, request);
+        return ok(null);
+    }
+
     @GetMapping("/consultation-doctors/me")
     public ResponseEntity<ApiResponse<DoctorProfile>> doctor() {
         return ok(service.doctor(RequestContext.requireUserId()));

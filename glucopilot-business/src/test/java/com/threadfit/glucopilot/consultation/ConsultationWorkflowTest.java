@@ -166,6 +166,9 @@ class ConsultationWorkflowTest {
                 "consultation_report",
                 "consultation_wallet_entry");
         tables("V96__consultation_health_topics.sql", "consultation_topic");
+        ddl("ALTER TABLE consultation_request ADD COLUMN is_deleted TINYINT DEFAULT 0 NOT NULL");
+        ddl("ALTER TABLE consultation_request ADD COLUMN updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL");
+        tables("V134__consultation_request_management.sql", "consultation_request_change");
         try (var stream =
                 getClass()
                         .getResourceAsStream("/db/migration/V96__consultation_health_topics.sql")) {
@@ -311,6 +314,92 @@ class ConsultationWorkflowTest {
                                 true,
                                 "new_topic_004"));
         assertEquals("动态测试分类", dynamic.topicName());
+    }
+
+    EditRequest edited(long version, List<Long> images) {
+        return new EditRequest("修改后的求助标题", "GLUCOSE", "修改后的问题描述，包含最近的血糖变化。", "空腹记录", "无过敏", false, images, version);
+    }
+
+    @Test
+    void ownerCanEditWaitingRequestAndStaleAdminCannotOverwriteIt() {
+        var c = publish();
+        assertTrue(c.canEdit());
+        var saved = service.edit(1, c.id(), edited(c.version(), List.of()));
+        assertEquals("修改后的求助标题", saved.title());
+        assertEquals(c.version() + 1, saved.version());
+        assertThrows(BizException.class, () -> service.adminEdit(99, c.id(), edited(c.version(), List.of())));
+        assertThrows(BizException.class, () -> service.edit(3, c.id(), edited(saved.version(), List.of())));
+        assertEquals("修改后的求助标题", service.detail(1, c.id()).title());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM consultation_request_change WHERE actor_role='USER' AND action='EDIT'", Integer.class));
+    }
+
+    @Test
+    void softDeleteHidesRequestWithoutRemovingRowsAndCannotBeClaimed() {
+        var c = publish();
+        assertThrows(BizException.class, () -> service.delete(3, c.id(), new DeleteRequest(c.version())));
+        service.delete(1, c.id(), new DeleteRequest(c.version()));
+        assertEquals(1, jdbc.queryForObject("SELECT is_deleted FROM consultation_request WHERE id=?", Integer.class, c.id()));
+        assertThrows(BizException.class, () -> service.detail(1, c.id()));
+        assertThrows(BizException.class, () -> service.claim(2, c.id()));
+        assertEquals(0, service.list(1, true, false, null, new PageQuery()).getTotal());
+        assertEquals(0, service.adminCases(null, null, new PageQuery()).getTotal());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM consultation_request_change WHERE action='DELETE'", Integer.class));
+    }
+
+    @Test
+    void acceptedRequestCannotBeEditedOrDeletedByOwnerOrAdmin() {
+        approve(2);
+        var c = publish();
+        var claimed = service.claim(2, c.id());
+        assertFalse(claimed.canEdit());
+        assertThrows(BizException.class, () -> service.edit(1, c.id(), edited(claimed.version(), List.of())));
+        assertThrows(BizException.class, () -> service.adminDelete(99, c.id(), new DeleteRequest(claimed.version())));
+        assertThrows(BizException.class, () -> service.delete(1, c.id(), new DeleteRequest(claimed.version())));
+        assertEquals("IN_PROGRESS", service.detail(1, c.id()).status());
+    }
+
+    @Test
+    void editAndDeleteRaceWithClaimRemainAtomic() throws Exception {
+        approve(2);
+        var c = publish();
+        var gate = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var deleted = pool.submit(() -> {gate.await();try {service.delete(1, c.id(), new DeleteRequest(c.version()));return true;}catch(BizException ex){return false;}});
+            var claimed = pool.submit(() -> {gate.await();try {service.claim(2, c.id());return true;}catch(BizException ex){return false;}});
+            gate.countDown();
+            assertNotEquals(deleted.get(15, TimeUnit.SECONDS), claimed.get(15, TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM consultation_request WHERE is_deleted=1 AND doctor_user_id IS NOT NULL", Integer.class));
+    }
+
+    @Test
+    void adminCanManageWaitingRequestsAndInvalidImagesRollbackEverything() {
+        var c = publish();
+        assertThrows(BizException.class, () -> service.adminEdit(99, c.id(), edited(c.version(), List.of(999L))));
+        assertEquals(c.title(), service.detail(1, c.id()).title());
+        assertEquals(c.version(), service.detail(1, c.id()).version());
+        var saved = service.adminEdit(99, c.id(), edited(c.version(), List.of()));
+        assertEquals("修改后的求助标题", saved.request().getTitle());
+        assertEquals(1, service.adminCases("WAITING", "修改后", new PageQuery()).getTotal());
+        service.adminDelete(99, c.id(), new DeleteRequest(saved.request().getVersion()));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM consultation_request_change WHERE actor_role='ADMIN'", Integer.class));
+    }
+
+    @Test
+    void paidConsultationCannotBeDeletedAndBalancesReportAndEntriesRemainUnchanged() {
+        long report = readyReport();
+        jdbc.update("INSERT INTO wallet_sandbox_account(user_id,balance_cents) VALUES(1,1000)");
+        service.pay(1, order(report));
+        long id = service.reportDetail(1, report).consultationId();
+        var current = service.detail(1, id);
+        long patientBalance = balance(1), doctorBalance = balance(2);
+        int beforeEntries = entries();
+        assertThrows(BizException.class, () -> service.delete(1, id, new DeleteRequest(current.version())));
+        assertThrows(BizException.class, () -> service.adminDelete(99, id, new DeleteRequest(current.version())));
+        assertEquals(patientBalance, balance(1));
+        assertEquals(doctorBalance, balance(2));
+        assertEquals(beforeEntries, entries());
+        assertEquals("UNLOCKED", service.reportDetail(1, report).access());
     }
 
     void approve(long id) {

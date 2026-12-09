@@ -8,6 +8,22 @@ import java.util.List;
 /** 问诊契约：医生审核、接诊、出单和沙箱钱包支付，不接受客户端决定收款方或金额。 */
 public final class ConsultationDtos {
     public record ReadDoctorReview(@NotNull @PositiveOrZero Long version) {}
+    /** 求助正文编辑：客户端不能修改患者归属、医生、接诊状态或费用。 */
+    public record EditRequest(
+            @NotBlank @Size(min = 4, max = 80) String title,
+            @NotBlank @Pattern(regexp = "[A-Z][A-Z0-9_]{0,15}") String topic,
+            @NotBlank @Size(min = 10, max = 3000) String symptoms,
+            @Size(max = 300) String glucoseNote,
+            @Size(max = 1000) String medicationNote,
+            @NotNull Boolean anonymous,
+            @Size(max = 6) List<@NotNull @Positive Long> imageMediaIds,
+            @NotNull @PositiveOrZero Long version) {}
+
+    public record DeleteRequest(@NotNull @PositiveOrZero Long version) {}
+
+    public record AdminCaseDetail(
+            com.threadfit.glucopilot.consultation.entity.ConsultationRow request,
+            List<Long> imageMediaIds) {}
     private ConsultationDtos() {}
 
     public record Capabilities(
@@ -105,5 +121,8 @@ public final class ConsultationDtos {
             boolean canClaim,
             boolean canReply,
             ReportView report,
-            String topicName) {}
+            String topicName,
+            long version,
+            boolean canEdit,
+            boolean canDelete) {}
 }

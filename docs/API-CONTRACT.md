@@ -1,5 +1,13 @@
 # API 契约
 
+## 2026-12-09 问诊求助编辑、删除与管理
+
+- 用户新增鉴权PUT `/api/v1/consultations/{id}`：请求为 `{title,topic,symptoms,glucoseNote,medicationNote,anonymous,imageMediaIds,version}`；仅本人、未删除、WAITING且尚未接诊的求助可修改。字段约束与发布一致，图片仅接受该患者本人上传的合法问诊图片。
+- 用户新增DELETE `/api/v1/consultations/{id}`，JSON体`{version}`。仅本人待接诊可删除，使用软删除，事务内记录操作者与动作；不物理删除图片、医生记录、订单或资金流水。
+- 详情CaseView新增`version/canEdit/canDelete`，版本作为Long字符串序列化；编辑/删除均锁定问诊行并校验版本。医生同时接诊或其它页面已修改返回409，保留客户端草稿；非本人404，已删除404，已接诊409。
+- 管理端新增GET `/admin/v1/consultations?status?&keyword?&pageNum&pageSize`及GET `/{id}`、PUT `/{id}`、DELETE `/{id}`、GET `/topics`；必须同时具有admin角色和`doctor:case:manage`权限。列表返回分页ConsultationRow摘要；详情返回`{request:ConsultationRow,imageMediaIds}`。管理端也仅能修改/删除待接诊求助，不修改医生问诊单、接诊归属或订单。
+- 新增V134：求助软删除及更新时间字段、操作记录表和医生管理下“问诊管理”菜单。列表、详情、编辑、接诊均排除软删除记录；并发删除与接诊共享同一问诊行锁。
+
 ## 2026-12-08 今日指标折线图轮播
 
 - 新增只读 `GET /api/v1/vitals/trends?date=yyyy-MM-dd&deviceId?`，需要用户登录。只查询当前用户指定日期的有效记录；指定设备时必须属于当前用户，设备无当日数据时返回空点集，不回退到其他设备。

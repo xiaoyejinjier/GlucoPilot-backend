@@ -20,4 +20,7 @@ public class ConsultationRow {
     private String clientRequestId;
     private LocalDateTime createdAt;
     private String patientName;
+    private long version;
+    private boolean deleted;
+    private LocalDateTime updatedAt;
 }

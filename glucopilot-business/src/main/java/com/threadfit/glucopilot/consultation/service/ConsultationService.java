@@ -163,6 +163,86 @@ public class ConsultationService {
         return view(viewer, row, mapper.doctor(viewer), mapper.reportByCase(id), true);
     }
 
+    /** 管理端按状态和标题/昵称分页；角色权限由独立管理Controller校验。 */
+    public PageResult<ConsultationRow> adminCases(String status, String keyword, PageQuery page) {
+        checkPage(page);
+        String state = filter(status, Set.of("WAITING", "IN_PROGRESS", "REPORT_READY", "CLOSED"));
+        String query = keyword == null || keyword.isBlank() ? null : keyword.strip();
+        if (query != null && query.length() > 80) throw new BizException(ErrorCode.BAD_REQUEST);
+        return PageResult.of(page.getPageNum(), page.getPageSize(), mapper.adminCount(state, query),
+                mapper.adminList(state, query, page.getPageSize(), page.offset()));
+    }
+
+    /** 管理端完整求助信息；不解锁或修改医生问诊单。 */
+    public AdminCaseDetail adminCase(long id) {
+        var row = mapper.find(id);
+        if (row == null) throw missing();
+        return new AdminCaseDetail(row, mapper.imageIds(id));
+    }
+
+    /** 本人编辑与接诊共享行锁，版本冲突时整笔事务回滚。 */
+    @Transactional
+    public CaseView edit(long user, long id, EditRequest request) {
+        editRequest(user, false, id, request);
+        return detail(user, id);
+    }
+
+    /** 管理员编辑同样遵守待接诊和版本限制。 */
+    @Transactional
+    public AdminCaseDetail adminEdit(long ops, long id, EditRequest request) {
+        editRequest(ops, true, id, request);
+        return adminCase(id);
+    }
+
+    /** 校验完整草稿及图片归属后统一更新，客户端无法改变患者、医生或状态。 */
+    private void editRequest(long actor, boolean admin, long id, EditRequest request) {
+        var row = editable(actor, admin, id, request.version());
+        var form = new EditRequest(text(request.title()), request.topic(), text(request.symptoms()),
+                optional(request.glucoseNote()), optional(request.medicationNote()), request.anonymous(),
+                imageIds(request.imageMediaIds()), request.version());
+        if (form.title().length() < 4 || form.symptoms().length() < 10 || topicFilter(form.topic()) == null)
+            throw new BizException(ErrorCode.BAD_REQUEST, "请补充完整标题、问题描述和分类");
+        for (long media : form.imageMediaIds()) {
+            if (mapper.ownedImage(row.getPatientId(), media) != 1)
+                throw new BizException(ErrorCode.BAD_REQUEST, "问诊图片不存在或不属于求助本人");
+        }
+        if (mapper.editCase(id, form) != 1) throw conflict();
+        mapper.unlinkImages(id);
+        int sort = 0;
+        for (long media : form.imageMediaIds()) mapper.linkImage(id, media, sort++);
+        mapper.recordChange(id, actor, admin ? "ADMIN" : "USER", "EDIT", row.getVersion() + 1);
+    }
+
+    /** 软删除只移除求助展示，不删除媒体对象、问诊单或账本。 */
+    @Transactional
+    public void delete(long user, long id, DeleteRequest request) {
+        deleteRequest(user, false, id, request);
+    }
+
+    /** 管理员软删除不能绕过已接诊记录保护。 */
+    @Transactional
+    public void adminDelete(long ops, long id, DeleteRequest request) {
+        deleteRequest(ops, true, id, request);
+    }
+
+    /** 删除状态和操作记录在同一事务提交，失败时全部回滚。 */
+    private void deleteRequest(long actor, boolean admin, long id, DeleteRequest request) {
+        var row = editable(actor, admin, id, request.version());
+        if (mapper.deleteCase(id, row.getVersion()) != 1) throw conflict();
+        mapper.recordChange(id, actor, admin ? "ADMIN" : "USER", "DELETE", row.getVersion() + 1);
+    }
+
+    /** 先锁问诊，再检查归属、状态和版本，避免校验完成后被医生接诊。 */
+    private ConsultationRow editable(long actor, boolean admin, long id, Long version) {
+        var row = mapper.lockCase(id);
+        if (row == null || row.isDeleted() || (!admin && row.getPatientId() != actor)) throw missing();
+        if (!admin) requireActiveUser(actor);
+        if (!"WAITING".equals(row.getStatus()) || row.getDoctorUserId() != null || mapper.reportByCase(id) != null)
+            throw new BizException(ErrorCode.CONFLICT, "问诊已被接诊，不能修改或删除，请刷新查看");
+        if (version == null || version != row.getVersion()) throw conflict();
+        return row;
+    }
+
     @Transactional
     public CaseView publish(long user, PublishRequest request) {
         requireActiveUser(user);
@@ -402,7 +482,10 @@ public class ConsultationService {
                 !mine && approved(profile) && "WAITING".equals(row.getStatus()),
                 assigned && "IN_PROGRESS".equals(row.getStatus()),
                 detail && (mine || assigned) ? reportView(viewer, row, profile, report) : null,
-                row.getTopicName());
+                row.getTopicName(),
+                row.getVersion(),
+                mine && "WAITING".equals(row.getStatus()) && row.getDoctorUserId() == null,
+                mine && "WAITING".equals(row.getStatus()) && row.getDoctorUserId() == null);
     }
 
     private ReportView reportView(

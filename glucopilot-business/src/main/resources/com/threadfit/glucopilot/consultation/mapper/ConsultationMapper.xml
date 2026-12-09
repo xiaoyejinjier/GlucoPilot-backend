@@ -77,7 +77,7 @@
         FROM consultation_request c JOIN user_account u ON u.id=c.patient_id
         LEFT JOIN user_profile p ON p.user_id=u.id AND p.is_deleted=0
         LEFT JOIN consultation_topic ct ON ct.code=c.topic
-        WHERE u.is_deleted=0 AND u.account_status=1
+        WHERE c.is_deleted=0 AND u.is_deleted=0 AND u.account_status=1
         <if test="mine">AND c.patient_id=#{viewer}</if>
         <if test="assigned">AND c.doctor_user_id=#{viewer}</if>
         <if test="hideMine">AND c.patient_id&lt;&gt;#{viewer}</if>
@@ -90,17 +90,17 @@
     <select id="count" resultType="long">SELECT COUNT(*) <include refid="caseScope"/></select>
     <!-- 广场查询仅投影公开摘要，健康正文在本人/接诊详情中读取。 -->
     <select id="list" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationRow">
-        SELECT c.id,c.patient_id,c.title,c.topic,ct.name topic_name,c.status,c.anonymous,c.doctor_user_id,c.created_at,p.nickname patient_name
+        SELECT c.id,c.patient_id,c.title,c.topic,ct.name topic_name,c.status,c.anonymous,c.doctor_user_id,c.created_at,c.version,p.nickname patient_name
         <include refid="caseScope"/> ORDER BY c.id DESC LIMIT #{limit} OFFSET #{offset}
     </select>
     <select id="find" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationRow">
-        SELECT c.*,ct.name topic_name,p.nickname patient_name FROM consultation_request c JOIN user_account u ON u.id=c.patient_id
+        SELECT c.*,c.is_deleted deleted,ct.name topic_name,p.nickname patient_name FROM consultation_request c JOIN user_account u ON u.id=c.patient_id
         LEFT JOIN user_profile p ON p.user_id=u.id AND p.is_deleted=0
         LEFT JOIN consultation_topic ct ON ct.code=c.topic
-        WHERE c.id=#{id} AND u.is_deleted=0 AND u.account_status=1
+        WHERE c.id=#{id} AND c.is_deleted=0 AND u.is_deleted=0 AND u.account_status=1
     </select>
     <select id="lockCase" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationRow" useCache="false" flushCache="true">
-        SELECT * FROM consultation_request WHERE id=#{id} FOR UPDATE
+        SELECT *,is_deleted deleted FROM consultation_request WHERE id=#{id} FOR UPDATE
     </select>
     <select id="request" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationRow">
         SELECT * FROM consultation_request WHERE patient_id=#{user} AND client_request_id=#{key}
@@ -112,8 +112,37 @@
     </insert>
     <update id="claim">
         UPDATE consultation_request SET doctor_user_id=#{doctor},status='IN_PROGRESS',claimed_at=CURRENT_TIMESTAMP(3),version=version+1
-        WHERE id=#{id} AND status='WAITING' AND doctor_user_id IS NULL AND patient_id&lt;&gt;#{doctor}
+        WHERE id=#{id} AND is_deleted=0 AND status='WAITING' AND doctor_user_id IS NULL AND patient_id&lt;&gt;#{doctor}
     </update>
+    <!-- 管理端不复用公开投影，以权限控制完整正文；列表和总数共用筛选。 -->
+    <sql id="adminScope">
+        FROM consultation_request c
+        JOIN user_account u ON u.id=c.patient_id
+        LEFT JOIN user_profile p ON p.user_id=c.patient_id AND p.is_deleted=0
+        LEFT JOIN consultation_topic ct ON ct.code=c.topic
+        WHERE c.is_deleted=0 AND u.is_deleted=0 AND u.account_status=1
+        <if test="status != null">AND c.status=#{status}</if>
+        <if test="keyword != null">AND (c.title LIKE CONCAT('%',#{keyword},'%') OR p.nickname LIKE CONCAT('%',#{keyword},'%'))</if>
+    </sql>
+    <select id="adminCount" resultType="long">SELECT COUNT(*) <include refid="adminScope"/></select>
+    <select id="adminList" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationRow">
+        SELECT c.id,c.patient_id,c.title,c.topic,ct.name topic_name,c.status,c.anonymous,c.doctor_user_id,c.version,c.created_at,c.updated_at,p.nickname patient_name
+        <include refid="adminScope"/> ORDER BY c.id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <update id="editCase">
+        UPDATE consultation_request SET title=#{form.title},topic=#{form.topic},symptoms=#{form.symptoms},
+            glucose_note=#{form.glucoseNote},medication_note=#{form.medicationNote},anonymous=#{form.anonymous},version=version+1
+        WHERE id=#{id} AND version=#{form.version} AND is_deleted=0 AND status='WAITING' AND doctor_user_id IS NULL
+    </update>
+    <update id="deleteCase">
+        UPDATE consultation_request SET is_deleted=1,version=version+1
+        WHERE id=#{id} AND version=#{version} AND is_deleted=0 AND status='WAITING' AND doctor_user_id IS NULL
+    </update>
+    <delete id="unlinkImages">DELETE FROM consultation_request_image WHERE consultation_id=#{id}</delete>
+    <insert id="recordChange">
+        INSERT INTO consultation_request_change(consultation_id,actor_id,actor_role,action,request_version)
+        VALUES(#{id},#{actor},#{role},#{action},#{version})
+    </insert>
     <select id="report" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationReport">
         SELECT * FROM consultation_report WHERE id=#{id}
     </select>

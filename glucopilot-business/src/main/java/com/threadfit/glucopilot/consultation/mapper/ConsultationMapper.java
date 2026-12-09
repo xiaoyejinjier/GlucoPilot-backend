@@ -13,6 +13,16 @@ public interface ConsultationMapper {
 
     int enabledTopic(@Param("code") String code);
 
+    /** 管理端分页仍使用数据库过滤，不返回已软删除记录。 */
+    long adminCount(@Param("status") String status, @Param("keyword") String keyword);
+    List<ConsultationRow> adminList(@Param("status") String status, @Param("keyword") String keyword,
+            @Param("limit") int limit, @Param("offset") long offset);
+    int editCase(@Param("id") long id, @Param("form") EditRequest form);
+    int deleteCase(@Param("id") long id, @Param("version") long version);
+    int unlinkImages(@Param("id") long id);
+    int recordChange(@Param("id") long id, @Param("actor") long actor,
+            @Param("role") String role, @Param("action") String action, @Param("version") long version);
+
     int ownedImage(@Param("user") long user, @Param("media") long media);
 
     int linkImage(@Param("id") long id, @Param("media") long media, @Param("sort") int sort);

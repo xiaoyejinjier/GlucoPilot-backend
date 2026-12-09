@@ -175,7 +175,7 @@ class LocalizationServiceTest {
                 21L, "问诊标题", "GLUCOSE", "REPORT_READY", "问诊标题", "匿名糖友", true, null,
                 visible ? "症状描述" : null, visible ? "血糖 5.2 mmol/L" : null,
                 visible ? "用药 10 mg" : null, visible, visible, false, false,
-                visible ? report : null, "血糖波动");
+                visible ? report : null, "血糖波动", 0, false, false);
     }
 
     @Test

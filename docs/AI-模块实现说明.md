@@ -1608,7 +1608,104 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 
 ---
 
-## 附：按「我要改什么」找文件
+## 19. 语音能力：识别（ASR）与播报（TTS）
+
+两条链路都挂在百炼（DashScope）上，但**走的不是同一层 API**，这是本节最容易被踩的一点。
+
+### 19.1 语音识别（ASR，V1 起就有）
+
+| 项 | 值 |
+| --- | --- |
+| 接口 | `POST /api/v1/speech-transcriptions`（`SpeechTranscriptionController`） |
+| 上游 | compatible-mode `POST /chat/completions`，模型 `qwen3-asr-flash` |
+| 入参 | base64 音频（max 20MB），单段 ≤30 秒；小程序端把长语音切成三段并行上传后拼接 |
+| 密钥 | `ai.speech.api-key` → 回落 `ai.vision.api-key` |
+| 返回 | `{ text, durationMs, model }`；识别为空返回 400 而不是空串 |
+
+### 19.2 语音播报（TTS，V135）
+
+| 项 | 值 |
+| --- | --- |
+| 接口 | `POST /api/v1/speech-syntheses`（合成，返回若干段）/ `GET /api/v1/speech-syntheses/{assetKey}`（取某一段音频） |
+| 上游 | **原生** `POST {native-base-url}{native-path}`，模型 `qwen-audio-tts`（DashScope 原生合成模型），body `{"model":…,"input":{"text":…,"voice":…,"format":"mp3"},"parameters":{"rate":1.2}}` |
+| 为什么不用兼容层 | `POST /compatible-mode/v1/audio/speech` 实测 **404**：百炼的 OpenAI 兼容层只有 chat，没有 TTS |
+| 为什么换 `qwen-audio-tts` | `qwen3-tts-flash` 只回 wav、`input.format` 不生效（24 字 246KB，600 字约 5.8MB）；`qwen-audio-tts` 支持 `format=mp3` + `rate` 语速 |
+| 语速 | `rate=1.2`（`ai.speech.tts.rate`）：默认语速偏慢，念长回答明显拖沓 |
+| 两次请求 | 原生接口把音频放在 OSS 临时地址（`output.audio.url`，约 7 天过期），要再 GET 一次取字节；`output.audio.data`（base64）作为兜底 |
+| 实测体积 | 24 字 → **约 58,000 字节 mp3**（≈168ms/字，比 wav 小 4 倍，600 字 ≈ 1.4MB） |
+| Content-Type | 按存储键扩展名给（`mp3 → audio/mpeg`）：写死 `audio/wav` 会「有文件但播不出声」 |
+| 分段 | 长回答按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切开：首段短是为了让第一句尽快出声，后续变长是为了少切几刀、少几次请求；每段一条独立资产，返回 `segments[]`，前端顺序连播（只播第一段等于念不完整）。短文本仍是一段 |
+| 并发合成 | `ai.speech.tts.synthesize-parallelism=3`：多段用有界线程池（队列 32、`CallerRunsPolicy`）**并发**调上游再按序 join。串行 7 段要 26 秒（实测），并发后约 1/3；线程池在 `@PreDestroy` 里 `shutdown()` |
+| 命中记账 | `GET` 取音频时 `touchHit(asset_key)` 累加 `hit_count`：没有它就看不出「到底是缓存命中还是每次重合成」 |
+| 缓存 | 资产键 `sha256(文本|音色|模型|期望格式)`，**按段计算**：同句第二次直接命中（实测 `cached=true`，0 次上游调用）；多段里只重写没命中的段 |
+| 单飞 | 靠 `uk_tta_key(asset_key, is_deleted)` 唯一键占位，不是 Redis 锁；别人正在合成时轮询等待 |
+| 限流 | 6 次/分、100 次/天（**一次请求只计一次**，与分几段无关；只计未命中） |
+| 清理 | `SpeechAssetCleanupJob` 每天 01:20 删过期对象再标行（先删对象，否则丢了 `storage_key` 就是永久垃圾） |
+| 配置 | `ai.speech.tts.{enabled,model,voice,format,rate,first-segment-chars,segment-chars,synthesize-parallelism,native-base-url,native-path,max-chars,cache-days,max-per-minute,max-per-day}` |
+
+**关键坑（已写进代码注释）**：取音频必须 `client.get().uri(URI.create(url))`，不能用 `uri(String)`——
+后者会走模板展开并重新编码查询串，而 OSS 预签名是对**原样查询串**签的，重新编码立刻 `403 SignatureDoesNotMatch`
+（`StringToSign` 里能看到 `%2F/%2B` 被改了）。
+
+### 19.3 前端
+
+- `utils/speech-player.js`：**A/B 两个** `InnerAudioContext` 交替（新段先 `play()` 再停旧段——同一实例上 stop→换 src→play 会被部分机型吞掉，段间卡住不动）、`wx.downloadFile`（带 `Authorization` 换临时文件）、**预取窗口 3**（起播首段后立刻下载后面 3 段，`inflight` 去重）、**失败重试 2 次退避 300ms**、**非首段失败跳过继续播**（首段失败才报错）、**落盘复用**（`wx.getFileSystemManager().copyFile` 到 `USER_DATA_PATH/tts/`，最多 24 个按落盘顺序淘汰）；`speak()` 接收 `segments[]` 排队连播（`onEnded` 推进），`session` 计数丢弃「停止后才回来的下载」。
+- `components/speech-play/*`：一个按钮三态（合成中/播放中/停止），失败时把服务端文案（含「今天的语音播报次数已用完」）用 toast 透出；多段时按 `groupKey` 认定「同一条回答」。
+- `services/api.js` 的 `synthesizeSpeech` 超时 **60 秒**：服务端要等全部段合成完才返回，30 秒会卡在边缘（8 段以上必超时，而超时被 `.catch` 吞掉就成了「只有部分播报」）。
+- `pages/voice`：回答下方播报按钮；`onSend/onHide/onUnload` 一律停播；`maybeAutoSpeak()` 按设置决定是否自动播。
+- 设置项 `ttsAutoPlay`（默认 **关**）/`ttsVoice`（默认服务端 Cherry），落在 `user_setting`。
+
+### 19.4 已知边界
+
+1. **仍不是流式**：多段是「合成完第一段就能开播，剩下的边播边合」，但每段仍要等合成返回，段首约有 0.3~1 秒加载。
+2. **段间不是无缝**：A/B 交替只能把空隙压到几十~几百毫秒，小程序 `InnerAudioContext` 做不到样本级 gapless（要做需要 Web Audio 的绝对时钟调度，小程序没有）。
+3. **首包仍要等**：`POST /speech-syntheses` 在全部段合成完才返回（并发 3 路后约为串行的 1/3），所以「点播报 → 出声」的等待与段数相关；想更快只能改成「先返回首段、其余段再拉」的两段式接口。
+4. **无逐句高亮**：`output.audio` 不含时间轴，无法做「读到哪句高亮哪句」。
+5. **单音色**：一条回答内不切换音色；语速是服务端全局 `rate`，用户不可调。
+6. **mp3 无精确时长**：`VBR` 下时长由前端估算（`字节数/16KBps`），不用于计费或审计。
+
+---
+
+## 20. Redis 并发原语：配置下发与调用分离
+
+`ai.support.lock` 下四个 Redisson 实现（租约、流、速率、计数）最初都把「配置服务端对象」这件
+事塞在业务热路径里：每次占用名额前 `trySetPermits`、每次取令牌前 `trySetRate`、每次自增后
+`expireAt`。这带来四类真问题，本节记录改法与取舍。
+
+### 20.1 改之前的问题
+
+| 现象 | 根因 | 后果 |
+| --- | --- | --- |
+| 计数键永不过期 | `INCRBY` 成功、`PEXPIREAT` 失败（网络抖动/进程退出）后，下次 `value != delta` 再也不会补 | 用户额度**永久**耗尽，只能人工删键 |
+| 额度永远是 1 | `PEXPIREAT` 收到过去时间戳时 Redis **立刻删键** | 时钟回拨或调用方算错次日零点 → 配额形同虚设 |
+| 改阈值不生效且无痕迹 | `trySetPermits`/`trySetRate` 只在键不存在时生效，键已存在时静默返回 false | 「20 调到 30」实际仍按 20 走，没人知道 |
+| 每请求多一次往返 | 配置下发写在热路径上 | 高并发下多出的 RTT 全落在用户等待里 |
+
+### 20.2 现在的分工
+
+| 组件 | 位置 | 职责 |
+| --- | --- | --- |
+| `ProvisionedKeys` | `ai/support/lock/ProvisionedKeys.java` | 「这个 key 本进程已经下发过配置」的记忆，有界 LRU（默认 4096，按访问序淘汰） |
+| `QuotaWindow` | `ai/support/lock/QuotaWindow.java` | 窗口是否还开着；**过去的时间戳一律不落 Redis** |
+| `RedissonSupport` | `ai/support/lock/RedissonSupport.java` | 降级判定 + `warnOnce(key, …)`（按 key 去重，避免按用户维度刷屏） |
+| `RedissonCounter` | 同上 | 一段 Lua 完成 `INCRBY` + `PTTL` + 按需 `PEXPIREAT`（`ttl<0` 即自愈） |
+| `RedissonLeaseGuard` | 同上 | 首次下发容量；键已存在时用 `availablePermits+acquiredPermits` 比对，少了 `addPermits`、多了告警 |
+| `RedissonRateGate` | 同上 | 首次下发速率；`getConfig()` 比对三要素，不一致才 `setRate` 并告警 |
+
+### 20.3 改阈值后的生效规则
+
+- **扩容 / 放速率**：重启后首次用到该 key 时检测到漂移，自动 `addPermits` / `setRate`；
+- **缩容 / 降速率**：已发出的许可收不回来，只打 WARN 并指出要删哪个 key（`ai:round:*`、`ai:stream:*`）；
+- **已消耗的令牌不会补回**：`RRateLimiter.setRate` 只改配置字段（redisson#5900），要立刻生效就删键；
+- **过去的过期时刻不落 Redis**：返回 0 并 WARN，既不删键也不计数（宁可少记一次，也不要毁掉额度）。
+
+### 20.4 为什么不做「配置中心下发」
+
+按 key 下发配置本身是幂等的，用 Redis 做配置中心（版本号 + pub/sub）能实现秒级生效，但
+引入的是「配置传播可靠性」问题：订阅断了就静默用旧值，排查成本比人工删 key 高。
+现在的取舍是：**能自动追上的自动追（扩容），追不上的喊人（缩容）**，代价是一条 WARN 和一次重启。
+
+
 
 | 需求 | 从哪下手 |
 | --- | --- |

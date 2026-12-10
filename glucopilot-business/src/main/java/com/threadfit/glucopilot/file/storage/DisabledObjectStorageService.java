@@ -27,6 +27,11 @@ public class DisabledObjectStorageService implements ObjectStorageService {
     }
 
     @Override
+    public void putObject(String storageKey, byte[] content, String contentType) {
+        throw unavailable();
+    }
+
+    @Override
     public String resolvePublicUrl(String storageKey) {
         throw unavailable();
     }

@@ -92,6 +92,21 @@ public class MinioObjectStorageService implements ObjectStorageService {
 
     /** 对象定位地址，不保证匿名可读；私有资源通过对应业务的后端读取接口展示。 */
     @Override
+    public void putObject(String storageKey, byte[] content, String contentType) {
+        try (java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(content)) {
+            minioClient.putObject(PutObjectArgs.builder()
+                    .bucket(props.getBucket())
+                    .object(storageKey)
+                    .contentType(contentType)
+                    .stream(in, content.length, -1)
+                    .build());
+        } catch (Exception e) {
+            log.error("MinIO 写入对象失败 bucket={} key={}", props.getBucket(), storageKey, e);
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "文件存储写入失败");
+        }
+    }
+
+    @Override
     public String resolvePublicUrl(String storageKey) {
         return props.getEndpoint() + "/" + props.getBucket() + "/" + storageKey;
     }

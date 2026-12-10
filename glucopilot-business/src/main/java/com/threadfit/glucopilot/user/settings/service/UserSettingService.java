@@ -33,6 +33,8 @@ public class UserSettingService {
                 .notifyGlucose(toBoolean(setting.getNotifyGlucose()))
                 .notifyMeal(toBoolean(setting.getNotifyMeal()))
                 .notifyNews(toBoolean(setting.getNotifyNews()))
+                .ttsAutoPlay(toBoolean(setting.getTtsAutoPlay()))
+                .ttsVoice(setting.getTtsVoice())
                 .disclaimerAgreed(toBoolean(setting.getDisclaimerAgreed()))
                 .disclaimerVersion(setting.getDisclaimerVersion())
                 .disclaimerAgreedAt(setting.getDisclaimerAgreedAt())
@@ -47,7 +49,9 @@ public class UserSettingService {
                 && request.getThemeCode() == null
                 && request.getNotifyGlucose() == null
                 && request.getNotifyMeal() == null
-                && request.getNotifyNews() == null) {
+                && request.getNotifyNews() == null
+                && request.getTtsAutoPlay() == null
+                && request.getTtsVoice() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "至少提交一个待修改字段");
         }
         UserSetting setting = requireSetting(userId);
@@ -65,6 +69,14 @@ public class UserSettingService {
         }
         if (request.getNotifyNews() != null) {
             setting.setNotifyNews(toFlag(request.getNotifyNews()));
+        }
+        if (request.getTtsAutoPlay() != null) {
+            setting.setTtsAutoPlay(toFlag(request.getTtsAutoPlay()));
+        }
+        if (request.getTtsVoice() != null) {
+            // 空串表示"恢复默认音色"，落库为 NULL，读路径据此回落到服务端默认
+            String voice = request.getTtsVoice().trim();
+            setting.setTtsVoice(voice.isEmpty() ? null : voice);
         }
         userSettingMapper.updateById(setting);
         return UserDtos.UpdatedResult.builder().updated(true).build();
@@ -103,6 +115,7 @@ public class UserSettingService {
         created.setNotifyGlucose(1);
         created.setNotifyMeal(1);
         created.setNotifyNews(0);
+        created.setTtsAutoPlay(0);
         created.setDisclaimerAgreed(0);
         userSettingMapper.insert(created);
         return created;

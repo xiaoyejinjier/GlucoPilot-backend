@@ -26,8 +26,27 @@ abstract class RedissonSupport {
 
     private final AtomicLong lastWarnAt = new AtomicLong();
 
+    /** 已经告警过的 key：同一 key 的配置漂移只喊一次，避免按用户维度刷屏。 */
+    private final ProvisionedKeys warned = new ProvisionedKeys(1024);
+
     protected RedissonSupport(AiConcurrencyProperties properties) {
         this.properties = properties;
+    }
+
+    /**
+     * 同一个 key 只告警一次（用于「配置漂移」「时间窗口已结束」这类会被高频路径触发的异常情况）。
+     *
+     * <p>为什么不用日志框架自带的限流：这里要的是「每个 key 一次」，而不是「每分钟一次」；
+     * 前者能让人看到「哪些 key 有问题」，后者只会把不同 key 的问题混成一团。
+     *
+     * @param key  用于去重的业务键
+     * @param warn 告警内容（支持 {@code {}} 占位）
+     * @param args 占位参数
+     */
+    protected void warnOnce(String key, String warn, Object... args) {
+        if (warned.markIfAbsent(key)) {
+            log.warn(warn, args);
+        }
     }
 
     /** Redis 异常时的统一出口：降级返回 true（调用方走 fallback），否则原样抛出。 */

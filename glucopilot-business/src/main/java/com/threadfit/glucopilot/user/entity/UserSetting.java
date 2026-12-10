@@ -18,6 +18,10 @@ public class UserSetting extends BaseEntity {
     private Integer notifyGlucose;
     private Integer notifyMeal;
     private Integer notifyNews;
+    /** 语音自动播报 0关1开；默认 0，避免进会话就被念出来。 */
+    private Integer ttsAutoPlay;
+    /** 播报音色编码；空表示用服务端默认音色。 */
+    private String ttsVoice;
     private Integer disclaimerAgreed;
     private String disclaimerVersion;
     private LocalDateTime disclaimerAgreedAt;

@@ -20,6 +20,17 @@ public interface ObjectStorageService {
     /** 生成凭证：storageKey + 预签名直传 URL。 */
     UploadCredential createUploadCredential(MediaBizType bizType, String ext, long sizeBytes, Long userId);
 
+    /**
+     * 由服务端直接写入一个对象（客户端不参与）。
+     *
+     * <p>目前只有语音播报用它：TTS 合成出的 mp3 在服务端内存里，没有"前端直传"这一环。
+     *
+     * @param storageKey  对象键，建议用 {@link #buildStorageKey} 或业务前缀生成
+     * @param content     对象内容
+     * @param contentType MIME 类型，如 {@code audio/mpeg}
+     */
+    void putObject(String storageKey, byte[] content, String contentType);
+
     /** 由 storageKey 生成访问 URL（服务端）。 */
     String resolvePublicUrl(String storageKey);
 

@@ -7,6 +7,14 @@ import lombok.NoArgsConstructor;
 
 public final class FileVos {
 
+    /**
+     * 语音播报音频的取流路径模板。
+     *
+     * <p>放在这里而不是硬编码在 service 里：前端与后端都要引用同一个字符串，
+     * 只留一处的话改路径不会漏改。
+     */
+    public static final String SPEECH_AUDIO_PATH = "/api/v1/speech-syntheses/{assetKey}";
+
     private FileVos() {
     }
 

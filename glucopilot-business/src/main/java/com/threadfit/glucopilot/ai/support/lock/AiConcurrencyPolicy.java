@@ -122,6 +122,32 @@ public class AiConcurrencyPolicy {
         }
     }
 
+    /**
+     * 语音播报的限流与额度：先过"每分钟几次"，再扣当日额度。
+     *
+     * <p>为什么额度要在合成前扣而不是成功后扣：失败也花了供应商的一次调用与等待，
+     * 若只在成功时计数，上游持续报错时用户会无限重试，把故障放大。
+     * 缓存命中不经过这里（见 {@code SpeechSynthesisService}），所以重复播报不受限。
+     *
+     * @param userId    用户
+     * @param perMinute 每分钟上限
+     * @param perDay    每日上限
+     */
+    public void checkSynthesisLimits(long userId, int perMinute, int perDay) {
+        boolean allowed = rateGate.tryAcquire("ai:tts:rate:" + userId, perMinute, Duration.ofMinutes(1));
+        if (!allowed) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "语音播报太频繁（每分钟上限 " + perMinute + " 次），请稍后再试");
+        }
+        LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
+        String key = "ai:tts:quota:" + userId + ":" + DAY.format(today);
+        long used = counter.increment(key, 1, startOfNextDay(today));
+        if (used > perDay) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "今天的语音播报次数已用完（每天 " + perDay + " 次），明天再来吧");
+        }
+    }
+
     /** 语音识别：每个人一条 + 集群总量两把租约，返回 "user|cluster"。 */
     public String acquireSpeech(long userId) {
         String cluster = leaseGuard.tryAcquire("ai:speech:cluster",

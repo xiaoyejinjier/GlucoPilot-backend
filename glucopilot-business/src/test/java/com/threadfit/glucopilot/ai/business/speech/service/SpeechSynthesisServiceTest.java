@@ -5,6 +5,7 @@ import com.threadfit.glucopilot.ai.config.properties.AIProperties;
 import com.threadfit.glucopilot.ai.business.speech.dto.SpeechDtos;
 import com.threadfit.glucopilot.ai.business.speech.entity.TtsAudioAsset;
 import com.threadfit.glucopilot.ai.business.speech.mapper.TtsAudioAssetMapper;
+import com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSanitizer;
 import com.threadfit.glucopilot.ai.support.lock.AiConcurrencyPolicy;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
@@ -244,6 +245,40 @@ class SpeechSynthesisServiceTest {
         }
         assertThat(result.assetKey()).isEqualTo(result.segments().get(0).assetKey());
         assertThat(result.cached()).isFalse();
+    }
+
+    @Test
+    @DisplayName("长回答不被上限吞掉：900 字仍整段念完，段字符数相加等于原文（回归 600 字截断）")
+    void keepsLongAnswerWhole() {
+        when(mapper.selectByKey(anyString())).thenReturn(ready("tts/2026/12/key.mp3", 1L));
+        // 一句 28 字，重复 30 次 ≈ 840 字，明显跨过旧上限 600
+        String sentence = "血糖偏低时先吃十五克碳水再等待十五分钟复测一次看看。";
+        String text = sentence.repeat(30);
+
+        SpeechDtos.SynthesisResult result =
+                service.synthesize(1L, new SpeechDtos.SynthesisRequest(text, null));
+
+        int cleaned = SpeechTextSanitizer.clean(text, properties.getTts().getMaxChars()).length();
+        assertThat(cleaned).isGreaterThan(600);
+        assertThat(result.chars()).isEqualTo(cleaned);
+        assertThat(result.segments().size()).isGreaterThan(3);
+        assertThat(result.segments().stream().mapToInt(SpeechDtos.SynthesisSegment::chars).sum())
+                .isEqualTo(cleaned);
+        // 最后一段存在，说明没有在后半截被截掉
+        assertThat(result.segments().get(result.segments().size() - 1).chars()).isPositive();
+    }
+
+    @Test
+    @DisplayName("上限仍然是安全网：调小后按句截断，不会把超长文本整段送上游")
+    void stillTruncatesWhenLimitIsSmall() {
+        properties.getTts().setMaxChars(120);
+        when(mapper.selectByKey(anyString())).thenReturn(ready("tts/2026/12/key.mp3", 1L));
+        String text = "血糖偏低时先吃十五克碳水，再等待十五分钟复测一次看看。".repeat(10);
+
+        SpeechDtos.SynthesisResult result =
+                service.synthesize(1L, new SpeechDtos.SynthesisRequest(text, null));
+
+        assertThat(result.chars()).isLessThanOrEqualTo(120).isPositive();
     }
 
     @Test

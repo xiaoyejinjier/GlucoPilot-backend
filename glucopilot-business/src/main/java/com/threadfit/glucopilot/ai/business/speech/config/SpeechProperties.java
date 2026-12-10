@@ -88,12 +88,16 @@ public class SpeechProperties {
          */
         private String nativePath = "/api/v1/services/audio/tts/SpeechSynthesizer";
         /**
-         * 单次请求的字符上限（整条回答）。
+         * 整条回答的字符上限（**不是单段上限**，单段由 {@code segment-chars} 控制）。
          *
-         * <p>超过后在句末截断而不是报错：一条 800 字的回答没人听完，
-         * 播前 600 字体验更好，剩余部分由前端按"继续播报"推进。
+         * <p>这是防"超长文本把一次请求拖垮"的安全网，正常回答远小于此：真正决定每次
+         * 上游请求字数的是分段（首段 {@code first-segment-chars}、其余 {@code segment-chars}），
+         * 所以把上限设成 2000 不会让单次上游调用变大，只是**不再把长回答的后半截丢掉**。
+         *
+         * <p>历史教训：这里原来是 600，配合 80/240 的分段，导致一条 916 字的回答在
+         * 「第二步：等待 15 分钟复测血糖」处被截断，用户听到一半就没声了。
          */
-        private int maxChars = 600;
+        private int maxChars = 2000;
         /**
          * 首段字符上限：整条回答的第一段按这个上限切，比其他段短。
          *
@@ -112,9 +116,10 @@ public class SpeechProperties {
          * 分段并发的上限：一次请求里的多段最多同时打几个上游请求。
          *
          * <p>并发能把 7 段 × 4 秒的串行 26 秒压到 ~10 秒；但上游按 QPS 限流，
-         * 全量并发会被拒绝，所以设成小常数（3）而不是「等于段数」。
+         * 全量并发会被拒绝，所以设成小常数（4）而不是「等于段数」。
+         * 2000 字上限约 9 段，4 路并发 ≈ 3 批 ≈ 12 秒，仍在客户端 60 秒超时内。
          */
-        private int synthesizeParallelism = 3;
+        private int synthesizeParallelism = 4;
         /** 声音资产保留天数；过期由清理任务删除对象与索引行。 */
         private int cacheDays = 30;
         /** 每人每分钟合成次数上限。 */

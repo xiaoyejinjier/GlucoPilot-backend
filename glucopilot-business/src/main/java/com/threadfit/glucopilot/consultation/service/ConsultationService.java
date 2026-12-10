@@ -17,9 +17,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.LocalDateTime;
 import java.util.*;
 
 /** 问诊业务服务，负责医生资质、求助发布与接诊、问诊单访问以及钱包支付。 修改、接诊和删除共用求助行锁及版本校验；资金变动在事务内完成并保留流水。 */
@@ -192,12 +191,27 @@ public class ConsultationService {
 
     /** 读取求助详情，正文及问诊单按当前用户与患者、医生的关系裁剪。 */
     public CaseView detail(long viewer, long id) {
+        return detailInternal(viewer, id, true);
+    }
+
+    /**
+     * 与 {@link #detail} 相同，但不触发摘要兜底补投。
+     *
+     * <p>出报告这条路径已经在写报告时同步落了摘要 PENDING 行并投递了任务（真正的发送由
+     * {@code JobPublisher} 检测到事务后自行延后到提交后），若这里再走一遍兜底补投，会在
+     * 「事务尚未提交」时又发一次：同一份报告被投递两次、调两次模型、版本号凭空 +1。</p>
+     */
+    private CaseView detailNoFallback(long viewer, long id) {
+        return detailInternal(viewer, id, false);
+    }
+
+    private CaseView detailInternal(long viewer, long id, boolean ensureSummary) {
         var row = mapper.find(id);
         if (row == null) {
             throw missing();
         }
         var report = mapper.reportByCase(id);
-        if (report != null) {
+        if (ensureSummary && report != null) {
             ensureSummaryQueued(id);
         }
         return view(viewer, row, mapper.doctor(viewer), report, true);
@@ -523,17 +537,13 @@ public class ConsultationService {
         if (mapper.complete(id, doctor) != 1) {
             throw conflict();
         }
-        // 报告落库成功、事务提交后再投「问诊结果摘要」任务：
-        // 摘要工人只读数据库，必须等报告这一行真正可见；失败也不回滚报告（兜底补投会再试）。
-        long caseId = id;
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                summaryPort.requestPending(caseId);
-                summaryJobs.publish(caseId, "report");
-            }
-        });
-        return detail(doctor, id);
+        // 报告与摘要 PENDING 行同一事务落库；真正的「提交后再发」交给 JobPublisher——它检测到当前有事务，
+        // 会自己注册 afterCommit 在提交后再投递，保证工人读库时报告已可见。这里不能手动再包一层 afterCommit：
+        // JobPublisher 在 afterCommit 执行期间仍认为「同步活动未结束」，会再注册一个永远不会触发的内层
+        // afterCommit，导致消息被静默丢弃（此前 PENDING 卡死的根因）。投递失败也不回滚报告（详情兜底会再试）。
+        summaryPort.requestPending(id);
+        summaryJobs.publish(id, "report");
+        return detailNoFallback(doctor, id);
     }
 
     public ReportView reportDetail(long viewer, long id) {
@@ -844,11 +854,19 @@ public class ConsultationService {
         return value;
     }
 
-    /** 患者端兜底：打开详情或报告时，摘要缺失/失败就补投一次。补投是尽力而为，失败只记日志、绝不把「看报告」这个主流程搞挂。 */
+    /** 患者端兜底：打开详情或报告时，摘要缺失/失败就补投一次；PENDING 太久（消息可能丢了）也补投。补投是尽力而为，失败只记日志、绝不把「看报告」这个主流程搞挂。 */
     private void ensureSummaryQueued(long consultationId) {
         try {
-            if (summaryPort.isPending(consultationId) || summaryPort.isReady(consultationId)) {
+            if (summaryPort.isReady(consultationId)) {
                 return;
+            }
+            if (summaryPort.isPending(consultationId)) {
+                var summary = summaryMapper.selectByConsultationId(consultationId);
+                // 生成窗口（模型调用超时 60s + 裕量）内不打扰；超过说明消息大概率丢了，补投一次自愈。
+                if (summary != null && summary.getUpdatedAt() != null
+                        && summary.getUpdatedAt().isAfter(LocalDateTime.now().minusSeconds(90))) {
+                    return;
+                }
             }
             summaryPort.requestPending(consultationId);
             summaryJobs.publish(consultationId, "report");

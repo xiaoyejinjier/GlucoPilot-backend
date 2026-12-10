@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.threadfit.glucopilot.consultation.mapper.ConsultationSummaryMapper">
+    <select id="selectByConsultationId" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationSummary">
+        SELECT * FROM consultation_summary WHERE consultation_id = #{consultationId}
+    </select>
+
+    <insert id="insertPending">
+        INSERT INTO consultation_summary(consultation_id, doctor_report_hash)
+        VALUES(#{s.consultationId}, #{s.doctorReportHash})
+        ON DUPLICATE KEY UPDATE
+            doctor_report_hash = VALUES(doctor_report_hash),
+            status = 'PENDING',
+            failure_reason = '',
+            version = version + 1,
+            updated_at = CURRENT_TIMESTAMP(3)
+    </insert>
+
+    <update id="markReady">
+        UPDATE consultation_summary
+        SET status = 'READY',
+            chief_complaint = #{s.chiefComplaint},
+            assessment_digest = #{s.assessmentDigest},
+            medication_actions_json = #{s.medicationActionsJson},
+            lifestyle_actions_json = #{s.lifestyleActionsJson},
+            follow_up = #{s.followUp},
+            red_flags_json = #{s.redFlagsJson},
+            data_snapshot_json = #{s.dataSnapshotJson},
+            summary_text = #{s.summaryText},
+            ai_model = #{s.aiModel},
+            ai_prompt_ver = #{s.aiPromptVer},
+            failure_reason = '',
+            version = version + 1,
+            updated_at = CURRENT_TIMESTAMP(3)
+        WHERE consultation_id = #{s.consultationId} AND status = 'PENDING'
+    </update>
+
+    <update id="markFailed">
+        UPDATE consultation_summary
+        SET status = 'FAILED',
+            failure_reason = #{reason},
+            version = version + 1,
+            updated_at = CURRENT_TIMESTAMP(3)
+        WHERE consultation_id = #{consultationId} AND status = 'PENDING'
+    </update>
+</mapper>

@@ -435,7 +435,7 @@ ai:
       voice: ${AI_SPEECH_TTS_VOICE:longanhuan_v3.1}
       format: mp3
       # 单次合成上限：超了按句截断，不报错（见 SpeechTextSanitizer）
-      max-chars: 600
+      max-chars: 2000
       cache-days: 30
       max-per-minute: 6
       max-per-day: 100

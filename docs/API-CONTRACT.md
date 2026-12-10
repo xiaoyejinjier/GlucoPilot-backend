@@ -6,6 +6,20 @@
 - 管理员删除只将求助标为删除、递增版本并在同一事务记录ADMIN/DELETE操作；保留原文、接诊医生、图片关联、交流消息、问诊单、订单、余额及资金流水，不触发退款。后续列表和详情按已有删除规则隐藏记录。
 - 用户本人仍仅能修改、删除待接诊且尚未分配医生的求助；管理端修改也仍限待接诊。管理端页面分别控制编辑与删除，不再用可编辑条件禁用删除。无DTO或数据库结构变更。
 
+## 2026-12-10 食物属性标签管理（V137）
+
+- **食品库打标**：`GET /admin/v1/foods` 新增可选 `tagCode` 筛选（`EXISTS food_tag_rel`）；`GET/POST/PUT` 的食品对象新增 `tagCodes[]`（按字典 `priority` 升序）与 `tags[]`（`{tagCode,tagName,direction,enabled}`，含已停用标签供灰显）。`POST/PUT /admin/v1/foods` 请求新增 `tagCodes`：`null` 不修改、`[]` 清空、非空全量替换；写入 `food_tag_rel` 时 `source=MANUAL`、`confidence_level=100`。
+- **关联删除为物理删除**：`food_tag_rel` 唯一键 `(food_id,tag_code)` 不含 `is_deleted`，取消后重新添加必须物理删除旧行；删除食物同事务清理其全部关联。
+- **标签字典管理**（权限复用 `food:library:manage`）：
+  - `GET /admin/v1/food-tags?includeDisabled=false`：按 `priority`、`id` 升序返回 `{id,tagCode,tagName,tagGroup,direction,priority,copyTpl,enabled,foodCount,suitabilityTier,suitabilityAdviceText}`。`foodCount` 只统计 `food_nutrition.is_deleted=0` 的食物。
+  - `PUT /admin/v1/food-tags/{id}`：可改 `tagName/priority/copyTpl/isEnabled`；`tagCode/tagGroup/direction` 只读，`tagCode` 不一致返回 `BIZ_REJECTED`；`copyTpl` 非空时必须含 `{foodNames}`。保存后同步 `rule_code='TAG_'+tagCode` 的规则 `priority`（最新启用版本）。
+  - `POST /admin/v1/food-tags`：`tagCode` 新建后不可改，格式 `^[A-Z][A-Z0-9_]{2,28}$`（`TAG_` 前缀 + 28 位贴合 `rule_code VARCHAR(32)`）；`tagGroup ∈ CARB_QUALITY/SUGAR/FAT_PROTEIN/FIBER`，`direction ∈ RISK/NEUTRAL/POSITIVE`；默认 `isEnabled=false`；可选 `suitabilityTier/suitabilityAdviceText` 同事务写规则。
+  - `DELETE /admin/v1/food-tags/{id}`：内置 6 个编码（`ADDED_SUGAR/REFINED_CARB/HIGH_STARCH_VEG/FRIED/HIGH_FAT_PROTEIN/FIBER`）禁止删除，只能停用；仍有食物引用时拒绝；删除时同步停用 `TAG_<code>` 规则。
+  - `PUT /admin/v1/food-tags/{id}/suitability`：请求 `{tier,adviceText}`；`tier=null` 停用对应规则，非空则 upsert 到最新启用规则版本（无启用版本时拒绝）。
+- **启用约束**：新建 `direction=RISK` 标签必须配置适食档位才能启用；`NEUTRAL/POSITIVE` 可只做归因（`suitabilityTier=null`）；内置 6 个不受限。
+- **派生与展示读字典**：标签派生只保留 `food_tag.is_enabled=1` 的关联并按 `priority` 排序；标签展示名、归因顺序、`drivers[].copyText` 均以 `food_tag` 为准（`copy_tpl` 的 `{foodNames}` 替换为命中成分名）。停用标签不回溯历史：`analysis_tier/advice_tier/advice_text` 为快照，历史归因仍按 `tag_codes` 快照计算。
+- **迁移 V137**：清理 `food_tag_rel` 历史软删行并新增 `tag_code` 格式 CHECK；`food_tag_rel` 无软删语义，后续写入一律物理删除。
+
 ## 2026-12-09 问诊求助编辑、删除与管理
 
 - 用户新增鉴权PUT `/api/v1/consultations/{id}`：请求为 `{title,topic,symptoms,glucoseNote,medicationNote,anonymous,imageMediaIds,version}`；仅本人、未删除、WAITING且尚未接诊的求助可修改。字段约束与发布一致，图片仅接受该患者本人上传的合法问诊图片。
@@ -1420,10 +1434,10 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 | `POST` | `/api/v1/speech-syntheses` | 入参 `{text, voice?}`，返回 `{assetKey, audioUrl, chars, cached, voice, format, segments:[{assetKey, audioUrl, chars}]}` |
 | `GET` | `/api/v1/speech-syntheses/{assetKey}` | 返回音频字节流，`Content-Type` 按实际格式（`format=mp3` → `audio/mpeg`；`Cache-Control: private, max-age=604800`） |
 
-- **播报粒度是整段，但长回答会分段**：客户端把该轮 AI 回复的整段文本一次提交，服务端按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切成多段，每段一条独立音频，`segments[]` 按原顺序返回；各段在服务端**并发合成**（`synthesize-parallelism=3`），客户端顺序连播（只播 `segments[0]` 等于念不完整）。
+- **播报粒度是整段，但长回答会分段**：客户端把该轮 AI 回复的整段文本一次提交，服务端按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切成多段，每段一条独立音频，`segments[]` 按原顺序返回；各段在服务端**并发合成**（`synthesize-parallelism=4`），客户端顺序连播（只播 `segments[0]` 等于念不完整）。
 - **客户端超时要按「段数」放宽**：接口在全部段合成完才返回，小程序侧 `synthesizeSpeech` 用 **60 秒**；按 30 秒会在 8 段以上必超时，表现为「只播了一部分」。
 - **上游是百炼原生接口**：`POST {ai.speech.tts.native-base-url}{native-path}`（`/api/v1/services/aigc/multimodal-generation/generation`），body `{"model":"qwen-audio-tts","input":{"text":…,"voice":…,"format":"mp3"},"parameters":{"rate":1.2}}`；**兼容层没有 TTS**（`/compatible-mode/v1/audio/speech` 是 404）。上游回的是 OSS 临时地址，服务端再下载一次取字节。
-- `text` 上限 **600 字**（`ai.speech.tts.max-chars`）：超长时在最后一个句号/问号/感叹号/分号处截断，不切半句；`voice` 缺省取配置 `Cherry`，请求里可覆盖。
+- `text` 上限 **2000 字**（`ai.speech.tts.max-chars`）：这是「一条回答最多念多少」的安全网，超长时在最后一个句号/问号/感叹号/分号处截断，不切半句；**它不决定单次上游请求的长度**（那由 `first-segment-chars` / `segment-chars` 决定），所以调大它不会让单次合成变慢。历史上这里是 600，把一条 892 字的回答截在「第二步：等待 15 分钟复测血糖」处，用户听到一半就没声了。`voice` 缺省取配置 `longanhuan_v3.1`，请求里可覆盖。
 - **缓存键 = 内容指纹，按段计算**：`sha256(段文本|voice|model|format)`；命中直接返回同一 `assetKey`（`cached=true`），音频走对象存储 + `tts_audio_asset` 索引，落盘后 30 天过期清理（`ai.speech.tts.cache-days`）。
 - **限流**：每用户 **6 次/分钟**（`ai:tts:rate:{uid}`）+ **100 次/天**（`ai:tts:quota:{uid}:{yyyyMMdd}`，只计缓存未命中的真实合成）；**一次请求只计一次**，与分几段无关；超限 `429`。
 - **失败语义**：`text` 为空/纯符号 → `400`；上游不可用/未配置文本模型 → `503`（客户端提示「稍后再试」，不重试）；`assetKey` 不存在或未就绪 → `404`；同一文本并发请求只有一个占位者真正合成，其余轮询等它就绪（单飞）。

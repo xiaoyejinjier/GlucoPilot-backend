@@ -1634,8 +1634,8 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 | 两次请求 | 原生接口把音频放在 OSS 临时地址（`output.audio.url`，约 7 天过期），要再 GET 一次取字节；`output.audio.data`（base64）作为兜底 |
 | 实测体积 | 24 字 → **约 58,000 字节 mp3**（≈168ms/字，比 wav 小 4 倍，600 字 ≈ 1.4MB） |
 | Content-Type | 按存储键扩展名给（`mp3 → audio/mpeg`）：写死 `audio/wav` 会「有文件但播不出声」 |
-| 分段 | 长回答按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切开：首段短是为了让第一句尽快出声，后续变长是为了少切几刀、少几次请求；每段一条独立资产，返回 `segments[]`，前端顺序连播（只播第一段等于念不完整）。短文本仍是一段 |
-| 并发合成 | `ai.speech.tts.synthesize-parallelism=3`：多段用有界线程池（队列 32、`CallerRunsPolicy`）**并发**调上游再按序 join。串行 7 段要 26 秒（实测），并发后约 1/3；线程池在 `@PreDestroy` 里 `shutdown()` |
+| 分段 | 长回答按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切开：首段短是为了让第一句尽快出声，后续变长是为了少切几刀、少几次请求；每段一条独立资产，返回 `segments[]`，前端顺序连播（只播第一段等于念不完整）。短文本仍是一段。**整条文本的上限是 max-chars（2000），与分段无关**：它只决定「一条回答最多念多少」，曾经设成 600，把一条 892 字的回答截在「第二步：等待 15 分钟复测血糖」，用户以为播报坏了 |
+| 并发合成 | `ai.speech.tts.synthesize-parallelism=4`：多段用有界线程池（队列 32、`CallerRunsPolicy`）**并发**调上游再按序 join。串行 7 段要 26 秒（实测），并发后约 1/3；线程池在 `@PreDestroy` 里 `shutdown()` |
 | 命中记账 | `GET` 取音频时 `touchHit(asset_key)` 累加 `hit_count`：没有它就看不出「到底是缓存命中还是每次重合成」 |
 | 缓存 | 资产键 `sha256(文本|音色|模型|期望格式)`，**按段计算**：同句第二次直接命中（实测 `cached=true`，0 次上游调用）；多段里只重写没命中的段 |
 | 单飞 | 靠 `uk_tta_key(asset_key, is_deleted)` 唯一键占位，不是 Redis 锁；别人正在合成时轮询等待 |

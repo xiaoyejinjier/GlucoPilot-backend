@@ -7,6 +7,7 @@ import lombok.Builder;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 管理端食品营养库的数据传输对象集合。
@@ -98,6 +99,29 @@ public final class AdminFoodDtos {
         private String sourceModel;
         /** 识别来源实拍图的鉴权读取路径；审核和上下架后保留，只读。 */
         private String reviewImage;
+
+        /** 该食物的人工属性标签编码，按字典 priority 升序。 */
+        private List<String> tagCodes;
+
+        /** 标签展示信息；含已停用标签，供管理端灰显。 */
+        private List<FoodTagBrief> tags;
+    }
+
+    /** 食品列表里附带的标签展示信息。 */
+    @Data
+    @Builder
+    public static class FoodTagBrief {
+        /** 标签编码，创建后不可修改。 */
+        private String tagCode;
+
+        /** 标签展示名，以 food_tag 字典为准。 */
+        private String tagName;
+
+        /** RISK / NEUTRAL / POSITIVE。 */
+        private String direction;
+
+        /** false 表示字典已停用，管理端灰显但保留历史归属。 */
+        private Boolean enabled;
     }
 
     /** 管理端新增或修改食品时提交的请求体。 */
@@ -131,5 +155,8 @@ public final class AdminFoodDtos {
 
         /** 是否上架；明确为 false 时下架，其余情况默认上架。 */
         private Boolean enabled;
+
+        /** 属性标签编码：null=不修改；空数组=清空；非空=全量替换。 */
+        private List<String> tagCodes;
     }
 }

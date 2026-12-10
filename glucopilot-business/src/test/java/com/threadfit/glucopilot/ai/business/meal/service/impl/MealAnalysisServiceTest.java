@@ -27,6 +27,7 @@ import com.threadfit.glucopilot.ai.business.meal.dto.MealAnalysisDtos;
 import com.threadfit.glucopilot.ai.business.meal.service.MealAnalysisService;
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
 import com.threadfit.glucopilot.ai.business.meal.service.impl.MealAnalysisServiceImpl;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.meal.attribution.service.MealTagResolver;
 import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
 
@@ -40,13 +41,15 @@ class MealAnalysisServiceTest {
     @Mock private IdempotencyStore idempotency;
     @Mock private MealAnalysisSnapshotStore snapshots;
     @Mock private CookAdjustRuleService cookAdjustRuleService;
+    /** 成分卡标签名在识别链路只做展示，这里 mock 返回 null 即「按编码兜底」。 */
+    @Mock private FoodTagCatalog foodTagCatalog;
     private JsonUtils json;
     private MealAnalysisServiceImpl service;
 
     @BeforeEach void setup() {
         json = new JsonUtils(JsonMapper.builder().build());
         lenient().when(sceneModelResolver.modelCode(any())).thenReturn("qwen3-vl-plus");
-        service = new MealAnalysisServiceImpl(media, vision, catalog, tagResolver, sceneModelResolver, json, idempotency, snapshots, cookAdjustRuleService);
+        service = new MealAnalysisServiceImpl(media, vision, catalog, tagResolver, sceneModelResolver, json, idempotency, snapshots, cookAdjustRuleService, foodTagCatalog);
     }
     @AfterEach void cleanup() { RequestContext.clear(); }
 

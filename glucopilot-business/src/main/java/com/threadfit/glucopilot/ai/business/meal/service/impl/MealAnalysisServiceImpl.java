@@ -31,6 +31,7 @@ import java.util.List;
 import com.threadfit.glucopilot.ai.business.meal.dto.MealAnalysisDtos;
 import com.threadfit.glucopilot.ai.business.meal.service.MealAnalysisService;
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.meal.attribution.service.MealTagResolver;
 import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
 import com.threadfit.glucopilot.meal.composition.MealCompositionAssembler;
@@ -51,6 +52,8 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
     private final MealAnalysisSnapshotStore snapshots;
     /** 做法调整规则（烹调油/含水提示），只服务展示。 */
     private final CookAdjustRuleService cookAdjustRuleService;
+    /** 标签字典只读视图：成分卡里显示中文标签名，新增编码不再显示原始 code。 */
+    private final FoodTagCatalog foodTagCatalog;
 
     private static final SecureRandom TOKEN_RANDOM = new SecureRandom();
 
@@ -79,7 +82,8 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
                 cached.setComposition(
                         MealCompositionAssembler.assemble(
                                 toCompositionRows(cached.getItems()),
-                                cookAdjustRuleService.load()));
+                                cookAdjustRuleService.load(),
+                                foodTagCatalog.names()));
                 return cached;
             }
             if (claim instanceof IdempotencyStore.Claim.InFlight) {
@@ -132,7 +136,8 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
                     .newFoodsCount(newCount).warnings(List.copyOf(warnings))
                     .composition(
                             MealCompositionAssembler.assemble(
-                                    toCompositionRows(items), cookAdjustRuleService.load()))
+                                    toCompositionRows(items), cookAdjustRuleService.load(),
+                                    foodTagCatalog.names()))
                     .needsConfirmation(needsConfirmation(items)).build();
             issueAnalysisToken(userId, request.getMediaId(), request.getNodeCode(), model, items, result);
             if (key != null) idempotency.complete(key, result);

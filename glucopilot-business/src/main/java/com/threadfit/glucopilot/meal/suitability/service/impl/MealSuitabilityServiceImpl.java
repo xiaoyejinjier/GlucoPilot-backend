@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.meal.service.MealNutritionResolver;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos;
 import com.threadfit.glucopilot.meal.suitability.engine.AdviceResolver;
@@ -68,6 +69,9 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
 
     /** 情境取数（糖尿病类型 / 餐前血糖）：只读，不写库。 */
     private final MealContextResolver contextResolver;
+
+    /** 标签字典只读视图：预览里的标签名与归因档位都以 food_tag 为准。 */
+    private final FoodTagCatalog foodTagCatalog;
 
     @Override
     public MealSuitabilityDtos.PreviewResponse preview(Long userId, MealSuitabilityDtos.PreviewRequest request) {
@@ -139,6 +143,8 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
                 .collect(Collectors.toMap(FoodSuitabilityRule::getRuleCode, Function.identity(), (a, b) -> a));
 
         MealSuitabilityDtos.PreviewResponse response = new MealSuitabilityDtos.PreviewResponse();
+        // 字典只读一次：标签名与归因档位都取自同一快照，避免同一响应里名称不一致。
+        FoodTagCatalog.Snapshot tagSnapshot = foodTagCatalog.load();
         response.setTier(evaluation.getOverallTier());
         response.setTierLabel(MealAnalysisTexts.labelOf(evaluation.getOverallTier()));
         response.setRuleVersion(ruleVersion);
@@ -179,11 +185,11 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
             item.setLibraryStatus(result.getLibraryStatus());
             item.setNutritionSource(result.getNutritionSource());
             item.setTagCodes(result.getTagCodes());
-            item.setTagLabels(tagLabelsOf(result.getTagCodes()));
+            item.setTagLabels(tagSnapshot.labelsOf(result.getTagCodes()));
             previewItems.add(item);
         }
         response.setItems(previewItems);
-        response.setAttribution(buildAttribution(normalizedItems));
+        response.setAttribution(buildAttribution(normalizedItems, tagSnapshot.profile()));
         response.setDisclaimer(DISCLAIMER);
         // 结构/情境建议：单项档位直接复用引擎输出，保证「建议」与「明细」同源
         List<String> tiers = evaluation.getItems().stream().map(MealSuitabilityDtos.ItemResult::getTier).toList();
@@ -196,7 +202,8 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
     }
 
     /** 归因（attribution）：与 tier 并存，只服务统计页，不覆盖适食结论。 */
-    private MealSuitabilityDtos.Attribution buildAttribution(List<MealSuitabilityDtos.ItemInput> items) {
+    private MealSuitabilityDtos.Attribution buildAttribution(List<MealSuitabilityDtos.ItemInput> items,
+                                                             MealTagAttribution.TagProfile profile) {
         List<MealTagAttribution.Input> inputs = items.stream()
                 .map(item -> new MealTagAttribution.Input(
                         item.getFoodName(),
@@ -205,7 +212,7 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
                         // 与详情链路同一口径（契约文档同式）：既要求打过标签快照，又要求库已命中
                         item.getTagCodes() != null && !"UNRESOLVED".equals(item.getLibraryStatus())))
                 .toList();
-        MealTagAttribution.Attribution result = MealTagAttribution.evaluate(inputs);
+        MealTagAttribution.Attribution result = MealTagAttribution.evaluate(inputs, profile);
 
         MealSuitabilityDtos.Attribution dto = new MealSuitabilityDtos.Attribution();
         dto.setLevel(result.level());
@@ -215,18 +222,10 @@ public class MealSuitabilityServiceImpl implements MealSuitabilityService {
             d.setTagCode(driver.tagCode());
             d.setTagName(driver.tagName());
             d.setFoodNames(driver.foodNames());
+            d.setCopyText(driver.copyText());
             return d;
         }).toList());
         return dto;
-    }
-
-    private List<String> tagLabelsOf(List<String> tagCodes) {
-        if (tagCodes == null || tagCodes.isEmpty()) {
-            return List.of();
-        }
-        return tagCodes.stream()
-                .map(code -> MealTagAttribution.TAG_NAMES.getOrDefault(code, code))
-                .toList();
     }
 
     private List<MealSuitabilityDtos.FocusItem> focusItemsOf(MealSuitabilityDtos.Evaluation evaluation,

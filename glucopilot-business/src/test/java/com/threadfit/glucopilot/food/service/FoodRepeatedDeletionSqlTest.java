@@ -58,7 +58,13 @@ class FoodRepeatedDeletionSqlTest {
                     java.util.function.Supplier<?> query = invocation.getArgument(1);
                     return query.get();
                 });
-                var service = new AdminFoodService(categories, mapper, cache);
+                var service = new AdminFoodService(
+                        categories,
+                        mapper,
+                        cache,
+                        mock(com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper.class),
+                        new com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog(
+                                mock(com.threadfit.glucopilot.meal.attribution.mapper.FoodTagMapper.class)));
                 var clientFoods = new FoodService(categories, mapper, cache);
                 RequestContext.setOpsId(9L);
                 for (int version = 0; version < 3; version++) {

@@ -16,6 +16,9 @@ import com.threadfit.glucopilot.food.dto.AdminFoodDtos;
 import com.threadfit.glucopilot.food.entity.FoodNutrition;
 import com.threadfit.glucopilot.food.mapper.FoodCategoryMapper;
 import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
+import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagMapper;
+import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.notification.mapper.AdminWorkReminderMapper;
 import com.threadfit.glucopilot.notification.service.AdminWorkReminderService;
 
@@ -75,7 +78,9 @@ class AdminFoodPendingReviewSqlTest {
                         new AdminFoodService(
                                 session.getMapper(FoodCategoryMapper.class),
                                 mapper,
-                                org.mockito.Mockito.mock(FoodCatalogCache.class));
+                                org.mockito.Mockito.mock(FoodCatalogCache.class),
+                                org.mockito.Mockito.mock(FoodTagRelMapper.class),
+                                new FoodTagCatalog(org.mockito.Mockito.mock(FoodTagMapper.class)));
                 jdbc.execute(
                         "CREATE TABLE admin_work_reminder_read(ops_id BIGINT,kind"
                             + " VARCHAR(32),source_id BIGINT,revision VARCHAR(255),read_at"
@@ -107,7 +112,7 @@ class AdminFoodPendingReviewSqlTest {
                 jdbc.update("UPDATE food_nutrition SET shelf_status=1 WHERE food_name='食品6'");
                 var query = new PageQuery();
                 query.setPageSize(1);
-                var first = service.pageFoods(null, null, null, true, query);
+                var first = service.pageFoods(null, null, null, true, null, query);
                 assertEquals(2, first.getTotal());
                 assertEquals(2, first.getPages());
                 assertEquals(1, first.getRecords().size());
@@ -131,15 +136,15 @@ class AdminFoodPendingReviewSqlTest {
                 assertEquals(2, data.path("total").asLong());
                 assertEquals(1, data.path("records").size());
                 query.setPageNum(2);
-                var second = service.pageFoods(null, null, null, true, query);
+                var second = service.pageFoods(null, null, null, true, null, query);
                 assertEquals(2, second.getTotal());
                 assertNotEquals(
                         first.getRecords().getFirst().getId(),
                         second.getRecords().getFirst().getId());
                 query.setPageNum(1);
-                assertEquals(1, service.pageFoods(2L, "食品2", null, true, query).getTotal());
-                assertEquals(0, service.pageFoods(null, null, true, true, query).getTotal());
-                assertEquals(5, service.pageFoods(null, null, null, false, query).getTotal());
+                assertEquals(1, service.pageFoods(2L, "食品2", null, true, null, query).getTotal());
+                assertEquals(0, service.pageFoods(null, null, true, true, null, query).getTotal());
+                assertEquals(5, service.pageFoods(null, null, null, false, null, query).getTotal());
                 var item = first.getRecords().getFirst();
                 var request = new AdminFoodDtos.FoodSaveRequest();
                 request.setId(Long.valueOf(item.getId()));
@@ -149,11 +154,11 @@ class AdminFoodPendingReviewSqlTest {
                 RequestContext.setOpsId(9L);
                 assertEquals("AI_REVIEWED", service.saveFood(request).getNutritionSource());
                 assertEquals(1, reminders.summary(9L, grants).total());
-                var remaining = service.pageFoods(null, null, null, true, query);
+                var remaining = service.pageFoods(null, null, null, true, null, query);
                 assertEquals(1, remaining.getTotal());
                 service.removeFood(Long.valueOf(remaining.getRecords().getFirst().getId()));
                 assertEquals(0, reminders.summary(9L, grants).total());
-                assertEquals(0, service.pageFoods(null, null, null, true, query).getTotal());
+                assertEquals(0, service.pageFoods(null, null, null, true, null, query).getTotal());
             } finally {
                 RequestContext.clear();
                 jdbc.execute("DROP ALL OBJECTS");

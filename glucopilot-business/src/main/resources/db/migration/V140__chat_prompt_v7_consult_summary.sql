@@ -1,7 +1,7 @@
--- V138：CHAT 提示词升到 v7——新增 get_consultation_summaries 工具与「回顾问诊只用摘要」纪律
+-- V140：CHAT 提示词升到 v7——新增 get_consultation_summaries 工具与「回顾问诊只用摘要」纪律
 --
 -- 为什么需要：
---   问诊/在线咨询摘要（consultation_summary，V137）落地后，模型需要能回顾用户本人的问诊结论，
+--   问诊/在线咨询摘要（consultation_summary，V139）落地后，模型需要能回顾用户本人的问诊结论，
 --   但要防止它把「AI 摘要」当成「医生报告原文」去推断剂量/诊断。所以 v7 只做两件事：
 --     1. 能力范围补第 5 条、工具列表新增 get_consultation_summaries；
 --     2. 规则第 12 条：摘要只用于回顾结论，涉及用药/剂量/诊断仍引导咨询医生。
@@ -69,7 +69,7 @@ SELECT 'CHAT', '对话系统提示词（v7 问诊摘要工具）', '# 角色：�
 - 不要输出思考过程，只输出面向用户的回答；
 - 如果用户问题超出能力范围，直接说明能力边界，不要强行回答。
 ', '[]', NULL, 7, 1,
-       'V138：新增 get_consultation_summaries 工具与回顾问诊纪律', 1, 0
+       'V140：新增 get_consultation_summaries 工具与回顾问诊纪律', 1, 0
 WHERE NOT EXISTS (SELECT 1 FROM ai_prompt_template WHERE BINARY scene_code = 'CHAT' AND version_no = 7 AND is_deleted = 0);
 
 -- 只保留一个启用版本：v7 上线后其余版本停用（保留旧版以便回滚）。

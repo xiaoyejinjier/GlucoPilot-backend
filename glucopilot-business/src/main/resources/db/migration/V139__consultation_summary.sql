@@ -1,4 +1,4 @@
--- V137：问诊结果 AI 摘要（病例分析）——场景化 + 落表
+-- V139：问诊结果 AI 摘要（病例分析）——场景化 + 落表
 --
 -- 背景：医生提交报告后，患者只能在健康档案里翻原始报告，没有一份「压缩后方便复看」的摘要，
 -- AI 助手也没法检索到「我上次问诊医生怎么说」。本迁移引入 CONSULT_SUMMARY 场景与 consultation_summary 表：
@@ -62,6 +62,6 @@ summaryText：面向患者的完整摘要正文，不超过 300 字，用通俗�
 
 ## 语气
 面向患者，通俗但准确；医学术语保留原名，第一次出现时用括号补一句白话解释。', '[]', NULL, 1, 1,
-       'V137：问诊结果总结场景的初始版本（结构化 JSON 输出：主诉/评估/用药调整/生活方式/复诊/风险/正文）', 1
+       'V139：问诊结果总结场景的初始版本（结构化 JSON 输出：主诉/评估/用药调整/生活方式/复诊/风险/正文）', 1
  WHERE NOT EXISTS (SELECT 1 FROM ai_prompt_template
                     WHERE BINARY scene_code = 'CONSULT_SUMMARY' AND version_no = 1 AND is_deleted = 0);

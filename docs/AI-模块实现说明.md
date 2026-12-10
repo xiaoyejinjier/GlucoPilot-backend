@@ -1705,6 +1705,45 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 引入的是「配置传播可靠性」问题：订阅断了就静默用旧值，排查成本比人工删 key 高。
 现在的取舍是：**能自动追上的自动追（扩容），追不上的喊人（缩容）**，代价是一条 WARN 和一次重启。
 
+---
+
+## 21. 问诊结果 AI 摘要（病例分析，V139）
+
+> 定位：医生出具问诊单后，把「问诊单 + 同期健康数据」压成一份结构化病例摘要，供本人与接诊医生查看，也可被 AI 对话检索工具引用。**不做**管理端展示，不替代医生评估。
+
+### 21.1 场景与提示词
+
+| 项 | 值 |
+| --- | --- |
+| 场景 | `SceneCode.CONSULT_SUMMARY`（`configKey="consult-summary"`），`ai.scenes.consult-summary`（`json: true`、`max-tokens: 900`、`temperature: 0.3`） |
+| 提示词 | `resources/prompts/consult-summary/system.md`（V139 播种 `ai_prompt_template` v1） |
+| 输出协议 | **JSON**（`json: true` 场景可用花括号）：`{summaryText, chiefComplaint, assessmentDigest, medicationActions[{action,drug,note}], lifestyleActions[{action,note}], followUp, redFlags[]}` |
+| 解析 | `ConsultSummaryParser` 只取这 7 个字段，缺失给空、类型不符降级，**任何异常 → ERROR（摘要失败），不伪造内容** |
+
+### 21.2 数据与生成链路
+
+| 环节 | 说明 |
+| --- | --- |
+| 建表 | `consultation_summary`（V139）：`consultation_id` 唯一、`doctor_report_hash` 判「报告是否变过」、`data_snapshot_json` 存同期快照、`status ∈ PENDING/READY/FAILED` |
+| 触发 | `ConsultationService.report()` 提交报告后 `afterCommit`：`summaryPort.requestPending(consultationId)` 落一条 PENDING + `summaryJobs.publish(consultationId, "report")` 投 MQ；`detail()/reportDetail()` 里 `ensureSummaryQueued()` 兜底补投（覆盖提交与摘要任务之间宕机） |
+| 快照 | `ConsultSummaryPortImpl.buildSnapshot`：窗口按问诊主题走（GLUCOSE 14 天 / MEDICATION 30 天 / 其余 7 天）；血糖块 = 记录数/均值/达标率/低/高 + 目标档；用药块 = 当前用药 + `user_health_change` 窗口内变更 + 本次调整 |
+| 消费 | `ConsultSummaryJobHandler`（MQ 队列 `glucopilot.job.consult-summary`）→ `ModelConsultSummaryService`：取提示词 + 模型、拼快照、`utilityChatClient` 调用、45s 超时、解析 → `markReady`/`markFailed` |
+
+### 21.3 检索工具与展示
+
+| 项 | 值 |
+| --- | --- |
+| 检索工具 | `get_consultation_summaries`（`ConsultationSummaryTools`，已进 `ai.tools.allow-list`）：只读本人 READY 摘要，`{total, items[{consultationId, chiefComplaint, summaryText(≤300), createdAt}]}`，跨用户 0 命中；CHAT 提示词 v7 已挂 |
+| 展示接口 | 患者 `GET /api/v1/consultations/{id}/summary` 与医生 `GET /api/v1/admin/v1/doctor/consultations/{id}/summary`，共用 `ConsultationService.summary(viewer, id)`：本人或该问诊接诊医生可读，越权 404 不泄露存在性 |
+| 前端 | 小程序 `consultation-detail` 页「AI 病例摘要」卡片：报告出具后本人与医生均可见；READY 分节展示，PENDING 显示生成中，FAILED 显示原因，加载失败可重试 |
+
+### 21.4 已知边界
+
+1. **摘要是一次性的**：报告重新提交才会重生成（`doctor_report_hash` 变了）；报告不可改，所以正常流程不会二次生成。
+2. **快照是「同期」不是「实时」**：生成时点截取，之后的新血糖/用药不回流。
+3. **JSON 输出依赖模型守约**：解析器只做降级，不做二次校验（如用药建议与风险清单交叉核对）。
+
+
 
 
 | 需求 | 从哪下手 |

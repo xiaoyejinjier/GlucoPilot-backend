@@ -223,6 +223,7 @@ class SpeechSynthesisServiceTest {
     @Test
     @DisplayName("长文本切成多段：每段一条资产，返回顺序与原文一致、段字符数相加等于总字符数")
     void splitsLongTextIntoSegments() {
+        properties.getTts().setFirstSegmentChars(40);
         properties.getTts().setSegmentChars(40);
         when(mapper.selectByKey(anyString())).thenReturn(null);
         doReturn(new SpeechSynthesisService.Audio(new byte[1024], "mp3", "audio/mpeg"))
@@ -248,6 +249,7 @@ class SpeechSynthesisServiceTest {
     @Test
     @DisplayName("多段只计一次限流：一条 3 段的回答不该吃掉 3 次配额")
     void chargesQuotaOncePerRequest() {
+        properties.getTts().setFirstSegmentChars(40);
         properties.getTts().setSegmentChars(40);
         when(mapper.selectByKey(anyString())).thenReturn(null);
         doReturn(new SpeechSynthesisService.Audio(new byte[1024], "mp3", "audio/mpeg"))
@@ -264,6 +266,7 @@ class SpeechSynthesisServiceTest {
     @Test
     @DisplayName("部分段命中缓存：整体 cached=false，只对未命中的段调上游")
     void mixesCachedAndFreshSegments() {
+        properties.getTts().setFirstSegmentChars(40);
         properties.getTts().setSegmentChars(40);
         String first = "血糖".repeat(14) + "。";
         String second = "饮食".repeat(14) + "。";

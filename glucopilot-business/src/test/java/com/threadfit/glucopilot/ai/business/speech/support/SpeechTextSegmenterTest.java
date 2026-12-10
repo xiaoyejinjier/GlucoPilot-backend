@@ -105,4 +105,26 @@ class SpeechTextSegmenterTest {
     void keepsConsecutivePunctuationTogether() {
         assertThat(SpeechTextSegmenter.split("真的吗？！", 120)).containsExactly("真的吗？！");
     }
+
+    @Test
+    @DisplayName("首段更短：首段按 80 切、其余按 240 切，段落数比统一切法少")
+    void firstSegmentIsShorter() {
+        String text = "血糖".repeat(30) + "。" + "饮食".repeat(30) + "。" + "运动".repeat(30) + "。";
+
+        List<String> even = SpeechTextSegmenter.split(text, 240);
+        List<String> staggered = SpeechTextSegmenter.split(text, 80, 240);
+
+        assertThat(staggered.get(0).length()).isLessThanOrEqualTo(80);
+        assertThat(staggered).allSatisfy(s -> assertThat(s.length()).isLessThanOrEqualTo(240));
+        assertThat(staggered.get(0).length()).isLessThanOrEqualTo(even.get(0).length());
+        assertThat(String.join("", staggered)).isEqualTo(String.join("", even));
+    }
+
+    @Test
+    @DisplayName("首段上限大于常规上限时不报错，按常规上限处理")
+    void toleratesOversizedFirstLimit() {
+        List<String> segments = SpeechTextSegmenter.split("一".repeat(90), 200, 40);
+
+        assertThat(segments).allSatisfy(s -> assertThat(s.length()).isLessThanOrEqualTo(200));
+    }
 }

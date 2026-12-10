@@ -18,6 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import jakarta.annotation.PreDestroy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,9 +33,17 @@ import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 语音播报（TTS）的合成、缓存与读取。
@@ -90,27 +99,10 @@ public class SpeechSynthesisService {
     private final TtsAudioAssetMapper assetMapper;
     private final AIProperties aiProperties;
     private final RestClient client;
-
-    /**
-     * 生产构造：按配置建 RestClient。
-     *
-     * <p>base 用 {@code ai.speech.tts.native-base-url} 而不是识别用的 compatible-mode：
-     * 百炼的兼容层没有 TTS 端点（{@code /compatible-mode/v1/audio/speech} 返回 404），
-     * 播报只能走原生 multimodal-generation 路径。
-     *
-     * <p>类里有两个构造（这个 5 参与下面的 6 参测试构造），Spring 无法自行推断该用哪个，
-     * 必须在真正要注入的那个上标 {@code @Autowired}，否则会退回「找默认构造」并报
-     * {@code No default constructor found}。
-     */
-    @Autowired
-    public SpeechSynthesisService(SpeechProperties properties,
-                                  AiConcurrencyPolicy concurrencyPolicy,
-                                  ObjectStorageService storage,
-                                  TtsAudioAssetMapper assetMapper,
-                                  AIProperties aiProperties) {
-        this(properties, concurrencyPolicy, storage, assetMapper, aiProperties,
-                RestClient.builder().baseUrl(properties.getTts().getNativeBaseUrl()).build());
-    }
+    /** 分段合成的执行器：生产是有界线程池，单测是同步执行。 */
+    private final Executor synthesizeExecutor;
+    /** 生产线程池；单测为 null（无需关闭）。 */
+    private final ThreadPoolExecutor synthesizePool;
 
     /** 测试构造：注入 RestClient 替身，避免单测真的连上游。 */
     SpeechSynthesisService(SpeechProperties properties,
@@ -119,12 +111,76 @@ public class SpeechSynthesisService {
                            TtsAudioAssetMapper assetMapper,
                            AIProperties aiProperties,
                            RestClient client) {
+        this(properties, concurrencyPolicy, storage, assetMapper, aiProperties, client, Runnable::run);
+    }
+
+    /**
+     * 全参构造：额外指定分段执行器。
+     *
+     * @param properties         语音配置
+     * @param concurrencyPolicy  限流/额度
+     * @param storage            对象存储（音频本体）
+     * @param assetMapper        资产索引
+     * @param aiProperties       AI 公共配置（取密钥）
+     * @param client             上游 HTTP 客户端
+     * @param synthesizeExecutor 分段合成执行器；单测传同步执行器
+     */
+    SpeechSynthesisService(SpeechProperties properties,
+                           AiConcurrencyPolicy concurrencyPolicy,
+                           ObjectStorageService storage,
+                           TtsAudioAssetMapper assetMapper,
+                           AIProperties aiProperties,
+                           RestClient client,
+                           Executor synthesizeExecutor) {
         this.properties = properties;
         this.concurrencyPolicy = concurrencyPolicy;
         this.storage = storage;
         this.assetMapper = assetMapper;
         this.aiProperties = aiProperties;
         this.client = client;
+        this.synthesizeExecutor = synthesizeExecutor;
+        this.synthesizePool = null;
+    }
+
+    /**
+     * 生产构造：按配置建 RestClient 与有界合成线程池。
+     *
+     * <p>线程池是**有界**的（{@code synthesize-parallelism}）：上游按 QPS 限流，
+     * 7 段全并发会被拒绝，而并发 3 已能把串行 26 秒压到 10 秒左右。
+     * 队列固定 32、拒绝策略用调用方执行（等于退化成串行），避免合成请求被静默丢弃。
+     */
+    @Autowired
+    public SpeechSynthesisService(SpeechProperties properties,
+                                  AiConcurrencyPolicy concurrencyPolicy,
+                                  ObjectStorageService storage,
+                                  TtsAudioAssetMapper assetMapper,
+                                  AIProperties aiProperties) {
+        this.properties = properties;
+        this.concurrencyPolicy = concurrencyPolicy;
+        this.storage = storage;
+        this.assetMapper = assetMapper;
+        this.aiProperties = aiProperties;
+        this.client = RestClient.builder().baseUrl(properties.getTts().getNativeBaseUrl()).build();
+        int parallelism = Math.max(1, properties.getTts().getSynthesizeParallelism());
+        AtomicInteger seq = new AtomicInteger();
+        this.synthesizePool = new ThreadPoolExecutor(parallelism, parallelism, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(32),
+                r -> {
+                    Thread t = new Thread(r, "tts-synth-" + seq.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        this.synthesizePool.allowCoreThreadTimeOut(true);
+        this.synthesizeExecutor = this.synthesizePool;
+    }
+
+    /** 应用关闭时回收合成线程池（不阻塞启动/关闭流程）。 */
+    @PreDestroy
+    void shutdown() {
+        if (synthesizePool != null) {
+            synthesizePool.shutdown();
+        }
     }
 
     /**
@@ -134,10 +190,12 @@ public class SpeechSynthesisService {
      * 整条回答合成成一整段音频会同时踩三个坑：文件几十 MB、下载容易超时、
      * 长音频在小程序里播到一半会中断。所以文本先被
      * {@link com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSegmenter} 切成
-     * ≤{@code segment-chars} 的小段，每段独立走「缓存 → 占位 → 合成 → 存对象」，
-     * 返回给前端顺序连播；某一段失败也只影响那一段（下次重试只补那一段）。
+     * 首段 ≤{@code first-segment-chars}、其余 ≤{@code segment-chars} 的小段，每段独立走
+     * 「缓存 → 占位 → 合成 → 存对象」，返回给前端顺序连播；某一段失败也只影响那一段。
      *
-     * <p>限流按「请求」计一次（不是按段）：一个 5 段的回答不该吃掉 5 次配额。
+     * <h2>并发与限流</h2>
+     * 多段用 {@code synthesize-parallelism} 路并发合成（串行 7 段要 26 秒，并发 3 约 10 秒）。
+     * 限流仍按「请求」计一次：先确认至少有一段未命中，再整体扣一次额度，随后各段不再重复扣。
      *
      * @param userId  当前用户，用于限流与额度
      * @param request 待播报文本与可选音色
@@ -154,28 +212,75 @@ public class SpeechSynthesisService {
         if (text.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "这段回答里没有可播报的文字");
         }
-        List<String> pieces = SpeechTextSegmenter.split(text, tts.getSegmentChars());
+        List<String> pieces = SpeechTextSegmenter.split(text,
+                tts.getFirstSegmentChars(), tts.getSegmentChars());
         if (pieces.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "这段回答里没有可播报的文字");
         }
 
-        List<SpeechDtos.SynthesisSegment> segments = new ArrayList<>(pieces.size());
-        boolean allCached = true;
-        boolean quotaCharged = false;
+        // 先看清哪些段真的缺失：只要有一段没就绪，这次请求整体扣一次额度（不是每段扣一次）
+        if (pieces.stream().anyMatch(piece -> !ready(assetKey(piece, voice, model, format)))) {
+            concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
+        }
+
+        List<CompletableFuture<SegmentOutcome>> futures = new ArrayList<>(pieces.size());
         for (int i = 0; i < pieces.size(); i++) {
             String piece = pieces.get(i);
-            SegmentOutcome outcome = synthesizeSegment(userId, piece, voice, model, format,
-                    !quotaCharged, i, pieces.size());
+            int segNo = i;
+            futures.add(CompletableFuture.supplyAsync(
+                    () -> synthesizeSegment(userId, piece, voice, model, format, false, segNo,
+                            pieces.size()), synthesizeExecutor));
+        }
+
+        List<SpeechDtos.SynthesisSegment> segments = new ArrayList<>(pieces.size());
+        boolean allCached = true;
+        for (int i = 0; i < futures.size(); i++) {
+            SegmentOutcome outcome;
+            try {
+                outcome = futures.get(i).join();
+            } catch (CompletionException e) {
+                // 任意一段失败就整体失败：已发出的合成不取消（钱已花，缓存留着下次直接命中）
+                futures.forEach(f -> f.cancel(true));
+                throw unwrap(e);
+            }
             if (!outcome.cached()) {
                 allCached = false;
-                quotaCharged = true;
             }
             segments.add(new SpeechDtos.SynthesisSegment(outcome.assetKey(),
-                    FileVos.SPEECH_AUDIO_PATH.replace("{assetKey}", outcome.assetKey()), piece.length()));
+                    FileVos.SPEECH_AUDIO_PATH.replace("{assetKey}", outcome.assetKey()),
+                    pieces.get(i).length()));
         }
         SpeechDtos.SynthesisSegment first = segments.get(0);
         return new SpeechDtos.SynthesisResult(first.assetKey(), first.audioUrl(), text.length(),
                 allCached, segments);
+    }
+
+    /**
+     * 拆掉 {@link CompletionException} 外壳，把业务异常原样抛给调用方。
+     *
+     * <p>不拆的话 {@code 429/503} 会被包成 {@code CompletionException}，
+     * 全局异常处理只能看到 500，"语音太频繁"就丢了。
+     *
+     * @param e 并发包装后的异常
+     * @return 原始运行时异常；cause 不是运行时异常时返回包装本身
+     */
+    private static RuntimeException unwrap(CompletionException e) {
+        Throwable cause = e.getCause();
+        return cause instanceof RuntimeException runtime ? runtime : e;
+    }
+
+    /**
+     * 判断某段是否已有可用音频。
+     *
+     * <p>用于「本次请求到底要不要扣额度」：只要有一段没就绪就得扣一次，
+     * 全命中则不扣（重复播报不该被次数挡住）。
+     *
+     * @param assetKey 资产键
+     * @return true 表示已就绪、不用合成
+     */
+    private boolean ready(String assetKey) {
+        TtsAudioAsset asset = assetMapper.selectByKey(assetKey);
+        return asset != null && isReady(asset);
     }
 
     /**
@@ -278,6 +383,8 @@ public class SpeechSynthesisService {
         }
         try {
             byte[] bytes = storage.getObject(asset.getStorageKey());
+            // 记账：这条音频被真正听了一次（之前漏了，导致 hit_count 恒 0）
+            assetMapper.touchHit(assetKey);
             return new AudioPayload(bytes,
                     contentTypeOf(extensionOf(asset.getStorageKey(), properties.getTts().getFormat())));
         } catch (RuntimeException e) {

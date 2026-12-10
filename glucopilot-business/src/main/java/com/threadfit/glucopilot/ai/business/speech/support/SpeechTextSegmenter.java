@@ -39,27 +39,48 @@ public final class SpeechTextSegmenter {
     }
 
     /**
-     * 切分入口。
+     * 切分入口（单一上限）：所有段用同一个 {@code maxChars}。
      *
      * @param text     已清洗的播报文本（可能为 null / 空白）
      * @param maxChars 单段字符上限；小于 20 时按 20 处理
      * @return 按顺序排列的段；文本为空时返回空列表
      */
     public static List<String> split(String text, int maxChars) {
+        return split(text, maxChars, maxChars);
+    }
+
+    /**
+     * 切分入口（首段更短）：第一段按 {@code firstMaxChars} 切，其余按 {@code maxChars}。
+     *
+     * <h2>为什么首段要单独设上限</h2>
+     * 首段决定「点播报后多久出声」：上游合成一段要 3~6 秒，用 240 字切首段就是 6 秒的等待，
+     * 而 80 字的首段 3 秒内就能出声，剩下的由客户端边播边预取（这是流式 TTS 的通用做法）。
+     *
+     * @param text          已清洗的播报文本（可能为 null / 空白）
+     * @param firstMaxChars 首段字符上限；小于 20 时按 20 处理
+     * @param maxChars      其余段字符上限；小于 20 时按 20 处理
+     * @return 按顺序排列的段；文本为空时返回空列表
+     */
+    public static List<String> split(String text, int firstMaxChars, int maxChars) {
         if (text == null || text.isBlank()) {
             return List.of();
         }
+        int firstLimit = Math.max(MIN_LIMIT, firstMaxChars);
         int limit = Math.max(MIN_LIMIT, maxChars);
         List<String> out = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         for (String sentence : sentences(text)) {
-            for (String piece : clamp(sentence, limit)) {
-                if (current.length() > 0 && current.length() + piece.length() > limit) {
+            // 首段还没落地时用较紧的上限，落地后换回常规上限
+            int currentLimit = out.isEmpty() ? firstLimit : limit;
+            for (String piece : clamp(sentence, currentLimit)) {
+                currentLimit = out.isEmpty() ? firstLimit : limit;
+                if (current.length() > 0 && current.length() + piece.length() > currentLimit) {
                     out.add(current.toString());
                     current.setLength(0);
+                    currentLimit = limit;
                 }
                 current.append(piece);
-                if (current.length() >= limit) {
+                if (current.length() >= currentLimit) {
                     out.add(current.toString());
                     current.setLength(0);
                 }

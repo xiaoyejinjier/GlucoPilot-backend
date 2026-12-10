@@ -19,7 +19,7 @@ import org.springframework.core.io.ClassPathResource;
  * <p>这个测试把两件事钉住：
  * <ol>
  *   <li>classpath 兜底提示词（没有 DB 提示词时用的那份）里必须有 search_knowledge 的说明与「没查不许说没收录」的规则；</li>
- *   <li>V138 迁移里播种的正文与 classpath 文件**逐字一致**——两份各写一份内容迟早会分叉，
+ *   <li>V140 迁移里播种的正文与 classpath 文件**逐字一致**——两份各写一份内容迟早会分叉，
  *       而分叉的后果是「DB 有这条规则、兜底没有」，换个环境行为就变了。</li>
  * </ol>
  */
@@ -27,7 +27,7 @@ class ChatPromptHonestyTest {
 
     private static final String PROMPT_RESOURCE = "prompts/chat/system.md";
     private static final String MIGRATION_RESOURCE =
-            "db/migration/V138__chat_prompt_v7_consult_summary.sql";
+            "db/migration/V140__chat_prompt_v7_consult_summary.sql";
 
     @Test
     @DisplayName("兜底提示词应写明知识库工具与「没查不许说没收录」")
@@ -50,7 +50,7 @@ class ChatPromptHonestyTest {
     }
 
     @Test
-    @DisplayName("V138 迁移的正文应与 classpath 兜底提示词逐字一致")
+    @DisplayName("V140 迁移的正文应与 classpath 兜底提示词逐字一致")
     void migrationBodyMatchesClasspathPrompt() throws IOException {
         String prompt = read(PROMPT_RESOURCE);
         String sql = read(MIGRATION_RESOURCE).replace("''", "'");
@@ -69,7 +69,7 @@ class ChatPromptHonestyTest {
     }
 
     @Test
-    @DisplayName("V138 只启用 v7，其余版本停用")
+    @DisplayName("V140 只启用 v7，其余版本停用")
     void migrationEnablesOnlyV7() throws IOException {
         String sql = read(MIGRATION_RESOURCE);
 

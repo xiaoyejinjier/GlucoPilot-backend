@@ -31,12 +31,12 @@ public interface ConsultSummaryPort {
 
     /**
      * 落一条（或把已有行重置回）PENDING，并把报告哈希更新成最新值。
+     * 报告哈希由实现自行从当前报告计算（报告在库里，实现有权读），调用方不用关心怎么算。
      * 在「医生提交报告后投递」与「患者打开详情时兜底补投」两处都要先调它。
      *
      * @param consultationId 问诊 ID
-     * @param reportHash     报告原文 SHA-256
      */
-    void requestPending(long consultationId, String reportHash);
+    void requestPending(long consultationId);
 
     /**
      * 把摘要推进为 READY 并写入全部内容字段；行已不是 PENDING 时静默跳过（幂等）。

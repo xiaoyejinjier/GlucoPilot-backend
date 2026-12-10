@@ -2,6 +2,8 @@ package com.threadfit.glucopilot.consultation.service;
 
 import com.threadfit.glucopilot.common.api.*;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.ai.business.consultsum.ConsultSummaryPort;
+import com.threadfit.glucopilot.ai.business.consultsum.mq.ConsultSummaryJobs;
 import com.threadfit.glucopilot.consultation.dto.ConsultationConversationDtos.*;
 import com.threadfit.glucopilot.consultation.dto.ConsultationDtos.*;
 import com.threadfit.glucopilot.consultation.entity.*;
@@ -12,6 +14,8 @@ import lombok.RequiredArgsConstructor;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.*;
 
@@ -21,6 +25,8 @@ import java.util.*;
 public class ConsultationService {
     private final ConsultationMapper mapper;
     private final SandboxPaymentMapper wallets;
+    private final ConsultSummaryPort summaryPort;
+    private final ConsultSummaryJobs summaryJobs;
 
     /** 返回当前问诊能力及费用配置，金额单位为分。 */
     public Capabilities capabilities() {
@@ -507,6 +513,16 @@ public class ConsultationService {
         if (mapper.complete(id, doctor) != 1) {
             throw conflict();
         }
+        // 报告落库成功、事务提交后再投「问诊结果摘要」任务：
+        // 摘要工人只读数据库，必须等报告这一行真正可见；失败也不回滚报告（兜底补投会再试）。
+        long caseId = id;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                summaryPort.requestPending(caseId);
+                summaryJobs.publish(caseId, "report");
+            }
+        });
         return detail(doctor, id);
     }
 

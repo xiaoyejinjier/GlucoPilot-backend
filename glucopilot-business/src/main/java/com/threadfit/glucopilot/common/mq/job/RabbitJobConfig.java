@@ -76,6 +76,12 @@ public class RabbitJobConfig {
         return jobQueue(properties.getKbQueue(), "job.kb");
     }
 
+    /** 问诊结果摘要队列。 */
+    @Bean
+    public Queue consultSummaryJobQueue() {
+        return jobQueue(properties.getConsultSummaryQueue(), "job.consult.summary");
+    }
+
     @Bean
     public Queue moderationDlq() {
         return deadLetterQueue(properties.getModerationQueue());
@@ -94,6 +100,11 @@ public class RabbitJobConfig {
     @Bean
     public Queue kbDlq() {
         return deadLetterQueue(properties.getKbQueue());
+    }
+
+    @Bean
+    public Queue consultSummaryDlq() {
+        return deadLetterQueue(properties.getConsultSummaryQueue());
     }
 
     @Bean
@@ -116,6 +127,11 @@ public class RabbitJobConfig {
         return BindingBuilder.bind(kbJobQueue()).to(jobExchange()).with("job.kb.#");
     }
 
+    @Bean
+    public Binding consultSummaryBinding() {
+        return BindingBuilder.bind(consultSummaryJobQueue()).to(jobExchange()).with("job.consult.#");
+    }
+
     // 死信队列绑 # ：业务队列的 x-dead-letter-routing-key 已经决定了它会落到哪个 dlx 键上，
     // 这里只要保证"进了这个 dlx 的消息都能被对应域的 dlq 接住"
     @Bean
@@ -136,6 +152,11 @@ public class RabbitJobConfig {
     @Bean
     public Binding kbDlqBinding() {
         return BindingBuilder.bind(kbDlq()).to(jobDeadLetterExchange()).with("#");
+    }
+
+    @Bean
+    public Binding consultSummaryDlqBinding() {
+        return BindingBuilder.bind(consultSummaryDlq()).to(jobDeadLetterExchange()).with("#");
     }
 
     /**

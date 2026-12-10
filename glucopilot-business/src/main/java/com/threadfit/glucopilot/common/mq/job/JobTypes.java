@@ -37,12 +37,16 @@ public final class JobTypes {
      */
     public static final String KB_INDEX = "KB_INDEX";
 
+    /** 问诊结果 AI 摘要（病例分析）：医生提交报告后异步生成。 */
+    public static final String CONSULT_SUMMARY = "CONSULT_SUMMARY";
+
     private static final Map<String, String> ROUTING_KEYS = Map.of(
             MODERATION_ARTICLE, "job.moderation.article",
             MODERATION_COMMENT, "job.moderation.comment",
             MEMORY_EXTRACT, "job.memory.extract",
             OCR_RECOGNIZE, "job.ocr.recognize",
-            KB_INDEX, "job.kb.index");
+            KB_INDEX, "job.kb.index",
+            CONSULT_SUMMARY, "job.consult.summary");
 
     private JobTypes() {
     }

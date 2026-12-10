@@ -60,6 +60,9 @@ public class JobProperties {
      */
     private int kbConcurrency = 2;
 
+    /** 问诊结果摘要并发（每轮要调一次模型，2 路足够且不挤占审核）。 */
+    private int consultSummaryConcurrency = 2;
+
     /** 每个消费者的预取条数。2 而不是 10：任务耗时长（模型/识别），预取太多会让其它实例空等。 */
     private int prefetch = 2;
 
@@ -80,6 +83,9 @@ public class JobProperties {
 
     /** 知识库索引队列（长任务单独一条，不与其它域抢消费者）。 */
     private String kbQueue = "glucopilot.job.kb";
+
+    /** 问诊结果摘要队列。 */
+    private String consultSummaryQueue = "glucopilot.job.consult-summary";
 
     /** 死信队列名约定：业务队列名 + {@code .dlq}。 */
     public static String dlqOf(String queue) {

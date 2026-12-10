@@ -16,6 +16,8 @@ import com.threadfit.glucopilot.payment.service.SandboxTransferGateway;
 import com.threadfit.glucopilot.wallet.withdrawal.mapper.WithdrawalMapper;
 import com.threadfit.glucopilot.wallet.withdrawal.service.WithdrawalTransferService;
 import com.threadfit.glucopilot.wallet.withdrawal.service.WithdrawalTransferStore;
+import com.threadfit.glucopilot.ai.business.consultsum.ConsultSummaryPort;
+import com.threadfit.glucopilot.ai.business.consultsum.mq.ConsultSummaryJobs;
 
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -83,8 +85,22 @@ class ConsultationWorkflowTest {
         }
 
         @Bean
-        ConsultationService service(ConsultationMapper m, SandboxPaymentMapper w) {
-            return new ConsultationService(m, w);
+        ConsultationService service(
+                ConsultationMapper m,
+                SandboxPaymentMapper w,
+                ConsultSummaryPort summaryPort,
+                ConsultSummaryJobs summaryJobs) {
+            return new ConsultationService(m, w, summaryPort, summaryJobs);
+        }
+
+        @Bean
+        ConsultSummaryPort summaryPort() {
+            return mock(ConsultSummaryPort.class);
+        }
+
+        @Bean
+        ConsultSummaryJobs summaryJobs() {
+            return mock(ConsultSummaryJobs.class);
         }
 
         @Bean

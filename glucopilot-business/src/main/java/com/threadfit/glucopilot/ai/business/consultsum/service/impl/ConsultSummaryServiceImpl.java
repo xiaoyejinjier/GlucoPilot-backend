@@ -139,11 +139,15 @@ public class ConsultSummaryServiceImpl implements ConsultSummaryService {
         return new Answer(response.getResult().getOutput().getText(), modelCode);
     }
 
-    /** 拼给模型的用户消息：主题一行 + 带标签的报告正文。 */
+    /** 拼给模型的用户消息：主题一行 + 带标签的报告正文 + （可选）同期健康数据快照。 */
     private String userText(ConsultSummaryInput input) {
         StringBuilder sb = new StringBuilder();
         sb.append("问诊单主题：").append(input.topic() == null ? "" : input.topic()).append("\n\n");
         sb.append(input.reportText());
+        if (input.dataSnapshotJson() != null && !input.dataSnapshotJson().isBlank()
+                && !"{}".equals(input.dataSnapshotJson())) {
+            sb.append("\n\n【同期健康数据】\n").append(input.dataSnapshotJson());
+        }
         return sb.toString();
     }
 }

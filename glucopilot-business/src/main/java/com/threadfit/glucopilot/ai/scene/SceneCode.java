@@ -75,7 +75,21 @@ public enum SceneCode {
      * （yaml {@code json: true} → {@code response_format=json_object}）；温度取 0（要忠实，不要润色）；
      * 不需要工具、不需要视觉。
      */
-    TRANSLATION("translation", false, "中英翻译");
+    TRANSLATION("translation", false, "中英翻译"),
+
+    /**
+     * 问诊结果总结（病例分析）。
+     * <p>
+     * 单列场景的理由与 {@link #MODERATION}、{@link #TRANSLATION} 一致：产物是**结构化 JSON**
+     * （主诉/评估摘要/用药调整/生活方式建议/复诊/风险信号），不是直接给用户看的话；它需要自己的
+     * 提示词（后台可改可回滚）、自己的模型（可绑更便宜的）、自己的温度（要忠实复述医生报告，不要发挥），
+     * 且不该带工具（总结时去调工具 = 让模型自己查数据，破坏「只压缩医生已写内容」的语义）。
+     * <p>
+     * 触发时机：医生提交报告（{@code consultation_request.status} 变为 REPORT_READY）后异步生成；
+     * 产物落 {@code consultation_summary}（一个问诊一条），提示词版本随行落库（{@code ai_prompt_ver}），
+     * 以便回答「当时用哪版提示词总结的」。安全上必须守住：只复述医生报告，不新增诊断/用药/建议。
+     */
+    CONSULT_SUMMARY("consult-summary", false, "问诊结果总结");
 
     private final String configKey;
     /** 是否需要视觉（多模态）模型：true 的场景在视觉 provider 接入前不可用。 */

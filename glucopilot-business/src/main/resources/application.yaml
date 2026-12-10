@@ -573,6 +573,19 @@ ai:
       thinking: false
       json: true
 
+    # 问诊结果总结（病例分析）：医生提交报告后异步把「问诊单 + 报告 + 同期血糖/用药」压成结构化摘要。
+    # json: 产物是固定键集合的 JSON 对象（主诉/评估/用药调整/生活方式/复诊/风险/正文），不开会带回 ```json 围栏。
+    # temperature 取 0.3：要忠实复述医生报告，但允许把「评估 + 下一步」串成通俗正文时略微组织语言（不能到"发挥"的程度）。
+    # 提示词同样禁止花括号/方括号（正文在 ai_prompt_template 的 CONSULT_SUMMARY 场景，V137 播种）。
+    consult-summary:
+      prompt: prompts/consult-summary/system.md
+      version: v1
+      temperature: 0.3
+      # 8 个字段 + 300 字正文，900 给足中文标点与 JSON 转义余量
+      max-tokens: 900
+      thinking: false
+      json: true
+
 
 glucopilot:
   mail:

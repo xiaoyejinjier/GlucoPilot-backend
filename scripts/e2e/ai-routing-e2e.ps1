@@ -54,10 +54,10 @@ function Put-Scene([string]$sceneCode, $Body, [string]$Tag) {
 }
 
 Write-Host ""
-Write-Host "A) 运行时诊断接口：7 个场景各有归属" -ForegroundColor Cyan
+Write-Host "A) 运行时诊断接口：9 个场景各有归属" -ForegroundColor Cyan
 $st = Get-Status
 Check "状态接口返回成功" ($st.code -eq 0) "code=$($st.code)"
-Check "覆盖全部 7 个场景" (@($st.data.scenes).Count -eq 7) "count=$(@($st.data.scenes).Count)"
+Check "覆盖全部 9 个场景" (@($st.data.scenes).Count -eq 9) "count=$(@($st.data.scenes).Count)"
 $chat = Scene-Status $st "CHAT"
 Check "CHAT 走后台默认（不是 yaml 兜底）" ($chat.source -eq "default") "source=$($chat.source) model=$($chat.modelCode)"
 Check "文本默认来自 DB" ($st.data.textDefault.source -eq "db") "source=$($st.data.textDefault.source) model=$($st.data.textDefault.modelCode)"

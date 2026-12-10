@@ -1,5 +1,13 @@
 # API 契约
 
+## 2026-12-10 体征 trends 支持自然周区间（按日聚合）
+
+- 扩展只读 `GET /api/v1/vitals/trends`：保留 `date` + 可选 `deviceId`；新增可选成对 `startDate`/`endDate`（`yyyy-MM-dd`）。
+- 互斥：要么传 `date`（单日日内点），要么成对传 `startDate`+`endDate`；二者不可混用。区间含首尾最多 7 天、`startDate ≤ endDate`、不可晚于今天；非法参数 `40000`。
+- 单日行为不变：日内真实点、每指标主源设备、最多 240 点等距抽样、不插值不补零。
+- 区间模式：按日聚合，每指标每天最多 1 点；当日在主源设备上取「主源优先，否则最新」有效值；血压带 `secondaryValue`；睡眠仍为小时；`recordedAt` 为当日 `00:00:00`；无样本日不产出点。
+- 响应在原 `{ date, selectedDeviceId, metrics }` 上增加可空 `startDate`/`endDate`；单日时 `startDate`/`endDate` 可空或等于 `date`；区间时 `date` 等于 `endDate`。设备归属与空点集规则同单日。无数据库迁移。
+
 ## 2026-12-10 举报处理与文章下架联动确认
 
 - POST `/admin/v1/community/reports/{id}/resolve`选择`HIDE_ARTICLE`时，同一事务将目标cms_news标为下架，并将对应社区投稿状态置为HIDDEN，再保存举报结论、处理说明及操作记录；官方文章与社区投稿均支持，无需额外调用文章下架接口。

@@ -13,11 +13,17 @@ public final class VitalDtos {
     private VitalDtos() {
     }
 
-    /** 当天指标曲线，供记录页轮播；每项只使用一台设备的真实测量点。 */
-    public record TrendResponse(LocalDate date, String selectedDeviceId, List<MetricTrend> metrics) {
+    /** 单日或周区间趋势；区间时 startDate/endDate 有值，date 等于 endDate。 */
+    public record TrendResponse(
+            LocalDate date,
+            LocalDate startDate,
+            LocalDate endDate,
+            String selectedDeviceId,
+            List<MetricTrend> metrics
+    ) {
     }
 
-    /** 指标单位、数据源与时间点；sampleCount为抽样前数量，points最多240项。 */
+    /** 指标单位、数据源与时间点；sampleCount为抽样/聚合前数量，单日points最多240项。 */
     public record MetricTrend(String metricType, String unit, String deviceId, String deviceName,
                               int sampleCount, List<TrendPoint> points) {
     }

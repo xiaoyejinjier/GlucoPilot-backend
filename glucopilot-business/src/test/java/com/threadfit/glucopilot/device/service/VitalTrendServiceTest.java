@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.*;
 
-/** 使用真实Mapper XML和隔离H2验证用户/日期隔离、设备主源及抽样，不连接业务库。 */
+/** 使用真实Mapper XML和隔离H2验证用户/日期隔离、设备主源、周聚合及抽样，不连接业务库。 */
 class VitalTrendServiceTest {
     private static final long USER = 7L;
     private static final long DEVICE = 9007199254740993L;
@@ -91,6 +91,9 @@ class VitalTrendServiceTest {
         assertThrows(BizException.class, () -> service.trends(USER, null, null));
         assertThrows(BizException.class, () -> service.trends(USER, LocalDate.now().plusDays(1), null));
         assertThrows(BizException.class, () -> service.trends(USER, date, -1L));
+        assertThrows(BizException.class, () -> service.trends(USER, date, date.minusDays(1), date, null));
+        assertThrows(BizException.class, () -> service.trends(USER, null, date, null, null));
+        assertThrows(BizException.class, () -> service.trends(USER, null, date.minusDays(7), date, null));
     }
 
     @Test
@@ -116,6 +119,26 @@ class VitalTrendServiceTest {
         assertEquals(240, metric.points().size());
         assertEquals(date.atStartOfDay(), metric.points().getFirst().recordedAt());
         assertEquals(date.atStartOfDay().plusSeconds(30000), metric.points().getLast().recordedAt());
+    }
+
+    @Test
+    void rangeQueryAggregatesOnePointPerDayWithoutPaddingMissingDays() {
+        LocalDate start = date.minusDays(3);
+        LocalDate end = date;
+        insert(USER, DEVICE, "HR", 70, null, 1, start.atTime(8, 0));
+        insert(USER, DEVICE, "HR", 71, null, 0, start.atTime(18, 0));
+        insert(USER, DEVICE, "HR", 80, null, 1, end.atTime(9, 0));
+        insert(USER, DEVICE, "HR", 82, null, 0, end.atTime(20, 0));
+        var response = service.trends(USER, null, start, end, null);
+        assertEquals(start, response.startDate());
+        assertEquals(end, response.endDate());
+        assertEquals(end, response.date());
+        var hr = metric(response, "HR");
+        assertEquals(2, hr.points().size());
+        assertEquals(start.atStartOfDay(), hr.points().getFirst().recordedAt());
+        assertEquals(71, hr.points().getFirst().value().intValue());
+        assertEquals(end.atStartOfDay(), hr.points().getLast().recordedAt());
+        assertEquals(82, hr.points().getLast().value().intValue());
     }
 
     private long insert(long user, long device, String type, int value, Integer secondary, int primary, LocalDateTime at) {

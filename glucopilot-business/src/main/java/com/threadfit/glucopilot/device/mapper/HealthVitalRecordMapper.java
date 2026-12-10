@@ -12,10 +12,11 @@ import java.util.List;
 @Mapper
 public interface HealthVitalRecordMapper extends BaseMapper<HealthVitalRecord> {
 
-    /** 按用户、业务日期及时间边界查询曲线原始点，设备为空时查询本人所有设备。 */
+    /** 按用户与业务日期闭区间查询曲线原始点；设备为空时查询本人所有设备。 */
     List<HealthVitalRecord> selectTrendSamples(
             @Param("userId") Long userId,
-            @Param("date") LocalDate date,
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate,
             @Param("start") LocalDateTime start,
             @Param("end") LocalDateTime end,
             @Param("deviceId") Long deviceId

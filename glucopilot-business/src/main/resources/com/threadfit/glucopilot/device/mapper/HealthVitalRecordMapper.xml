@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.threadfit.glucopilot.device.mapper.HealthVitalRecordMapper">
-    <!-- 曲线只读本人、当天、未删除的实际记录，避免跨用户或跨天混入数据。 -->
+    <!-- 曲线只读本人、日期窗口、未删除的实际记录；单日与周区间共用，避免跨用户混入。 -->
     <select id="selectTrendSamples" resultType="com.threadfit.glucopilot.device.entity.HealthVitalRecord">
-        SELECT id, device_id, metric_type, recorded_at, is_primary,
+        SELECT id, device_id, metric_type, record_date, recorded_at, is_primary,
                systolic, diastolic, hr_bpm, spo2_pct, weight_kg, sleep_total_min
         FROM health_vital_record
         WHERE user_id = #{userId}
-          AND record_date = #{date}
+          AND record_date &gt;= #{startDate}
+          AND record_date &lt;= #{endDate}
           AND recorded_at &gt;= #{start}
           AND recorded_at &lt; #{end}
           AND is_deleted = 0

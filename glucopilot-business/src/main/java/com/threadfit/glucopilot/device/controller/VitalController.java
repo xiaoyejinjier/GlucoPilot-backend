@@ -23,12 +23,15 @@ public class VitalController {
     private final VitalQueryService vitalQueryService;
     private final VitalTrendService vitalTrendService;
 
-    /** 当前用户的当天指标曲线；设备归属和数据源选择交由服务层校验。 */
+    /** 单日日内点，或 startDate/endDate 区间按日聚合（最多 7 天）。 */
     @GetMapping("/trends")
     public ApiResponse<VitalDtos.TrendResponse> trends(
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
             @RequestParam(required = false) Long deviceId) {
-        return ApiResponse.ok(vitalTrendService.trends(RequestContext.requireUserId(), date, deviceId));
+        return ApiResponse.ok(vitalTrendService.trends(
+                RequestContext.requireUserId(), date, startDate, endDate, deviceId));
     }
 
     @GetMapping("/summary")

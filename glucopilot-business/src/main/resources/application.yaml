@@ -259,8 +259,11 @@ ai:
   # 连不上 Redis 时不会整体报错：degrade-on-redis-error=true 会退回进程内实现并打 WARN
   # （代价是退化成单实例语义，但绝不把"Redis 抖动"升级成"用户发不了消息"）。
   #
-  # ⚠️ 改速率阈值必须删对应的 Redis 键：RRateLimiter.trySetRate 只在键不存在时生效，
-  #    把 chat-per-minute 从 20 调到 30 之后老键仍按 20 走。相关键：ai:rate:*、ai:quota:*。
+  # 改阈值之后什么时候生效（相关键：ai:round:*、ai:stream:*、ai:rate:*、ai:quota:*）：
+  #   - 下发与调用已分离：每个 key 每个进程只下发一次配置，并在这一次上比对漂移；
+  #   - 扩容/放速率：重启后首次用到该 key 时会 addPermits / setRate 自动追上配置；
+  #   - 缩容/降速率：已发出的许可收不回来，只能人工删对应的 key（会看到一条 WARN 指明哪个 key）；
+  #   - RRateLimiter.setRate 只改配置、不补回已消耗的令牌（redisson#5900），想立刻生效就删键。
   concurrency:
     backend: redisson
     degrade-on-redis-error: true
@@ -428,8 +431,8 @@ ai:
     # 「能不能合成」与「要不要自动念」是两件事，不要混在一处。
     tts:
       enabled: ${AI_SPEECH_TTS_ENABLED:true}
-      model: ${AI_SPEECH_TTS_MODEL:qwen3-tts-flash}
-      voice: ${AI_SPEECH_TTS_VOICE:Cherry}
+      model: ${AI_SPEECH_TTS_MODEL:qwen-audio-3.1-tts-flash}
+      voice: ${AI_SPEECH_TTS_VOICE:longanhuan_v3.1}
       format: mp3
       # 单次合成上限：超了按句截断，不报错（见 SpeechTextSanitizer）
       max-chars: 600

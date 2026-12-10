@@ -15,6 +15,9 @@ import com.threadfit.glucopilot.food.dto.AdminFoodDtos;
 import com.threadfit.glucopilot.food.mapper.FoodCatalogCacheVersionMapper;
 import com.threadfit.glucopilot.food.mapper.FoodCategoryMapper;
 import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
+import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagMapper;
+import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,6 +93,17 @@ class FoodCatalogCacheIntegrationTest {
                         + " DECIMAL(10,2),gi_value DECIMAL(10,2),image_url"
                         + " VARCHAR(255),shelf_status INT,nutrition_source VARCHAR(32),source_model"
                         + " VARCHAR(64),source_media_id BIGINT)");
+        // 标签字典与食物↔标签关联：AdminFoodService 保存/删除食物时都要读它们（V128）
+        jdbc.execute(
+                "CREATE TABLE food_tag ("
+                        + audit
+                        + ",tag_code VARCHAR(32),tag_name VARCHAR(32),tag_group VARCHAR(16),direction"
+                        + " VARCHAR(8),priority INT DEFAULT 100,copy_tpl VARCHAR(255),is_enabled INT"
+                        + " DEFAULT 1)");
+        jdbc.execute(
+                "CREATE TABLE food_tag_rel ("
+                        + audit
+                        + ",food_id BIGINT,tag_code VARCHAR(32),source VARCHAR(8),confidence_level INT)");
         var migration =
                 new ResourceDatabasePopulator(
                         new ClassPathResource("db/migration/V52__food_catalog_cache_version.sql"));
@@ -109,6 +123,8 @@ class FoodCatalogCacheIntegrationTest {
         config.addMapper(FoodCategoryMapper.class);
         config.addMapper(FoodNutritionMapper.class);
         config.addMapper(FoodCatalogCacheVersionMapper.class);
+        config.addMapper(FoodTagMapper.class);
+        config.addMapper(FoodTagRelMapper.class);
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(dataSource);
         factory.setConfiguration(config);
@@ -136,6 +152,13 @@ class FoodCatalogCacheIntegrationTest {
         context.registerBean(
                 FoodNutritionMapper.class, () -> sessions.getMapper(FoodNutritionMapper.class));
         context.registerBean(FoodCatalogCacheVersionMapper.class, () -> versions);
+        context.registerBean(
+                FoodTagMapper.class, () -> sessions.getMapper(FoodTagMapper.class));
+        context.registerBean(
+                FoodTagRelMapper.class, () -> sessions.getMapper(FoodTagRelMapper.class));
+        context.registerBean(
+                FoodTagCatalog.class,
+                () -> new FoodTagCatalog(sessions.getMapper(FoodTagMapper.class)));
         context.registerBean(StringRedisTemplate.class, () -> redis);
         context.registerBean(JsonUtils.class, () -> new JsonUtils(new ObjectMapper()));
         context.registerBean(FoodCatalogCacheProperties.class, FoodCatalogCacheProperties::new);

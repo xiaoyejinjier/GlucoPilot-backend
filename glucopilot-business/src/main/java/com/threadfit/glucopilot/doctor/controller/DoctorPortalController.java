@@ -48,6 +48,15 @@ public class DoctorPortalController {
         return ok(consultations.detail(doctors.doctorId(RequestContext.requireOpsId()), id));
     }
 
+    /** 问诊结果 AI 摘要（病例分析）：接诊医生可读，与详情同一套权限。 */
+    @GetMapping("/consultations/{id}/summary")
+    @PreAuthorize(
+            "@ss.hasRole('doctor') and"
+                    + " @ss.hasAnyPermi('doctor:workbench:view,doctor:consultation:manage')")
+    public ResponseEntity<ApiResponse<SummaryView>> summary(@PathVariable @Positive long id) {
+        return ok(consultations.summary(doctors.doctorId(RequestContext.requireOpsId()), id));
+    }
+
     @PostMapping("/consultations/{id}/claim")
     @PreAuthorize("@ss.hasRole('doctor') and @ss.hasPermi('doctor:consultation:manage')")
     public ResponseEntity<ApiResponse<CaseView>> claim(@PathVariable @Positive long id) {

@@ -66,6 +66,12 @@ public class ConsultationController {
         return ok(service.detail(RequestContext.requireUserId(), id));
     }
 
+    /** 问诊结果 AI 摘要（病例分析）：本人可读；医生端走 /admin/v1/doctor/consultations/{id}/summary。 */
+    @GetMapping("/consultations/{id}/summary")
+    public ResponseEntity<ApiResponse<SummaryView>> summary(@PathVariable @Positive long id) {
+        return ok(service.summary(RequestContext.requireUserId(), id));
+    }
+
     @PostMapping("/consultations")
     public ResponseEntity<ApiResponse<CaseView>> publish(
             @Valid @RequestBody PublishRequest request) {

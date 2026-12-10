@@ -7,8 +7,10 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.threadfit.glucopilot.common.api.PageQuery;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.common.util.JsonUtils;
 import com.threadfit.glucopilot.consultation.dto.ConsultationDtos.*;
 import com.threadfit.glucopilot.consultation.mapper.ConsultationMapper;
+import com.threadfit.glucopilot.consultation.mapper.ConsultationSummaryMapper;
 import com.threadfit.glucopilot.consultation.service.ConsultationService;
 import com.threadfit.glucopilot.payment.config.AlipaySandboxProperties;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
@@ -67,6 +69,7 @@ class ConsultationWorkflowTest {
             config.setEnvironment(
                     new Environment("test", new SpringManagedTransactionFactory(), ds));
             config.addMapper(ConsultationMapper.class);
+            config.addMapper(ConsultationSummaryMapper.class);
             config.addMapper(com.threadfit.glucopilot.consultation.mapper.ConsultationConversationMapper.class);
             config.addMapper(SandboxPaymentMapper.class);
             config.addMapper(
@@ -89,8 +92,10 @@ class ConsultationWorkflowTest {
                 ConsultationMapper m,
                 SandboxPaymentMapper w,
                 ConsultSummaryPort summaryPort,
-                ConsultSummaryJobs summaryJobs) {
-            return new ConsultationService(m, w, summaryPort, summaryJobs);
+                ConsultSummaryJobs summaryJobs,
+                ConsultationSummaryMapper summaryMapper,
+                JsonUtils jsonUtils) {
+            return new ConsultationService(m, w, summaryPort, summaryJobs, summaryMapper, jsonUtils);
         }
 
         @Bean
@@ -101,6 +106,16 @@ class ConsultationWorkflowTest {
         @Bean
         ConsultSummaryJobs summaryJobs() {
             return mock(ConsultSummaryJobs.class);
+        }
+
+        @Bean
+        ConsultationSummaryMapper summaryMapper(SqlSessionFactory f) {
+            return new SqlSessionTemplate(f).getMapper(ConsultationSummaryMapper.class);
+        }
+
+        @Bean
+        JsonUtils jsonUtils() {
+            return new JsonUtils(new tools.jackson.databind.ObjectMapper());
         }
 
         @Bean

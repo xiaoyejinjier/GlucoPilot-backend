@@ -2,12 +2,14 @@ package com.threadfit.glucopilot.consultation.service;
 
 import com.threadfit.glucopilot.common.api.*;
 import com.threadfit.glucopilot.common.exception.BizException;
+import com.threadfit.glucopilot.common.util.JsonUtils;
 import com.threadfit.glucopilot.ai.business.consultsum.ConsultSummaryPort;
 import com.threadfit.glucopilot.ai.business.consultsum.mq.ConsultSummaryJobs;
 import com.threadfit.glucopilot.consultation.dto.ConsultationConversationDtos.*;
 import com.threadfit.glucopilot.consultation.dto.ConsultationDtos.*;
 import com.threadfit.glucopilot.consultation.entity.*;
 import com.threadfit.glucopilot.consultation.mapper.ConsultationMapper;
+import com.threadfit.glucopilot.consultation.mapper.ConsultationSummaryMapper;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -29,6 +31,8 @@ public class ConsultationService {
     private final SandboxPaymentMapper wallets;
     private final ConsultSummaryPort summaryPort;
     private final ConsultSummaryJobs summaryJobs;
+    private final ConsultationSummaryMapper summaryMapper;
+    private final JsonUtils jsonUtils;
 
     /** 返回当前问诊能力及费用配置，金额单位为分。 */
     public Capabilities capabilities() {
@@ -545,6 +549,111 @@ public class ConsultationService {
         }
         ensureSummaryQueued(report.getConsultationId());
         return reportView(viewer, row, mapper.doctor(viewer), report);
+    }
+
+    /**
+     * 读取问诊结果的 AI 摘要（病例分析）。可见范围＝本人 + 接诊医生，其余一律 404（不泄露存在性）。
+     *
+     * <p>还没有摘要行时返回 {@code status=PENDING} 的占位（前端据此显示「生成中」）；
+     * FAILED 时只回状态与失败原因，内容字段为空；READY 时才解析并回全部结构化字段。
+     * 这里不触发补投——补投只在「打开详情/报告」这类主动动作里做，读摘要本身不产生副作用。</p>
+     */
+    public SummaryView summary(long viewer, long id) {
+        var row = mapper.find(id);
+        if (row == null) {
+            throw missing();
+        }
+        boolean patient = row.getPatientId() == viewer;
+        boolean assigned =
+                Objects.equals(row.getDoctorUserId(), viewer) && approved(mapper.doctor(viewer));
+        if (!patient && !assigned) {
+            throw missing();
+        }
+        var summary = summaryMapper.selectByConsultationId(id);
+        if (summary == null) {
+            return new SummaryView(
+                    id, "PENDING", null, null, null,
+                    List.of(), List.of(), null, List.of(), Map.of(),
+                    null, null, null, null);
+        }
+        if (!"READY".equals(summary.getStatus())) {
+            return new SummaryView(
+                    id, summary.getStatus(), summary.getFailureReason(), null, null,
+                    List.of(), List.of(), null, List.of(), Map.of(),
+                    null, null, null, summary.getUpdatedAt());
+        }
+        return new SummaryView(
+                id,
+                "READY",
+                null,
+                summary.getChiefComplaint(),
+                summary.getAssessmentDigest(),
+                medicationActions(summary.getMedicationActionsJson()),
+                lifestyleActions(summary.getLifestyleActionsJson()),
+                summary.getFollowUp(),
+                redFlags(summary.getRedFlagsJson()),
+                dataSnapshot(summary.getDataSnapshotJson()),
+                summary.getSummaryText(),
+                summary.getAiModel(),
+                summary.getAiPromptVer(),
+                summary.getUpdatedAt());
+    }
+
+    /** 用药调整 JSON 解析成强类型列表；解析失败降级为空列表（摘要展示不能把详情接口拖垮）。 */
+    private List<MedicationAction> medicationActions(String json) {
+        if (json == null || json.isBlank() || "[]".equals(json.strip())) {
+            return List.of();
+        }
+        try {
+            MedicationAction[] arr = jsonUtils.fromJson(json, MedicationAction[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (RuntimeException e) {
+            log.warn("问诊摘要用药调整 JSON 解析失败，按空列表展示：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 生活方式建议 JSON 解析；解析失败降级为空列表。 */
+    private List<LifestyleAction> lifestyleActions(String json) {
+        if (json == null || json.isBlank() || "[]".equals(json.strip())) {
+            return List.of();
+        }
+        try {
+            LifestyleAction[] arr = jsonUtils.fromJson(json, LifestyleAction[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (RuntimeException e) {
+            log.warn("问诊摘要生活方式建议 JSON 解析失败，按空列表展示：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 警惕信号 JSON 解析成字符串列表；解析失败降级为空列表。 */
+    private List<String> redFlags(String json) {
+        if (json == null || json.isBlank() || "[]".equals(json.strip())) {
+            return List.of();
+        }
+        try {
+            String[] arr = jsonUtils.fromJson(json, String[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (RuntimeException e) {
+            log.warn("问诊摘要警惕信号 JSON 解析失败，按空列表展示：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 健康数据快照解析成 Map；'{}' 或无值返回空 Map。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> dataSnapshot(String json) {
+        if (json == null || json.isBlank() || "{}".equals(json.strip())) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> map = jsonUtils.fromJson(json, Map.class);
+            return map == null ? Map.of() : map;
+        } catch (RuntimeException e) {
+            log.warn("问诊摘要健康数据快照 JSON 解析失败，按空展示：{}", e.getMessage());
+            return Map.of();
+        }
     }
 
     @Transactional

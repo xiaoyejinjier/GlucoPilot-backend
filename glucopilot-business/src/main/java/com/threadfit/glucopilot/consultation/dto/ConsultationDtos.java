@@ -4,6 +4,7 @@ import jakarta.validation.constraints.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 /** 问诊契约：医生审核、接诊、出单和沙箱钱包支付，不接受客户端决定收款方或金额。 */
 public final class ConsultationDtos {
@@ -125,4 +126,33 @@ public final class ConsultationDtos {
             long version,
             boolean canEdit,
             boolean canDelete) {}
+
+    /**
+     * 问诊结果 AI 摘要的展示契约（病例分析）：本人与接诊医生可读。
+     *
+     * <p>JSON 数组字段（用药调整/生活方式建议/警惕信号）在服务层解析成强类型列表；
+     * {@code dataSnapshot} 是生成时所聚合的同期健康数据快照（血糖/用药/档案），
+     * 解析成 Map 供前端直接渲染，不再要求前端二次 JSON.parse。</p>
+     */
+    public record SummaryView(
+            Long consultationId,
+            String status,
+            String failureReason,
+            String chiefComplaint,
+            String assessmentDigest,
+            List<MedicationAction> medicationActions,
+            List<LifestyleAction> lifestyleActions,
+            String followUp,
+            List<String> redFlags,
+            Map<String, Object> dataSnapshot,
+            String summaryText,
+            String aiModel,
+            String aiPromptVer,
+            LocalDateTime updatedAt) {}
+
+    /** 用药调整条目（对应 consultation_summary.medication_actions_json 的单个元素）。 */
+    public record MedicationAction(String action, String drug, String note) {}
+
+    /** 生活方式建议条目（对应 consultation_summary.lifestyle_actions_json 的单个元素）。 */
+    public record LifestyleAction(String action, String note) {}
 }

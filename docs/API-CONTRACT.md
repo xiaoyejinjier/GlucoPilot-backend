@@ -1,5 +1,14 @@
 # API 契约
 
+## 2026-12-10 设备历史清除与解绑可选删史
+
+- 新增 `POST /api/v1/devices/{id}/history/clear`（C 端登录）：仅本人当前绑定设备；事务内软删该用户+设备下的 `health_vital_record`、`device_sync_vital_sample`、`device_sync_sample`、`device_sync_log`；并软删可归因的九时段设备血糖：`glucose_record` 中 `source_type=设备(3)` 且 `(record_date, node_code)` 出现在该设备 `device_sync_sample`（先查样本 keys 再删主表）；**不修改** 手填/OCR 九时段与饮食等；不解绑、不删设备档案。返回 `{ vitalDeleted, vitalSampleDeleted, glucoseSampleDeleted, syncLogDeleted, glucoseRecordDeleted }`（非负整数）。他人/已解绑设备业务拒绝或 404。
+- 扩展 `POST /api/v1/devices/{id}/unbind`：可选 JSON `{ deleteHistory?: boolean }`（缺省/空体=`false`）。`true` 时同事务先执行与 clear 相同的删史，再撤销该设备云授权，最后清空 `user_id`；`false` 时也撤销云授权后解绑。仍仅本人、条件 UPDATE 防并发；档案保留。无库迁移。
+
+## 2026-12-10 删史同步清除可归因九时段设备血糖
+
+- 上条 clear / `unbind(deleteHistory=true)` 补齐：在软删 sync 样本前，按该设备样本的 `(recorded_at 日期, node_code)` 去重集合，软删匹配的设备源 `glucose_record`；手填/OCR 保留。响应增加 `glucoseRecordDeleted`。软删须写齐 `is_deleted/deleted_at/deleted_by`。
+
 ## 2026-12-10 体征 trends 支持自然周区间（按日聚合）
 
 - 扩展只读 `GET /api/v1/vitals/trends`：保留 `date` + 可选 `deviceId`；新增可选成对 `startDate`/`endDate`（`yyyy-MM-dd`）。
@@ -1239,7 +1248,8 @@ AI 识别食品优先使用用户上传的餐食实拍图作为管理端预览�
 | --- | --- | --- |
 | GET /api/v1/devices | C 端登录 | 当前用户已绑定设备列表（含禁用项，前端按 status 展示） |
 | POST /api/v1/devices/bind | C 端登录 | 自助绑定：SN 空闲则新建并归属当前用户；已有空闲档案可认领；已被他人占用则冲突。建议写操作带 X-Idempotency-Key |
-| POST /api/v1/devices/{id}/unbind | C 端登录 | 解绑：清空 user_id，保留档案；仅本人可操作 |
+| POST /api/v1/devices/{id}/unbind | C 端登录 | 解绑：可选 body `{ deleteHistory? }`；清空 user_id，保留档案；撤销云授权；`deleteHistory=true` 时先软删该设备体征/同步史及可归因设备源九时段血糖；仅本人可操作 |
+| POST /api/v1/devices/{id}/history/clear | C 端登录 | 清除该设备可归因历史（体征、同步样本/流水、可归因设备源九时段血糖），不解绑；仅本人当前绑定设备 |
 | GET /api/v1/devices/{id}/sync-logs?limit=10 | C 端登录 | 本人设备近 N 次同步流水（默认 10，最大 50）；按时间倒序；他人设备 id 业务拒绝 |
 | GET /api/v1/devices/{id}/sync-logs/{logId}/samples | C 端登录 | 本人某次同步的血糖样本快照（只读）；校验设备与流水归属本人；返回 { syncedAt, sampleCount, points:[{ recordedAt, nodeCode, glucoseValue }] } 按 recordedAt 升序；旧流水无快照时 points 为空数组 |
 

@@ -153,6 +153,24 @@ public final class DeviceDtos {
         private String deviceModel;
     }
 
+    /** 解绑可选删史；缺省 deleteHistory=false。 */
+    @Data
+    public static class UnbindRequest {
+        private Boolean deleteHistory;
+    }
+
+    /** 清除设备可归因历史的删除计数（含可归因设备源九时段血糖）。 */
+    @Data
+    @Builder
+    public static class HistoryClearResponse {
+        private int vitalDeleted;
+        private int vitalSampleDeleted;
+        private int glucoseSampleDeleted;
+        private int syncLogDeleted;
+        /** 软删的设备源 glucose_record 条数。 */
+        private int glucoseRecordDeleted;
+    }
+
     /** 设备同步流水（近 N 次）。 */
     @Data
     @Builder

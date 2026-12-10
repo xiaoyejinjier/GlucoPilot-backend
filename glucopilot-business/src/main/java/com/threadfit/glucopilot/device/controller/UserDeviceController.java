@@ -38,9 +38,17 @@ public class UserDeviceController {
     }
 
     @PostMapping("/{id:\\d+}/unbind")
-    public ApiResponse<Void> unbind(@PathVariable Long id) {
-        userDeviceService.unbind(RequestContext.requireUserId(), id);
-        return ApiResponse.ok();
+    public ApiResponse<DeviceDtos.HistoryClearResponse> unbind(
+            @PathVariable Long id,
+            @RequestBody(required = false) DeviceDtos.UnbindRequest request) {
+        boolean deleteHistory = request != null && Boolean.TRUE.equals(request.getDeleteHistory());
+        return ApiResponse.ok(userDeviceService.unbind(RequestContext.requireUserId(), id, deleteHistory));
+    }
+
+    /** 清除该设备可归因历史（体征/同步样本与流水），不解绑。 */
+    @PostMapping("/{id:\\d+}/history/clear")
+    public ApiResponse<DeviceDtos.HistoryClearResponse> clearHistory(@PathVariable Long id) {
+        return ApiResponse.ok(userDeviceService.clearHistory(RequestContext.requireUserId(), id));
     }
 
     /** 本人设备近 N 次同步流水（默认 10，最大 50）。 */

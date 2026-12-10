@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.device.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.threadfit.glucopilot.common.api.ErrorCode;
+import com.threadfit.glucopilot.common.context.RequestContext;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.device.adapter.support.DeviceCategories;
 import com.threadfit.glucopilot.device.adapter.support.DeviceCategoryHints;
@@ -13,17 +14,25 @@ import com.threadfit.glucopilot.device.dto.DeviceDtos;
 import com.threadfit.glucopilot.device.entity.DeviceSyncLog;
 import com.threadfit.glucopilot.device.entity.DeviceSyncSample;
 import com.threadfit.glucopilot.device.entity.DeviceSyncVitalSample;
+import com.threadfit.glucopilot.device.entity.HealthVitalRecord;
 import com.threadfit.glucopilot.device.entity.UserDevice;
+import com.threadfit.glucopilot.common.enums.CodeEnum;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncLogMapper;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncSampleMapper;
 import com.threadfit.glucopilot.device.mapper.DeviceSyncVitalSampleMapper;
+import com.threadfit.glucopilot.device.mapper.HealthVitalRecordMapper;
 import com.threadfit.glucopilot.device.mapper.UserDeviceMapper;
+import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
+import com.threadfit.glucopilot.glucose.mapper.GlucoseRecordMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.dao.DuplicateKeyException;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -33,7 +42,7 @@ import java.util.Set;
  * <p>核心约定：</p>
  * <ul>
  *   <li>唯一识别设备靠 {@code deviceSn}，适配器路由靠 {@code provider}；</li>
- *   <li>解绑只清空 {@code user_id}（保留档案），不物理删除记录；</li>
+ *   <li>解绑清空 {@code user_id}（保留档案），并撤销云授权；可选软删该设备可归因历史；</li>
  *   <li>绑定采用「先查后写 + 唯一键兜底」的方式处理并发。</li>
  * </ul>
  */
@@ -51,6 +60,10 @@ public class UserDeviceService {
     private final DeviceSyncSampleMapper deviceSyncSampleMapper;
 
     private final DeviceSyncVitalSampleMapper deviceSyncVitalSampleMapper;
+
+    private final HealthVitalRecordMapper healthVitalRecordMapper;
+
+    private final GlucoseRecordMapper glucoseRecordMapper;
 
     private final DeviceCloudCredentialService deviceCloudCredentialService;
 
@@ -175,31 +188,133 @@ public class UserDeviceService {
     }
 
     /**
-     * 解绑设备：仅清空归属，不删除档案。
-     *
-     * <p>先校验存在性与归属，再用带条件的 UPDATE 做「乐观并发控制」：
-     * 更新行数不为 1 说明归属在期间被改动，提示刷新重试。</p>
-     *
-     * @param userId   当前用户 ID
-     * @param deviceId 设备 ID
+     * 清除本人某设备可归因历史（体征与同步样本/流水），不解绑、不改九时段主表。
      */
-    public void unbind(Long userId, Long deviceId) {
-        UserDevice row = userDeviceMapper.selectById(deviceId);
-        if (row == null) {
-            throw new BizException(ErrorCode.NOT_FOUND, "设备不存在");
-        }
-        // 只能解绑本人设备
-        if (row.getUserId() == null || !row.getUserId().equals(userId)) {
-            throw new BizException(ErrorCode.BIZ_REJECTED, "只能解绑本人设备");
-        }
-        // 条件更新：仍属于本人时才置空 user_id，同时记录更新人与时间
+    @Transactional
+    public DeviceDtos.HistoryClearResponse clearHistory(Long userId, Long deviceId) {
+        requireOwnedDevice(userId, deviceId);
+        return softDeleteDeviceHistory(userId, deviceId);
+    }
+
+    /**
+     * 解绑设备：撤销云授权、可选删史，再清空归属；不删除档案。
+     */
+    @Transactional
+    public DeviceDtos.HistoryClearResponse unbind(Long userId, Long deviceId, boolean deleteHistory) {
+        requireOwnedDevice(userId, deviceId);
+        DeviceDtos.HistoryClearResponse cleared = deleteHistory
+                ? softDeleteDeviceHistory(userId, deviceId)
+                : DeviceDtos.HistoryClearResponse.builder()
+                        .vitalDeleted(0).vitalSampleDeleted(0).glucoseSampleDeleted(0).syncLogDeleted(0)
+                        .glucoseRecordDeleted(0)
+                        .build();
+        deviceCloudCredentialService.revokeByDevice(userId, deviceId);
         int changed = userDeviceMapper.update(null, new LambdaUpdateWrapper<UserDevice>()
                 .eq(UserDevice::getId, deviceId).eq(UserDevice::getUserId, userId)
                 .set(UserDevice::getUserId, null)
                 .set(UserDevice::getUpdatedBy, userId)
                 .set(UserDevice::getGmtModified, java.time.LocalDateTime.now()));
-        // 受影响行数不是 1：说明归属已变化（并发解绑/被他人认领），提示刷新
-        if (changed != 1) throw new BizException(ErrorCode.CONFLICT, "设备归属已变更，请刷新后重试");
+        if (changed != 1) {
+            throw new BizException(ErrorCode.CONFLICT, "设备归属已变更，请刷新后重试");
+        }
+        return cleared;
+    }
+
+    /** 兼容旧调用：不解绑删史。 */
+    public void unbind(Long userId, Long deviceId) {
+        unbind(userId, deviceId, false);
+    }
+
+    private UserDevice requireOwnedDevice(Long userId, Long deviceId) {
+        UserDevice row = userDeviceMapper.selectById(deviceId);
+        if (row == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
+        if (row.getUserId() == null || !row.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.BIZ_REJECTED, "只能操作本人设备");
+        }
+        return row;
+    }
+
+    /**
+     * 软删该用户+设备下的体征、同步史，以及可归因的设备源九时段血糖。
+     *
+     * <p>勿用 {@code mapper.delete}：{@code @TableLogic} 只写 {@code is_deleted}，
+     * 会触发生产库 {@code deleted_at}/{@code deleted_by} 一致性 CHECK。</p>
+     */
+    private DeviceDtos.HistoryClearResponse softDeleteDeviceHistory(Long userId, Long deviceId) {
+        LocalDateTime now = LocalDateTime.now();
+        long operator = RequestContext.operatorIdOrZero();
+        int glucoseRecordDeleted = softDeleteAttributedGlucoseRecords(userId, deviceId, now, operator);
+        int vitalDeleted = healthVitalRecordMapper.update(null, new LambdaUpdateWrapper<HealthVitalRecord>()
+                .eq(HealthVitalRecord::getUserId, userId)
+                .eq(HealthVitalRecord::getDeviceId, deviceId)
+                .set(HealthVitalRecord::getIsDeleted, 1)
+                .set(HealthVitalRecord::getDeletedAt, now)
+                .set(HealthVitalRecord::getDeletedBy, operator));
+        int vitalSampleDeleted = deviceSyncVitalSampleMapper.update(null, new LambdaUpdateWrapper<DeviceSyncVitalSample>()
+                .eq(DeviceSyncVitalSample::getUserId, userId)
+                .eq(DeviceSyncVitalSample::getDeviceId, deviceId)
+                .set(DeviceSyncVitalSample::getIsDeleted, 1)
+                .set(DeviceSyncVitalSample::getDeletedAt, now)
+                .set(DeviceSyncVitalSample::getDeletedBy, operator));
+        int glucoseSampleDeleted = deviceSyncSampleMapper.update(null, new LambdaUpdateWrapper<DeviceSyncSample>()
+                .eq(DeviceSyncSample::getUserId, userId)
+                .eq(DeviceSyncSample::getDeviceId, deviceId)
+                .set(DeviceSyncSample::getIsDeleted, 1)
+                .set(DeviceSyncSample::getDeletedAt, now)
+                .set(DeviceSyncSample::getDeletedBy, operator));
+        int syncLogDeleted = deviceSyncLogMapper.update(null, new LambdaUpdateWrapper<DeviceSyncLog>()
+                .eq(DeviceSyncLog::getUserId, userId)
+                .eq(DeviceSyncLog::getDeviceId, deviceId)
+                .set(DeviceSyncLog::getIsDeleted, 1)
+                .set(DeviceSyncLog::getDeletedAt, now)
+                .set(DeviceSyncLog::getDeletedBy, operator));
+        return DeviceDtos.HistoryClearResponse.builder()
+                .vitalDeleted(vitalDeleted)
+                .vitalSampleDeleted(vitalSampleDeleted)
+                .glucoseSampleDeleted(glucoseSampleDeleted)
+                .syncLogDeleted(syncLogDeleted)
+                .glucoseRecordDeleted(glucoseRecordDeleted)
+                .build();
+    }
+
+    /**
+     * 按本设备 sync 样本的 (recorded_at 日期, node_code) 软删设备源 glucose_record；手填/OCR 不动。
+     */
+    private int softDeleteAttributedGlucoseRecords(
+            Long userId, Long deviceId, LocalDateTime now, long operator) {
+        List<DeviceSyncSample> samples = deviceSyncSampleMapper.selectList(new LambdaQueryWrapper<DeviceSyncSample>()
+                .eq(DeviceSyncSample::getUserId, userId)
+                .eq(DeviceSyncSample::getDeviceId, deviceId)
+                .isNotNull(DeviceSyncSample::getRecordedAt)
+                .isNotNull(DeviceSyncSample::getNodeCode));
+        if (samples.isEmpty()) {
+            return 0;
+        }
+        Set<String> seen = new HashSet<>();
+        int deleted = 0;
+        int deviceSource = CodeEnum.GlucoseSourceType.DEVICE.getCode();
+        for (DeviceSyncSample sample : samples) {
+            LocalDate day = sample.getRecordedAt().toLocalDate();
+            String node = sample.getNodeCode().trim();
+            if (node.isEmpty()) {
+                continue;
+            }
+            String key = day + "|" + node;
+            if (!seen.add(key)) {
+                continue;
+            }
+            deleted += glucoseRecordMapper.update(null, new LambdaUpdateWrapper<GlucoseRecord>()
+                    .eq(GlucoseRecord::getUserId, userId)
+                    .eq(GlucoseRecord::getRecordDate, day)
+                    .eq(GlucoseRecord::getNodeCode, node)
+                    .eq(GlucoseRecord::getSourceType, deviceSource)
+                    .set(GlucoseRecord::getIsDeleted, 1)
+                    .set(GlucoseRecord::getDeletedAt, now)
+                    .set(GlucoseRecord::getDeletedBy, operator));
+        }
+        return deleted;
     }
 
     /**

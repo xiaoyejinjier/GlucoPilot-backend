@@ -1659,6 +1659,47 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 3. **单音色**：一条回答内不切换音色；语速是服务端全局 `rate`，用户不可调。
 4. **mp3 无精确时长**：`VBR` 下时长由前端估算（`字节数/16KBps`），不用于计费或审计。
 
+---
+
+## 20. Redis 并发原语：配置下发与调用分离
+
+`ai.support.lock` 下四个 Redisson 实现（租约、流、速率、计数）最初都把「配置服务端对象」这件
+事塞在业务热路径里：每次占用名额前 `trySetPermits`、每次取令牌前 `trySetRate`、每次自增后
+`expireAt`。这带来四类真问题，本节记录改法与取舍。
+
+### 20.1 改之前的问题
+
+| 现象 | 根因 | 后果 |
+| --- | --- | --- |
+| 计数键永不过期 | `INCRBY` 成功、`PEXPIREAT` 失败（网络抖动/进程退出）后，下次 `value != delta` 再也不会补 | 用户额度**永久**耗尽，只能人工删键 |
+| 额度永远是 1 | `PEXPIREAT` 收到过去时间戳时 Redis **立刻删键** | 时钟回拨或调用方算错次日零点 → 配额形同虚设 |
+| 改阈值不生效且无痕迹 | `trySetPermits`/`trySetRate` 只在键不存在时生效，键已存在时静默返回 false | 「20 调到 30」实际仍按 20 走，没人知道 |
+| 每请求多一次往返 | 配置下发写在热路径上 | 高并发下多出的 RTT 全落在用户等待里 |
+
+### 20.2 现在的分工
+
+| 组件 | 位置 | 职责 |
+| --- | --- | --- |
+| `ProvisionedKeys` | `ai/support/lock/ProvisionedKeys.java` | 「这个 key 本进程已经下发过配置」的记忆，有界 LRU（默认 4096，按访问序淘汰） |
+| `QuotaWindow` | `ai/support/lock/QuotaWindow.java` | 窗口是否还开着；**过去的时间戳一律不落 Redis** |
+| `RedissonSupport` | `ai/support/lock/RedissonSupport.java` | 降级判定 + `warnOnce(key, …)`（按 key 去重，避免按用户维度刷屏） |
+| `RedissonCounter` | 同上 | 一段 Lua 完成 `INCRBY` + `PTTL` + 按需 `PEXPIREAT`（`ttl<0` 即自愈） |
+| `RedissonLeaseGuard` | 同上 | 首次下发容量；键已存在时用 `availablePermits+acquiredPermits` 比对，少了 `addPermits`、多了告警 |
+| `RedissonRateGate` | 同上 | 首次下发速率；`getConfig()` 比对三要素，不一致才 `setRate` 并告警 |
+
+### 20.3 改阈值后的生效规则
+
+- **扩容 / 放速率**：重启后首次用到该 key 时检测到漂移，自动 `addPermits` / `setRate`；
+- **缩容 / 降速率**：已发出的许可收不回来，只打 WARN 并指出要删哪个 key（`ai:round:*`、`ai:stream:*`）；
+- **已消耗的令牌不会补回**：`RRateLimiter.setRate` 只改配置字段（redisson#5900），要立刻生效就删键；
+- **过去的过期时刻不落 Redis**：返回 0 并 WARN，既不删键也不计数（宁可少记一次，也不要毁掉额度）。
+
+### 20.4 为什么不做「配置中心下发」
+
+按 key 下发配置本身是幂等的，用 Redis 做配置中心（版本号 + pub/sub）能实现秒级生效，但
+引入的是「配置传播可靠性」问题：订阅断了就静默用旧值，排查成本比人工删 key 高。
+现在的取舍是：**能自动追上的自动追（扩容），追不上的喊人（缩容）**，代价是一条 WARN 和一次重启。
+
 
 
 | 需求 | 从哪下手 |

@@ -30,6 +30,9 @@ public interface ConsultationMapper {
     /** 条件软删除待接诊求助，返回影响行数供服务层判断冲突。 */
     int deleteCase(@Param("id") long id, @Param("version") long version);
 
+    /** 管理员可软删除各状态求助，仍要求未删除且版本一致，不改动关联业务记录。 */
+    int adminDeleteCase(@Param("id") long id, @Param("version") long version);
+
     /** 替换图片时先解除原关联，媒体对象本身保持不变。 */
     int unlinkImages(@Param("id") long id);
 

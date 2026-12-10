@@ -347,15 +347,95 @@ class ConsultationWorkflowTest {
     }
 
     @Test
-    void acceptedRequestCannotBeEditedOrDeletedByOwnerOrAdmin() {
+    void acceptedRequestRemainsReadOnlyForOwnerButAdminCanSoftDeleteIt() {
         approve(2);
         var c = publish();
         var claimed = service.claim(2, c.id());
         assertFalse(claimed.canEdit());
-        assertThrows(BizException.class, () -> service.edit(1, c.id(), edited(claimed.version(), List.of())));
-        assertThrows(BizException.class, () -> service.adminDelete(99, c.id(), new DeleteRequest(claimed.version())));
-        assertThrows(BizException.class, () -> service.delete(1, c.id(), new DeleteRequest(claimed.version())));
+        assertThrows(
+                BizException.class,
+                () -> service.edit(1, c.id(), edited(claimed.version(), List.of())));
+        assertThrows(
+                BizException.class,
+                () -> service.adminEdit(99, c.id(), edited(claimed.version(), List.of())));
+        assertThrows(
+                BizException.class,
+                () -> service.delete(1, c.id(), new DeleteRequest(claimed.version())));
         assertEquals("IN_PROGRESS", service.detail(1, c.id()).status());
+        service.adminDelete(99, c.id(), new DeleteRequest(claimed.version()));
+        assertThrows(BizException.class, () -> service.detail(1, c.id()));
+        assertEquals(
+                2L,
+                jdbc.queryForObject(
+                        "SELECT doctor_user_id FROM consultation_request WHERE id=?",
+                        Long.class,
+                        c.id()));
+        assertEquals(
+                "IN_PROGRESS",
+                jdbc.queryForObject(
+                        "SELECT status FROM consultation_request WHERE id=?",
+                        String.class,
+                        c.id()));
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM consultation_request_change WHERE actor_id=99 AND"
+                            + " actor_role='ADMIN' AND action='DELETE'",
+                        Integer.class));
+    }
+
+    @Test
+    void adminDeleteRejectsStaleAndRepeatedRequestsAndAllowsClosedCases() {
+        approve(2);
+        var c = publish();
+        var claimed = service.claim(2, c.id());
+        assertThrows(
+                BizException.class,
+                () -> service.adminDelete(99, c.id(), new DeleteRequest(c.version())));
+        assertThrows(
+                BizException.class, () -> service.adminDelete(99, c.id(), new DeleteRequest(null)));
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "SELECT is_deleted FROM consultation_request WHERE id=?",
+                        Integer.class,
+                        c.id()));
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM consultation_request_change", Integer.class));
+        jdbc.update(
+                "UPDATE consultation_request SET status='CLOSED',version=version+1 WHERE id=?",
+                c.id());
+        service.adminDelete(99, c.id(), new DeleteRequest(claimed.version() + 1));
+        assertThrows(
+                BizException.class,
+                () -> service.adminDelete(99, c.id(), new DeleteRequest(claimed.version() + 2)));
+        assertEquals(0, service.adminCases(null, null, new PageQuery()).getTotal());
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM consultation_request_change", Integer.class));
+    }
+
+    @Test
+    void adminDeleteRollsBackWhenAuditCannotBeWritten() throws Exception {
+        approve(2);
+        var c = publish();
+        var claimed = service.claim(2, c.id());
+        ddl(
+                "ALTER TABLE consultation_request_change ADD CONSTRAINT reject_fixture_actor"
+                    + " CHECK(actor_id <> 99)");
+        assertThrows(
+                RuntimeException.class,
+                () -> service.adminDelete(99, c.id(), new DeleteRequest(claimed.version())));
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "SELECT is_deleted FROM consultation_request WHERE id=?",
+                        Integer.class,
+                        c.id()));
+        assertEquals(claimed.version(), service.detail(1, c.id()).version());
     }
 
     @Test
@@ -386,7 +466,7 @@ class ConsultationWorkflowTest {
     }
 
     @Test
-    void paidConsultationCannotBeDeletedAndBalancesReportAndEntriesRemainUnchanged() {
+    void paidConsultationAdminDeletionPreservesBalancesReportOrderAndEntries() {
         long report = readyReport();
         jdbc.update("INSERT INTO wallet_sandbox_account(user_id,balance_cents) VALUES(1,1000)");
         service.pay(1, order(report));
@@ -395,11 +475,30 @@ class ConsultationWorkflowTest {
         long patientBalance = balance(1), doctorBalance = balance(2);
         int beforeEntries = entries();
         assertThrows(BizException.class, () -> service.delete(1, id, new DeleteRequest(current.version())));
-        assertThrows(BizException.class, () -> service.adminDelete(99, id, new DeleteRequest(current.version())));
+        service.adminDelete(99, id, new DeleteRequest(current.version()));
         assertEquals(patientBalance, balance(1));
         assertEquals(doctorBalance, balance(2));
         assertEquals(beforeEntries, entries());
-        assertEquals("UNLOCKED", service.reportDetail(1, report).access());
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM consultation_report WHERE id=?",
+                        Integer.class,
+                        report));
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM consultation_order WHERE report_id=? AND"
+                            + " status='PAID'",
+                        Integer.class,
+                        report));
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT is_deleted FROM consultation_request WHERE id=?",
+                        Integer.class,
+                        id));
+        assertThrows(BizException.class, () -> service.reportDetail(1, report));
     }
 
     void approve(long id) {

@@ -1,11 +1,17 @@
 # API 契约
 
+## 2026-12-10 管理员删除各状态问诊求助
+
+- DELETE `/admin/v1/consultations/{id}`继续要求admin角色和`doctor:case:manage`权限，请求体仍为`{version}`。管理员可软删除待接诊、接诊中、已出具问诊单和已结束的求助，不再限制为待接诊；锁定问诊行并核对展示版本，版本过期409、已删除或不存在404。
+- 管理员删除只将求助标为删除、递增版本并在同一事务记录ADMIN/DELETE操作；保留原文、接诊医生、图片关联、交流消息、问诊单、订单、余额及资金流水，不触发退款。后续列表和详情按已有删除规则隐藏记录。
+- 用户本人仍仅能修改、删除待接诊且尚未分配医生的求助；管理端修改也仍限待接诊。管理端页面分别控制编辑与删除，不再用可编辑条件禁用删除。无DTO或数据库结构变更。
+
 ## 2026-12-09 问诊求助编辑、删除与管理
 
 - 用户新增鉴权PUT `/api/v1/consultations/{id}`：请求为 `{title,topic,symptoms,glucoseNote,medicationNote,anonymous,imageMediaIds,version}`；仅本人、未删除、WAITING且尚未接诊的求助可修改。字段约束与发布一致，图片仅接受该患者本人上传的合法问诊图片。
 - 用户新增DELETE `/api/v1/consultations/{id}`，JSON体`{version}`。仅本人待接诊可删除，使用软删除，事务内记录操作者与动作；不物理删除图片、医生记录、订单或资金流水。
 - 详情CaseView新增`version/canEdit/canDelete`，版本作为Long字符串序列化；编辑/删除均锁定问诊行并校验版本。医生同时接诊或其它页面已修改返回409，保留客户端草稿；非本人404，已删除404，已接诊409。
-- 管理端新增GET `/admin/v1/consultations?status?&keyword?&pageNum&pageSize`及GET `/{id}`、PUT `/{id}`、DELETE `/{id}`、GET `/topics`；必须同时具有admin角色和`doctor:case:manage`权限。列表返回分页ConsultationRow摘要；详情返回`{request:ConsultationRow,imageMediaIds}`。管理端也仅能修改/删除待接诊求助，不修改医生问诊单、接诊归属或订单。
+- 管理端新增GET `/admin/v1/consultations?status?&keyword?&pageNum&pageSize`及GET `/{id}`、PUT `/{id}`、DELETE `/{id}`、GET `/topics`；必须同时具有admin角色和`doctor:case:manage`权限。列表返回分页ConsultationRow摘要；详情返回`{request:ConsultationRow,imageMediaIds}`。管理端修改仅限待接诊，删除按2026-12-10规则支持各状态，不修改医生问诊单、接诊归属或订单。
 - 新增V134：求助软删除及更新时间字段、操作记录表和医生管理下“问诊管理”菜单。列表、详情、编辑、接诊均排除软删除记录；并发删除与接诊共享同一问诊行锁。
 
 ## 2026-12-08 餐食两层营养展示（食材营养卡 + 菜品成分）

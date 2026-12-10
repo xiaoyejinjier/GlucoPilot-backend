@@ -41,6 +41,13 @@ class DoctorMethodSecurityTest {
         }
 
         @Bean
+        com.threadfit.glucopilot.consultation.controller.AdminConsultationRequestController
+                adminConsultations(ConsultationService c) {
+            return new com.threadfit.glucopilot.consultation.controller
+                    .AdminConsultationRequestController(c);
+        }
+
+        @Bean
         com.threadfit.glucopilot.wallet.withdrawal.service.WithdrawalService withdrawalService() {
             return mock(com.threadfit.glucopilot.wallet.withdrawal.service.WithdrawalService.class);
         }
@@ -114,6 +121,30 @@ class DoctorMethodSecurityTest {
         SecurityContextHolder.getContext()
                 .setAuthentication(new UsernamePasswordAuthenticationToken(login, null, List.of()));
         RequestContext.setOpsId(7L);
+    }
+
+    @Test
+    void consultationDeletionRequiresBothAdminRoleAndManagementPermission() {
+        try (var context = new AnnotationConfigApplicationContext(Beans.class)) {
+            var controller =
+                    context.getBean(
+                            com.threadfit.glucopilot.consultation.controller
+                                    .AdminConsultationRequestController.class);
+            var service = context.getBean(ConsultationService.class);
+            var request =
+                    new com.threadfit.glucopilot.consultation.dto.ConsultationDtos.DeleteRequest(
+                            4L);
+            login("doctor", Set.of("doctor:case:manage"));
+            assertThrows(AccessDeniedException.class, () -> controller.delete(8L, request));
+            login("operator", Set.of("doctor:case:manage"));
+            assertThrows(AccessDeniedException.class, () -> controller.delete(8L, request));
+            login("admin", Set.of());
+            assertThrows(AccessDeniedException.class, () -> controller.delete(8L, request));
+            verifyNoInteractions(service);
+            login("admin", Set.of("doctor:case:manage"));
+            assertDoesNotThrow(() -> controller.delete(8L, request));
+            verify(service).adminDelete(7L, 8L, request);
+        }
     }
 
     @Test

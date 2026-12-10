@@ -55,7 +55,7 @@ public class AdminConsultationRequestController {
         return ok(service.adminEdit(RequestContext.requireOpsId(), id, request));
     }
 
-    /** 按展示版本删除待接诊求助。 */
+    /** 按展示版本软删除各状态求助，保留关联问诊单、订单和资金流水。 */
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResponse<Void>> delete(
             @PathVariable @Positive long id, @Valid @RequestBody DeleteRequest request) {

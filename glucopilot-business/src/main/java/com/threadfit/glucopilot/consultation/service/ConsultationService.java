@@ -265,7 +265,7 @@ public class ConsultationService {
         deleteRequest(user, false, id, request);
     }
 
-    /** 管理员软删除不能绕过已接诊记录保护。 */
+    /** 管理员可软删除各状态求助，保留接诊、问诊单和资金记录；入口须有管理员管理权限。 */
     @Transactional
     public void adminDelete(long ops, long id, DeleteRequest request) {
         deleteRequest(ops, true, id, request);
@@ -273,8 +273,24 @@ public class ConsultationService {
 
     /** 删除状态和操作记录在同一事务提交，失败时全部回滚。 */
     private void deleteRequest(long actor, boolean admin, long id, DeleteRequest request) {
-        var row = editable(actor, admin, id, request.version());
-        if (mapper.deleteCase(id, row.getVersion()) != 1) {
+        ConsultationRow row;
+        if (admin) {
+            // 管理员仅放开状态限制，仍与接诊、出单共享行锁并校验展示版本。
+            row = mapper.lockCase(id);
+            if (row == null || row.isDeleted()) {
+                throw missing();
+            }
+            if (request.version() == null || request.version() != row.getVersion()) {
+                throw conflict();
+            }
+        } else {
+            row = editable(actor, false, id, request.version());
+        }
+        int changed =
+                admin
+                        ? mapper.adminDeleteCase(id, row.getVersion())
+                        : mapper.deleteCase(id, row.getVersion());
+        if (changed != 1) {
             throw conflict();
         }
         mapper.recordChange(id, actor, admin ? "ADMIN" : "USER", "DELETE", row.getVersion() + 1);

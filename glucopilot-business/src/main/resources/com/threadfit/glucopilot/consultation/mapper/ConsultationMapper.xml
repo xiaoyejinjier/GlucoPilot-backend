@@ -138,6 +138,11 @@
         UPDATE consultation_request SET is_deleted=1,version=version+1
         WHERE id=#{id} AND version=#{version} AND is_deleted=0 AND status='WAITING' AND doctor_user_id IS NULL
     </update>
+    <!-- 管理员删除不限制接诊状态；保留版本条件及原文、接诊归属、问诊单、订单和流水。 -->
+    <update id="adminDeleteCase">
+        UPDATE consultation_request SET is_deleted=1,version=version+1
+        WHERE id=#{id} AND version=#{version} AND is_deleted=0
+    </update>
     <delete id="unlinkImages">DELETE FROM consultation_request_image WHERE consultation_id=#{id}</delete>
     <insert id="recordChange">
         INSERT INTO consultation_request_change(consultation_id,actor_id,actor_role,action,request_version)

@@ -15,6 +15,7 @@
 | 管理端颜色、主题、通用布局和卡片 | [tokens.css](https://github.com/xiaoyejinjier/GlucoPilot-admin/blob/main/src/styles/tokens.css) |
 | 管理端侧栏、导航与面包屑 | [AdminLayout.vue](https://github.com/xiaoyejinjier/GlucoPilot-admin/blob/main/src/layouts/AdminLayout.vue) |
 | 管理端表格分页 | [TablePagination.vue](https://github.com/xiaoyejinjier/GlucoPilot-admin/blob/main/src/components/TablePagination.vue) |
+| 管理端统一字号、标题区、工具栏和弹层 | [admin-layout.css](https://github.com/xiaoyejinjier/GlucoPilot-admin/blob/main/src/styles/admin-layout.css)，尺寸变量由 `tokens.css` 维护 |
 
 优先使用变量和已有公共类，不在每个页面重新定义一套近似色值、圆角和按钮尺寸。调整公共样式时检查所有使用它的页面；局部样式限制在当前页面或组件范围内。
 

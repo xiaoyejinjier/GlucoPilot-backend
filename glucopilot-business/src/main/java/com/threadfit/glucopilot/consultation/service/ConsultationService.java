@@ -11,6 +11,7 @@ import com.threadfit.glucopilot.consultation.mapper.ConsultationMapper;
 import com.threadfit.glucopilot.payment.mapper.SandboxPaymentMapper;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,7 @@ import java.util.*;
 /** 问诊业务服务，负责医生资质、求助发布与接诊、问诊单访问以及钱包支付。 修改、接诊和删除共用求助行锁及版本校验；资金变动在事务内完成并保留流水。 */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ConsultationService {
     private final ConsultationMapper mapper;
     private final SandboxPaymentMapper wallets;
@@ -190,7 +192,11 @@ public class ConsultationService {
         if (row == null) {
             throw missing();
         }
-        return view(viewer, row, mapper.doctor(viewer), mapper.reportByCase(id), true);
+        var report = mapper.reportByCase(id);
+        if (report != null) {
+            ensureSummaryQueued(id);
+        }
+        return view(viewer, row, mapper.doctor(viewer), report, true);
     }
 
     /** 管理端按状态和标题/昵称分页；角色权限由独立管理Controller校验。 */
@@ -537,6 +543,7 @@ public class ConsultationService {
                         && !Objects.equals(row.getDoctorUserId(), viewer))) {
             throw missing();
         }
+        ensureSummaryQueued(report.getConsultationId());
         return reportView(viewer, row, mapper.doctor(viewer), report);
     }
 
@@ -726,6 +733,19 @@ public class ConsultationService {
             throw new BizException(ErrorCode.BAD_REQUEST);
         }
         return value;
+    }
+
+    /** 患者端兜底：打开详情或报告时，摘要缺失/失败就补投一次。补投是尽力而为，失败只记日志、绝不把「看报告」这个主流程搞挂。 */
+    private void ensureSummaryQueued(long consultationId) {
+        try {
+            if (summaryPort.isPending(consultationId) || summaryPort.isReady(consultationId)) {
+                return;
+            }
+            summaryPort.requestPending(consultationId);
+            summaryJobs.publish(consultationId, "report");
+        } catch (RuntimeException e) {
+            log.warn("问诊摘要兜底补投失败 consultationId={} 原因={}", consultationId, e.getMessage());
+        }
     }
 
     private BizException conflict() {

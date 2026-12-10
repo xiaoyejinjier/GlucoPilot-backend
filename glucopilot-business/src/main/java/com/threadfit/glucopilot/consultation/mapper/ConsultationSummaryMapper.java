@@ -19,6 +19,13 @@ public interface ConsultationSummaryMapper {
     ConsultationSummary selectByConsultationId(@Param("consultationId") long consultationId);
 
     /**
+     * 按患者查「已生成」的摘要，时间倒序；供 AI 只读工具 {@code get_consultation_summaries} 使用。
+     * 通过 JOIN {@code consultation_request} 限定归属（只回本人），并只取 status='READY'。
+     */
+    java.util.List<ConsultationSummary> selectRecentByPatient(
+            @Param("patientId") long patientId, @Param("limit") int limit);
+
+    /**
      * 落一条待生成摘要：不存在则插入 PENDING，已存在则重置回 PENDING（同时更新报告哈希、清空失败原因）。
      * 供生成链路在决定「（重新）生成」后调用。
      */

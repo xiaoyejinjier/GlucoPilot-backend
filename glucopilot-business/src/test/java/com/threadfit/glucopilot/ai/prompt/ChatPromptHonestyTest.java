@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 
 /**
- * CHAT 提示词 v5/v6 的「诚实性 + 改写纪律」契约。
+ * CHAT 提示词 v6/v7 的「诚实性 + 改写纪律」契约。
  *
  * <p>起因是一次真机错例（2026-12-03）：用户问「睡眠呼吸暂停和血糖有关系吗」，那一轮模型既没调
  * search_knowledge 也没调任何知识库工具，却在回答里写「知识库没有收录睡眠呼吸暂停的官方条目」。
@@ -19,7 +19,7 @@ import org.springframework.core.io.ClassPathResource;
  * <p>这个测试把两件事钉住：
  * <ol>
  *   <li>classpath 兜底提示词（没有 DB 提示词时用的那份）里必须有 search_knowledge 的说明与「没查不许说没收录」的规则；</li>
- *   <li>V118 迁移里播种的正文与 classpath 文件**逐字一致**——两份各写一份内容迟早会分叉，
+ *   <li>V138 迁移里播种的正文与 classpath 文件**逐字一致**——两份各写一份内容迟早会分叉，
  *       而分叉的后果是「DB 有这条规则、兜底没有」，换个环境行为就变了。</li>
  * </ol>
  */
@@ -27,7 +27,7 @@ class ChatPromptHonestyTest {
 
     private static final String PROMPT_RESOURCE = "prompts/chat/system.md";
     private static final String MIGRATION_RESOURCE =
-            "db/migration/V120__chat_prompt_v6_query_scope.sql";
+            "db/migration/V138__chat_prompt_v7_consult_summary.sql";
 
     @Test
     @DisplayName("兜底提示词应写明知识库工具与「没查不许说没收录」")
@@ -50,7 +50,7 @@ class ChatPromptHonestyTest {
     }
 
     @Test
-    @DisplayName("V120 迁移的正文应与 classpath 兜底提示词逐字一致")
+    @DisplayName("V138 迁移的正文应与 classpath 兜底提示词逐字一致")
     void migrationBodyMatchesClasspathPrompt() throws IOException {
         String prompt = read(PROMPT_RESOURCE);
         String sql = read(MIGRATION_RESOURCE).replace("''", "'");
@@ -69,11 +69,11 @@ class ChatPromptHonestyTest {
     }
 
     @Test
-    @DisplayName("V120 只启用 v6，其余版本停用")
-    void migrationEnablesOnlyV6() throws IOException {
+    @DisplayName("V138 只启用 v7，其余版本停用")
+    void migrationEnablesOnlyV7() throws IOException {
         String sql = read(MIGRATION_RESOURCE);
 
-        assertThat(sql).contains("version_no = 6").contains("version_no <> 6");
+        assertThat(sql).contains("version_no = 7").contains("version_no <> 7");
     }
 
     private String read(String resource) throws IOException {

@@ -18,6 +18,7 @@ import com.threadfit.glucopilot.ai.config.AiToolConfig;
 import com.threadfit.glucopilot.ai.config.properties.AIProperties;
 import com.threadfit.glucopilot.ai.tool.builtin.ArticleSearchTools;
 import com.threadfit.glucopilot.ai.tool.builtin.ChatHistoryTools;
+import com.threadfit.glucopilot.ai.tool.builtin.ConsultationSummaryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.FoodNutritionTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseQueryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseStatsTools;
@@ -221,6 +222,12 @@ class AiToolCallingWiringTest {
                         KnowledgeSearchTools.class,
                         () -> new KnowledgeSearchTools(mock(KbRetriever.class), mock(KbQueryRecorder.class), jsonUtils))
                 .withBean(KbEvidenceTools.class, () -> new KbEvidenceTools(mock(KbEvidenceService.class), jsonUtils))
+                // 问诊摘要查询工具：AiToolConfig 会为它建 Provider，缺这个 Bean 上下文直接起不来
+                .withBean(
+                        ConsultationSummaryTools.class,
+                        () -> new ConsultationSummaryTools(
+                                mock(com.threadfit.glucopilot.ai.tool.port.ConsultationSummaryQuery.class),
+                                jsonUtils))
                 .withUserConfiguration(AiToolConfig.class);
     }
 

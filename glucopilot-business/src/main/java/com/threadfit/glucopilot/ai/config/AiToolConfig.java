@@ -3,6 +3,7 @@ import com.threadfit.glucopilot.ai.tool.runtime.AiToolRegistry;
 
 import com.threadfit.glucopilot.ai.tool.builtin.ArticleSearchTools;
 import com.threadfit.glucopilot.ai.tool.builtin.ChatHistoryTools;
+import com.threadfit.glucopilot.ai.tool.builtin.ConsultationSummaryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.FoodNutritionTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseQueryTools;
 import com.threadfit.glucopilot.ai.tool.builtin.GlucoseStatsTools;
@@ -36,7 +37,7 @@ import org.springframework.context.annotation.Configuration;
  * <b>新增工具类的步骤</b>：写带 {@code @Tool} 的组件 → 在这里加一个 {@code ToolCallbackProvider} Bean
  * → 在 {@code ai.tools.allow-list} 登记方法名（必须与 {@code @Tool(name=...)} 完全一致，否则启动时 WARN）。
  * <p>
- * <b>工具数量纪律</b>：本类目前注册 14 个工具。工具越多，模型选择越容易出错，因此
+ * <b>工具数量纪律</b>：本类目前注册 16 个工具（与 {@code ai.tools.allow-list} 条目一一对应）。工具越多，模型选择越容易出错，因此
  * <b>能靠"返回里多带一段信息"解决的，就不要新增工具</b>——例如血糖的聚合摘要并入
  * {@code query_glucose_stats}，而不是再拆一个"达标率"工具。
  * 新增的五个（{@code search_chat_history} / {@code get_session_state} / {@code query_glucose_stats} /
@@ -185,6 +186,19 @@ public class AiToolConfig {
     public ToolCallbackProvider kbEvidenceToolProvider(KbEvidenceTools kbEvidenceTools) {
         return MethodToolCallbackProvider.builder()
                 .toolObjects(kbEvidenceTools)
+                .build();
+    }
+
+    /**
+     * 问诊结果摘要查询：{@code get_consultation_summaries}。
+     *
+     * <p>只读、只回当前用户本人、条数与单条字数都有上限；数据来自问诊模块的
+     * {@code ConsultationSummaryQuery} 端口实现（依赖方向仍是 问诊 → ai，工具只面向端口）。
+     */
+    @Bean
+    public ToolCallbackProvider consultationSummaryToolProvider(ConsultationSummaryTools consultationSummaryTools) {
+        return MethodToolCallbackProvider.builder()
+                .toolObjects(consultationSummaryTools)
                 .build();
     }
 }

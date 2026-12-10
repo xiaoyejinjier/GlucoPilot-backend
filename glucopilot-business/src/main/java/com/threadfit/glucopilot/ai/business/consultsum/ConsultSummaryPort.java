@@ -30,6 +30,14 @@ public interface ConsultSummaryPort {
     boolean isPending(long consultationId);
 
     /**
+     * 该问诊是否已生成（READY）；用于「患者打开详情时兜底补投」的判断——
+     * 只有既不是 PENDING 也不是 READY（即缺失或 FAILED）才需要补投。
+     *
+     * @param consultationId 问诊 ID
+     */
+    boolean isReady(long consultationId);
+
+    /**
      * 落一条（或把已有行重置回）PENDING，并把报告哈希更新成最新值。
      * 报告哈希由实现自行从当前报告计算（报告在库里，实现有权读），调用方不用关心怎么算。
      * 在「医生提交报告后投递」与「患者打开详情时兜底补投」两处都要先调它。

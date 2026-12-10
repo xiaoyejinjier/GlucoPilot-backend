@@ -5,6 +5,15 @@
         SELECT * FROM consultation_summary WHERE consultation_id = #{consultationId}
     </select>
 
+    <select id="selectRecentByPatient" resultType="com.threadfit.glucopilot.consultation.entity.ConsultationSummary">
+        SELECT cs.*
+        FROM consultation_summary cs
+        JOIN consultation_request cr ON cr.id = cs.consultation_id AND cr.is_deleted = 0
+        WHERE cr.patient_id = #{patientId} AND cs.status = 'READY'
+        ORDER BY cs.updated_at DESC
+        LIMIT #{limit}
+    </select>
+
     <insert id="insertPending">
         INSERT INTO consultation_summary(consultation_id, doctor_report_hash)
         VALUES(#{s.consultationId}, #{s.doctorReportHash})

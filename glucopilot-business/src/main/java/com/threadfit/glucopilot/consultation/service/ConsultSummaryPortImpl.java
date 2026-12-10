@@ -121,6 +121,12 @@ public class ConsultSummaryPortImpl implements ConsultSummaryPort {
     }
 
     @Override
+    public boolean isReady(long consultationId) {
+        ConsultationSummary summary = summaryMapper.selectByConsultationId(consultationId);
+        return summary != null && "READY".equals(summary.getStatus());
+    }
+
+    @Override
     public void requestPending(long consultationId) {
         ConsultationReport report = consultationMapper.report(consultationId);
         if (report == null) {

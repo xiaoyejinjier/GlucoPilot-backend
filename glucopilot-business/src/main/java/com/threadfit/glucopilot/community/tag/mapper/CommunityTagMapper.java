@@ -3,36 +3,23 @@ package com.threadfit.glucopilot.community.tag.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.threadfit.glucopilot.community.tag.entity.CommunityTag;
 
-import org.apache.ibatis.annotations.*;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
 import java.util.Map;
 
-/** Community persistence. All values are bound parameters; row locks share Spring transactions. */
+/** 社区标签管理持久层；自定义查询与行锁位于同名Mapper XML，写操作参与服务层事务。 */
 @Mapper
 public interface CommunityTagMapper extends BaseMapper<CommunityTag> {
 
-    @Select(
-            "<script>SELECT COUNT(*) FROM community_tag t WHERE 1=1 <if test=\"name != null and"
-                    + " name != &quot;&quot;\"> AND LOCATE(LOWER(#{name}),LOWER(t.name))>0</if><if"
-                    + " test=\"type == &quot;USER&quot;\"> AND LEFT(t.code,7)='custom_'</if><if"
-                    + " test=\"type == &quot;OFFICIAL&quot;\"> AND"
-                    + " LEFT(t.code,7)&lt;&gt;'custom_'</if><if test=\"enabled != null\"> AND"
-                    + " t.enabled=#{enabled}</if></script> ")
+    /** 按名称、官方或用户来源、启用状态统计标签数量。 */
     Long countTags(
             @Param("name") String name,
             @Param("type") String type,
             @Param("enabled") Integer enabled);
 
-    @Select(
-            "<script>SELECT t.*,(SELECT COUNT(*) FROM community_article_tag a JOIN cms_news n ON"
-                + " n.id=a.news_id WHERE a.tag_id=t.id AND n.is_deleted=0) article_count FROM"
-                + " community_tag t  WHERE 1=1 <if test=\"name != null and name != &quot;&quot;\">"
-                + " AND LOCATE(LOWER(#{name}),LOWER(t.name))>0</if><if test=\"type =="
-                + " &quot;USER&quot;\"> AND LEFT(t.code,7)='custom_'</if><if test=\"type =="
-                + " &quot;OFFICIAL&quot;\"> AND LEFT(t.code,7)&lt;&gt;'custom_'</if><if"
-                + " test=\"enabled != null\"> AND t.enabled=#{enabled}</if> ORDER BY t.sort_no,t.id"
-                + " LIMIT #{limit} OFFSET #{offset}</script> ")
+    /** 按排序号和ID分页查询，同时统计标签关联的未删除文章数量。 */
     List<Map<String, Object>> selectTags(
             @Param("name") String name,
             @Param("type") String type,
@@ -40,44 +27,32 @@ public interface CommunityTagMapper extends BaseMapper<CommunityTag> {
             @Param("limit") int limit,
             @Param("offset") long offset);
 
-    @Select(
-            "SELECT t.*,(SELECT COUNT(*) FROM community_article_tag a JOIN cms_news n ON"
-                    + " n.id=a.news_id WHERE a.tag_id=t.id AND n.is_deleted=0) article_count FROM"
-                    + " community_tag t  WHERE t.code=#{code} ")
+    /** 按标签编码读取管理详情及文章数量，包含已停用标签。 */
     List<Map<String, Object>> selectTag(@Param("code") String code);
 
-    @Select("SELECT id FROM community_tag ORDER BY id FOR UPDATE ")
-    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    /** 按ID顺序锁定标签行；清理会话缓存，避免复用缓存结果绕过数据库行锁。 */
     List<Long> lockTags();
 
-    @Select(
-            "SELECT code,name,sort_no,enabled FROM community_tag WHERE LOWER(name)=LOWER(#{name})"
-                    + " ORDER BY id LIMIT 1 ")
+    /** 忽略大小写查找同名标签，按ID返回最早的一项。 */
     List<Map<String, Object>> selectByName(@Param("name") String name);
 
-    @Insert(
-            "INSERT INTO community_tag(code,name,sort_no,enabled)"
-                    + " VALUES(#{code},#{name},#{sortNo},#{enabled}) ")
+    /** 创建标签并返回影响行数，编码及名称由服务层生成和校验。 */
     int insertTag(
             @Param("code") String code,
             @Param("name") String name,
             @Param("sortNo") int sortNo,
             @Param("enabled") int enabled);
 
-    @Select(
-            "SELECT COUNT(*) FROM community_tag WHERE LOWER(name)=LOWER(#{name}) AND code<>#{code}"
-                    + " ")
+    /** 统计除当前编码之外的同名标签，供服务层防止重名。 */
     Long countOtherName(@Param("name") String name, @Param("code") String code);
 
-    @Update(
-            "UPDATE community_tag SET name=#{name},sort_no=#{sortNo},enabled=#{enabled} WHERE"
-                    + " code=#{code} ")
+    /** 更新名称、排序和启用状态，不改动文章与标签的关联。 */
     int updateTag(
             @Param("name") String name,
             @Param("sortNo") int sortNo,
             @Param("enabled") int enabled,
             @Param("code") String code);
 
-    @Update("UPDATE community_tag SET enabled=0 WHERE code=#{code} ")
+    /** 停用标签并保留历史文章关联，不物理删除。 */
     int disableTag(@Param("code") String code);
 }

@@ -15,28 +15,35 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 
+/** 问诊业务服务，负责医生资质、求助发布与接诊、问诊单访问以及钱包支付。 修改、接诊和删除共用求助行锁及版本校验；资金变动在事务内完成并保留流水。 */
 @Service
 @RequiredArgsConstructor
 public class ConsultationService {
     private final ConsultationMapper mapper;
     private final SandboxPaymentMapper wallets;
 
+    /** 返回当前问诊能力及费用配置，金额单位为分。 */
     public Capabilities capabilities() {
         return new Capabilities("ACTIVE", true, true, true, 100, "CNY", "WALLET_SANDBOX");
     }
 
+    /** 返回可选的启用分类，供发布与筛选界面复用。 */
     public List<ConsultationTopic> topics() {
         return mapper.topics();
     }
 
     /** 只允许启用的字典编码，客户端不能自行创建分类。 */
     private String topicFilter(String topic) {
-        if (topic == null || topic.isBlank()) return null;
-        if (!topic.matches("[A-Z][A-Z0-9_]{0,15}") || mapper.enabledTopic(topic) != 1)
+        if (topic == null || topic.isBlank()) {
+            return null;
+        }
+        if (!topic.matches("[A-Z][A-Z0-9_]{0,15}") || mapper.enabledTopic(topic) != 1) {
             throw new BizException(ErrorCode.BAD_REQUEST, "问题分类已停用或不存在，请重新选择");
+        }
         return topic;
     }
 
+    /** 读取当前用户提交的医生资质及审核状态。 */
     public DoctorProfile doctor(long user) {
         return mapper.doctor(user);
     }
@@ -46,11 +53,16 @@ public class ConsultationService {
     public void readDoctorReview(long user, ReadDoctorReview request) {
         requireActiveUser(user);
         var current = mapper.lockDoctor(user);
-        if (current == null || current.getReviewedAt() == null
-                || !Set.of("APPROVED", "REJECTED", "DISABLED").contains(current.getStatus()))
+        if (current == null
+                || current.getReviewedAt() == null
+                || !Set.of("APPROVED", "REJECTED", "DISABLED").contains(current.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "审核结果不存在或已更新");
-        if (request == null || request.version() == null || request.version() != current.getVersion())
+        }
+        if (request == null
+                || request.version() == null
+                || request.version() != current.getVersion()) {
             throw new BizException(ErrorCode.CONFLICT, "审核结果已更新，请刷新后查看");
+        }
         mapper.readDoctorReview(user, current.getVersion());
     }
 
@@ -65,9 +77,11 @@ public class ConsultationService {
                         text(request.licenseNumber()),
                         text(request.qualificationNote()));
         var previous = mapper.lockDoctor(user);
-        if (previous == null) mapper.insertDoctor(user, form);
-        else if (mapper.updateDoctor(user, form) != 1)
+        if (previous == null) {
+            mapper.insertDoctor(user, form);
+        } else if (mapper.updateDoctor(user, form) != 1) {
             throw new BizException(ErrorCode.CONFLICT, "当前医生身份不能重新提交申请，请联系管理员");
+        }
         return mapper.doctor(user);
     }
 
@@ -83,10 +97,13 @@ public class ConsultationService {
 
     @Transactional
     public DoctorProfile review(long ops, long user, DoctorReview form) {
-        if (mapper.lockDoctor(user) == null) throw missing();
+        if (mapper.lockDoctor(user) == null) {
+            throw missing();
+        }
         var reviewed = new DoctorReview(form.status(), text(form.reviewNote()), form.version());
-        if (mapper.review(user, ops, reviewed) != 1)
+        if (mapper.review(user, ops, reviewed) != 1) {
             throw new BizException(ErrorCode.CONFLICT, "医生申请已更新，请刷新后审核");
+        }
         return mapper.doctor(user);
     }
 
@@ -129,14 +146,18 @@ public class ConsultationService {
         String filter = topicFilter(topic);
         String state = filter(status, Set.of("WAITING", "IN_PROGRESS", "REPORT_READY", "CLOSED"));
         var doctor = mapper.doctor(viewer);
-        if (assigned && !approved(doctor))
+        if (assigned && !approved(doctor)) {
             throw new BizException(ErrorCode.FORBIDDEN, "请先完成医生身份审核");
-        if (unclaimedOnly && !approved(doctor))
+        }
+        if (unclaimedOnly && !approved(doctor)) {
             throw new BizException(ErrorCode.FORBIDDEN, "请先完成医生身份审核");
-        if (unclaimedOnly && (mine || assigned))
+        }
+        if (unclaimedOnly && (mine || assigned)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "未接诊筛选仅用于求助广场");
-        if (unclaimedOnly && state != null && !"WAITING".equals(state))
+        }
+        if (unclaimedOnly && state != null && !"WAITING".equals(state)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "未接诊筛选不能与其他状态同时使用");
+        }
         boolean excludeSelf = hideMine && !mine && !assigned;
         var rows =
                 mapper.list(
@@ -157,9 +178,12 @@ public class ConsultationService {
                 items);
     }
 
+    /** 读取求助详情，正文及问诊单按当前用户与患者、医生的关系裁剪。 */
     public CaseView detail(long viewer, long id) {
         var row = mapper.find(id);
-        if (row == null) throw missing();
+        if (row == null) {
+            throw missing();
+        }
         return view(viewer, row, mapper.doctor(viewer), mapper.reportByCase(id), true);
     }
 
@@ -168,15 +192,22 @@ public class ConsultationService {
         checkPage(page);
         String state = filter(status, Set.of("WAITING", "IN_PROGRESS", "REPORT_READY", "CLOSED"));
         String query = keyword == null || keyword.isBlank() ? null : keyword.strip();
-        if (query != null && query.length() > 80) throw new BizException(ErrorCode.BAD_REQUEST);
-        return PageResult.of(page.getPageNum(), page.getPageSize(), mapper.adminCount(state, query),
+        if (query != null && query.length() > 80) {
+            throw new BizException(ErrorCode.BAD_REQUEST);
+        }
+        return PageResult.of(
+                page.getPageNum(),
+                page.getPageSize(),
+                mapper.adminCount(state, query),
                 mapper.adminList(state, query, page.getPageSize(), page.offset()));
     }
 
     /** 管理端完整求助信息；不解锁或修改医生问诊单。 */
     public AdminCaseDetail adminCase(long id) {
         var row = mapper.find(id);
-        if (row == null) throw missing();
+        if (row == null) {
+            throw missing();
+        }
         return new AdminCaseDetail(row, mapper.imageIds(id));
     }
 
@@ -197,19 +228,34 @@ public class ConsultationService {
     /** 校验完整草稿及图片归属后统一更新，客户端无法改变患者、医生或状态。 */
     private void editRequest(long actor, boolean admin, long id, EditRequest request) {
         var row = editable(actor, admin, id, request.version());
-        var form = new EditRequest(text(request.title()), request.topic(), text(request.symptoms()),
-                optional(request.glucoseNote()), optional(request.medicationNote()), request.anonymous(),
-                imageIds(request.imageMediaIds()), request.version());
-        if (form.title().length() < 4 || form.symptoms().length() < 10 || topicFilter(form.topic()) == null)
+        var form =
+                new EditRequest(
+                        text(request.title()),
+                        request.topic(),
+                        text(request.symptoms()),
+                        optional(request.glucoseNote()),
+                        optional(request.medicationNote()),
+                        request.anonymous(),
+                        imageIds(request.imageMediaIds()),
+                        request.version());
+        if (form.title().length() < 4
+                || form.symptoms().length() < 10
+                || topicFilter(form.topic()) == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请补充完整标题、问题描述和分类");
-        for (long media : form.imageMediaIds()) {
-            if (mapper.ownedImage(row.getPatientId(), media) != 1)
-                throw new BizException(ErrorCode.BAD_REQUEST, "问诊图片不存在或不属于求助本人");
         }
-        if (mapper.editCase(id, form) != 1) throw conflict();
+        for (long media : form.imageMediaIds()) {
+            if (mapper.ownedImage(row.getPatientId(), media) != 1) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "问诊图片不存在或不属于求助本人");
+            }
+        }
+        if (mapper.editCase(id, form) != 1) {
+            throw conflict();
+        }
         mapper.unlinkImages(id);
         int sort = 0;
-        for (long media : form.imageMediaIds()) mapper.linkImage(id, media, sort++);
+        for (long media : form.imageMediaIds()) {
+            mapper.linkImage(id, media, sort++);
+        }
         mapper.recordChange(id, actor, admin ? "ADMIN" : "USER", "EDIT", row.getVersion() + 1);
     }
 
@@ -228,18 +274,29 @@ public class ConsultationService {
     /** 删除状态和操作记录在同一事务提交，失败时全部回滚。 */
     private void deleteRequest(long actor, boolean admin, long id, DeleteRequest request) {
         var row = editable(actor, admin, id, request.version());
-        if (mapper.deleteCase(id, row.getVersion()) != 1) throw conflict();
+        if (mapper.deleteCase(id, row.getVersion()) != 1) {
+            throw conflict();
+        }
         mapper.recordChange(id, actor, admin ? "ADMIN" : "USER", "DELETE", row.getVersion() + 1);
     }
 
     /** 先锁问诊，再检查归属、状态和版本，避免校验完成后被医生接诊。 */
     private ConsultationRow editable(long actor, boolean admin, long id, Long version) {
         var row = mapper.lockCase(id);
-        if (row == null || row.isDeleted() || (!admin && row.getPatientId() != actor)) throw missing();
-        if (!admin) requireActiveUser(actor);
-        if (!"WAITING".equals(row.getStatus()) || row.getDoctorUserId() != null || mapper.reportByCase(id) != null)
+        if (row == null || row.isDeleted() || (!admin && row.getPatientId() != actor)) {
+            throw missing();
+        }
+        if (!admin) {
+            requireActiveUser(actor);
+        }
+        if (!"WAITING".equals(row.getStatus())
+                || row.getDoctorUserId() != null
+                || mapper.reportByCase(id) != null) {
             throw new BizException(ErrorCode.CONFLICT, "问诊已被接诊，不能修改或删除，请刷新查看");
-        if (version == null || version != row.getVersion()) throw conflict();
+        }
+        if (version == null || version != row.getVersion()) {
+            throw conflict();
+        }
         return row;
     }
 
@@ -256,40 +313,49 @@ public class ConsultationService {
                         request.anonymous(),
                         request.clientRequestId(),
                         imageIds(request.imageMediaIds()));
-        if (form.title().length() < 4 || form.symptoms().length() < 10)
+        if (form.title().length() < 4 || form.symptoms().length() < 10) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请补充完整标题和问题描述");
+        }
         var previous = mapper.request(user, form.clientRequestId());
         if (previous != null) {
             if (!sameCase(previous, form)
-                    || !mapper.imageIds(previous.getId()).equals(form.imageMediaIds()))
+                    || !mapper.imageIds(previous.getId()).equals(form.imageMediaIds())) {
                 throw conflict();
+            }
             return detail(user, previous.getId());
         }
         // 旧请求可幂等重试；只有新发布需要校验分类当前是否启用。
-        if (topicFilter(form.topic()) == null)
+        if (topicFilter(form.topic()) == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请选择问题分类");
+        }
         mapper.insertCase(user, form);
         long id = mapper.request(user, form.clientRequestId()).getId();
         int sort = 0;
         for (long media : form.imageMediaIds()) {
-            if (mapper.ownedImage(user, media) != 1)
+            if (mapper.ownedImage(user, media) != 1) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "问诊图片不存在或不属于当前用户");
+            }
             mapper.linkImage(id, media, sort++);
         }
         return detail(user, id);
     }
 
     private List<Long> imageIds(List<Long> ids) {
-        if (ids == null) return List.of();
+        if (ids == null) {
+            return List.of();
+        }
         if (ids.size() > 6
                 || ids.stream().anyMatch(id -> id == null || id < 1)
-                || new HashSet<>(ids).size() != ids.size())
+                || new HashSet<>(ids).size() != ids.size()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "最多添加6张有效图片，不能重复");
+        }
         return List.copyOf(ids);
     }
 
     public List<Photo> images(long viewer, long id) {
-        if (!detail(viewer, id).detailsVisible()) throw missing();
+        if (!detail(viewer, id).detailsVisible()) {
+            throw missing();
+        }
         return mapper.imageIds(id).stream()
                 .map(media -> new Photo(media, "/api/v1/consultations/" + id + "/images/" + media))
                 .toList();
@@ -301,11 +367,17 @@ public class ConsultationService {
                 || limit > 50
                 || (after != null && after < 1)
                 || (before != null && before < 1)
-                || (after != null && before != null)) throw new BizException(ErrorCode.BAD_REQUEST);
+                || (after != null && before != null)) {
+            throw new BizException(ErrorCode.BAD_REQUEST);
+        }
         var records = new ArrayList<>(mapper.messages(id, after, before, limit + 1));
         boolean more = records.size() > limit;
-        if (more) records.removeLast();
-        if (after == null) Collections.reverse(records);
+        if (more) {
+            records.removeLast();
+        }
+        if (after == null) {
+            Collections.reverse(records);
+        }
         records.forEach(message -> message.setMine(message.getSenderId() == viewer));
         return new Messages(
                 records,
@@ -321,12 +393,16 @@ public class ConsultationService {
         var form = new Send(text(request.content()), request.clientRequestId());
         if (form.content().length() > 2000
                 || form.clientRequestId() == null
-                || !form.clientRequestId().matches("[A-Za-z0-9_-]{8,64}"))
+                || !form.clientRequestId().matches("[A-Za-z0-9_-]{8,64}")) {
             throw new BizException(ErrorCode.BAD_REQUEST);
+        }
         var previous = mapper.messageRequest(viewer, form.clientRequestId());
-        if (previous != null) return sameMessage(previous, id, form, viewer);
-        if ("CLOSED".equals(row.getStatus()))
+        if (previous != null) {
+            return sameMessage(previous, id, form, viewer);
+        }
+        if ("CLOSED".equals(row.getStatus())) {
             throw new BizException(ErrorCode.CONFLICT, "问诊已结束，不能继续发送");
+        }
         try {
             mapper.insertMessage(
                     id, viewer, row.getPatientId() == viewer ? "PATIENT" : "DOCTOR", form);
@@ -338,9 +414,12 @@ public class ConsultationService {
 
     private ConsultationMessage sameMessage(
             ConsultationMessage message, long id, Send form, long viewer) {
-        if (message == null) throw new BizException(ErrorCode.INTERNAL_ERROR);
-        if (message.getConsultationId() != id || !message.getContent().equals(form.content()))
+        if (message == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR);
+        }
+        if (message.getConsultationId() != id || !message.getContent().equals(form.content())) {
             throw conflict();
+        }
         message.setMine(message.getSenderId() == viewer);
         return message;
     }
@@ -350,34 +429,48 @@ public class ConsultationService {
         if (row == null
                 || mapper.find(id) == null
                 || "WAITING".equals(row.getStatus())
-                || !detail(viewer, id).detailsVisible()) throw missing();
-        if (lock) requireActiveUser(viewer);
+                || !detail(viewer, id).detailsVisible()) {
+            throw missing();
+        }
+        if (lock) {
+            requireActiveUser(viewer);
+        }
         return row;
     }
 
     @Transactional
     public CaseView claim(long doctor, long id) {
         var row = mapper.lockCase(id);
-        if (row == null || mapper.find(id) == null) throw missing();
-        if (row.getPatientId() == doctor)
+        if (row == null || mapper.find(id) == null) {
+            throw missing();
+        }
+        if (row.getPatientId() == doctor) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不能接诊自己的求助");
-        if (wallets.lockActivatedUser(doctor) == null)
+        }
+        if (wallets.lockActivatedUser(doctor) == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请先开通钱包以接收问诊费用");
+        }
         requireDoctor(doctor);
-        if (Objects.equals(row.getDoctorUserId(), doctor)) return detail(doctor, id);
-        if (mapper.claim(id, doctor) != 1)
+        if (Objects.equals(row.getDoctorUserId(), doctor)) {
+            return detail(doctor, id);
+        }
+        if (mapper.claim(id, doctor) != 1) {
             throw new BizException(ErrorCode.CONFLICT, "该求助已被接诊，请刷新");
+        }
         return detail(doctor, id);
     }
 
     @Transactional
     public CaseView report(long doctor, long id, ReportRequest request) {
         var row = mapper.lockCase(id);
-        if (row == null || mapper.find(id) == null) throw missing();
+        if (row == null || mapper.find(id) == null) {
+            throw missing();
+        }
         requireActiveUser(doctor);
         var profile = requireDoctor(doctor);
-        if (!Objects.equals(row.getDoctorUserId(), doctor))
+        if (!Objects.equals(row.getDoctorUserId(), doctor)) {
             throw new BizException(ErrorCode.FORBIDDEN);
+        }
         var form =
                 new ReportRequest(
                         text(request.assessment()),
@@ -386,23 +479,32 @@ public class ConsultationService {
                         request.clientRequestId());
         var previous = mapper.reportRequest(doctor, form.clientRequestId());
         if (previous != null) {
-            if (previous.getConsultationId() != id || !sameReport(previous, form)) throw conflict();
+            if (previous.getConsultationId() != id || !sameReport(previous, form)) {
+                throw conflict();
+            }
             return detail(doctor, id);
         }
-        if (!"IN_PROGRESS".equals(row.getStatus()))
+        if (!"IN_PROGRESS".equals(row.getStatus())) {
             throw new BizException(ErrorCode.CONFLICT, "该问诊单已出具或已结束");
+        }
         mapper.insertReport(id, profile, form);
-        if (mapper.complete(id, doctor) != 1) throw conflict();
+        if (mapper.complete(id, doctor) != 1) {
+            throw conflict();
+        }
         return detail(doctor, id);
     }
 
     public ReportView reportDetail(long viewer, long id) {
         var report = mapper.report(id);
-        if (report == null) throw missing();
+        if (report == null) {
+            throw missing();
+        }
         var row = mapper.find(report.getConsultationId());
         if (row == null
-                || (row.getPatientId() != viewer && !Objects.equals(row.getDoctorUserId(), viewer)))
+                || (row.getPatientId() != viewer
+                        && !Objects.equals(row.getDoctorUserId(), viewer))) {
             throw missing();
+        }
         return reportView(viewer, row, mapper.doctor(viewer), report);
     }
 
@@ -411,15 +513,23 @@ public class ConsultationService {
         requireActiveUser(user);
         var previous = mapper.orderRequest(user, form.clientRequestId());
         if (previous != null) {
-            if (!Objects.equals(previous.getReportId(), form.reportId())) throw conflict();
+            if (!Objects.equals(previous.getReportId(), form.reportId())) {
+                throw conflict();
+            }
             return previous.getOrderNo();
         }
         var report = mapper.report(form.reportId());
-        if (report == null) throw missing();
+        if (report == null) {
+            throw missing();
+        }
         var row = mapper.find(report.getConsultationId());
-        if (row == null || row.getPatientId() != user) throw missing();
+        if (row == null || row.getPatientId() != user) {
+            throw missing();
+        }
         var active = mapper.activeOrder(user, report.getId());
-        if (active != null) return active.getOrderNo();
+        if (active != null) {
+            return active.getOrderNo();
+        }
         requireDoctor(report.getDoctorUserId());
         String no = "CO" + UUID.randomUUID().toString().replace("-", "");
         mapper.insertOrder(no, user, report, form.clientRequestId());
@@ -430,16 +540,25 @@ public class ConsultationService {
     @Transactional
     public void pay(long user, String no) {
         var order = mapper.lockOrder(user, no);
-        if (order == null) throw missing();
-        if ("PAID".equals(order.getStatus())) return;
+        if (order == null) {
+            throw missing();
+        }
+        if ("PAID".equals(order.getStatus())) {
+            return;
+        }
         if (!"PENDING".equals(order.getStatus())
                 || order.getAmountCents() != 100
-                || !"WALLET_SANDBOX".equals(order.getPaymentProvider())) throw conflict();
+                || !"WALLET_SANDBOX".equals(order.getPaymentProvider())) {
+            throw conflict();
+        }
         long doctor = order.getDoctorUserId();
-        if (user == doctor) throw conflict();
+        if (user == doctor) {
+            throw conflict();
+        }
         // 先按相同顺序锁双方账号，再锁余额，避免两个付款事务反向等待。
-        if (mapper.lockParticipants(Math.min(user, doctor), Math.max(user, doctor)).size() != 2)
+        if (mapper.lockParticipants(Math.min(user, doctor), Math.max(user, doctor)).size() != 2) {
             throw new BizException(ErrorCode.BAD_REQUEST, "双方需开通钱包且账号有效");
+        }
         requireDoctor(doctor);
         wallets.ensureAccount(Math.min(user, doctor));
         wallets.ensureAccount(Math.max(user, doctor));
@@ -447,10 +566,15 @@ public class ConsultationService {
         long second = wallets.lockBalance(Math.max(user, doctor));
         long patientBalance = user < doctor ? first : second;
         long doctorBalance = user < doctor ? second : first;
-        if (patientBalance < 100) throw new BizException(ErrorCode.BAD_REQUEST, "沙箱钱包余额不足，请先充值");
+        if (patientBalance < 100) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "沙箱钱包余额不足，请先充值");
+        }
         long creditedBalance = Math.addExact(doctorBalance, 100);
-        if (mapper.debit(user) != 1 || mapper.creditDoctor(doctor) != 1 || mapper.markPaid(no) != 1)
+        if (mapper.debit(user) != 1
+                || mapper.creditDoctor(doctor) != 1
+                || mapper.markPaid(no) != 1) {
             throw conflict();
+        }
         mapper.entry(no, user, -100, patientBalance - 100);
         mapper.entry(no, doctor, 100, creditedBalance);
     }
@@ -490,9 +614,10 @@ public class ConsultationService {
 
     private ReportView reportView(
             long viewer, ConsultationRow row, DoctorProfile profile, ConsultationReport report) {
-        if (report == null)
+        if (report == null) {
             return new ReportView(
                     null, row.getId(), false, "LOCKED", 100, null, null, null, null, null, null);
+        }
         boolean unlocked =
                 (Objects.equals(row.getDoctorUserId(), viewer) && approved(profile))
                         || (row.getPatientId() == viewer
@@ -513,13 +638,16 @@ public class ConsultationService {
 
     private DoctorProfile requireDoctor(long user) {
         var profile = mapper.lockDoctor(user);
-        if (!approved(profile) || mapper.doctor(user) == null)
+        if (!approved(profile) || mapper.doctor(user) == null) {
             throw new BizException(ErrorCode.FORBIDDEN, "请先完成医生身份审核");
+        }
         return profile;
     }
 
     private void requireActiveUser(long user) {
-        if (mapper.lockUser(user) == null) throw new BizException(ErrorCode.FORBIDDEN);
+        if (mapper.lockUser(user) == null) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
     }
 
     private boolean approved(DoctorProfile doctor) {
@@ -542,8 +670,9 @@ public class ConsultationService {
     }
 
     private String text(String value) {
-        if (value == null || value.isBlank())
+        if (value == null || value.isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请填写完整内容");
+        }
         return value.strip();
     }
 
@@ -552,13 +681,18 @@ public class ConsultationService {
     }
 
     private void checkPage(PageQuery page) {
-        if (page.getPageNum() < 1 || page.getPageSize() < 1 || page.getPageSize() > 50)
+        if (page.getPageNum() < 1 || page.getPageSize() < 1 || page.getPageSize() > 50) {
             throw new BizException(ErrorCode.BAD_REQUEST, "每页1～50条");
+        }
     }
 
     private String filter(String value, Set<String> allowed) {
-        if (value == null || value.isBlank()) return null;
-        if (!allowed.contains(value)) throw new BizException(ErrorCode.BAD_REQUEST);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!allowed.contains(value)) {
+            throw new BizException(ErrorCode.BAD_REQUEST);
+        }
         return value;
     }
 

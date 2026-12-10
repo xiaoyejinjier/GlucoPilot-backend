@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.threadfit.glucopilot.community.tag.mapper.CommunityTagMapper">
+    <!-- 列表与计数共用原有筛选口径；LOCATE按普通子串匹配，不将输入解释为LIKE通配符。 -->
+    <sql id="filters">
+        WHERE 1 = 1
+        <if test="name != null and name != ''">
+            AND LOCATE(LOWER(#{name}), LOWER(t.name)) &gt; 0
+        </if>
+        <if test="type == 'USER'">
+            AND LEFT(t.code, 7) = 'custom_'
+        </if>
+        <if test="type == 'OFFICIAL'">
+            AND LEFT(t.code, 7) &lt;&gt; 'custom_'
+        </if>
+        <if test="enabled != null">
+            AND t.enabled = #{enabled}
+        </if>
+    </sql>
+
+    <select id="countTags" resultType="long">
+        SELECT COUNT(*) FROM community_tag t
+        <include refid="filters"/>
+    </select>
+
+    <select id="selectTags" resultType="map">
+        SELECT t.*,
+               (SELECT COUNT(*) FROM community_article_tag a
+                JOIN cms_news n ON n.id = a.news_id
+                WHERE a.tag_id = t.id AND n.is_deleted = 0) article_count
+        FROM community_tag t
+        <include refid="filters"/>
+        ORDER BY t.sort_no, t.id
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="selectTag" resultType="map">
+        SELECT t.*,
+               (SELECT COUNT(*) FROM community_article_tag a
+                JOIN cms_news n ON n.id = a.news_id
+                WHERE a.tag_id = t.id AND n.is_deleted = 0) article_count
+        FROM community_tag t
+        WHERE t.code = #{code}
+    </select>
+
+    <!-- 保留原锁查询的缓存选项，确保每次实际访问数据库取得行锁。 -->
+    <select id="lockTags" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM community_tag ORDER BY id FOR UPDATE
+    </select>
+
+    <select id="selectByName" resultType="map">
+        SELECT code, name, sort_no, enabled FROM community_tag
+        WHERE LOWER(name) = LOWER(#{name})
+        ORDER BY id LIMIT 1
+    </select>
+
+    <insert id="insertTag">
+        INSERT INTO community_tag(code, name, sort_no, enabled)
+        VALUES(#{code}, #{name}, #{sortNo}, #{enabled})
+    </insert>
+
+    <select id="countOtherName" resultType="long">
+        SELECT COUNT(*) FROM community_tag
+        WHERE LOWER(name) = LOWER(#{name}) AND code &lt;&gt; #{code}
+    </select>
+
+    <update id="updateTag">
+        UPDATE community_tag SET name = #{name}, sort_no = #{sortNo}, enabled = #{enabled}
+        WHERE code = #{code}
+    </update>
+
+    <update id="disableTag">
+        UPDATE community_tag SET enabled = 0 WHERE code = #{code}
+    </update>
+</mapper>

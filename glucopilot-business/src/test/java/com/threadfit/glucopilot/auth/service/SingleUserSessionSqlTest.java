@@ -136,7 +136,8 @@ CREATE TABLE user_session(
                 mock(EmailCodeMailSender.class),
                 mock(VerificationCodeConsumer.class),
                 mock(com.threadfit.glucopilot.user.cancellation.service.AccountCancellationRecovery.class),
-                mock(CancelRecoverTicketStore.class));
+                mock(CancelRecoverTicketStore.class),
+                mock(com.threadfit.glucopilot.auth.support.DevelopmentSmsCodeLogger.class));
     }
 
     private AuthService service(long userId) {

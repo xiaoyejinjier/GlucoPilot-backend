@@ -1634,12 +1634,14 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 | 两次请求 | 原生接口把音频放在 OSS 临时地址（`output.audio.url`，约 7 天过期），要再 GET 一次取字节；`output.audio.data`（base64）作为兜底 |
 | 实测体积 | 24 字 → **约 58,000 字节 mp3**（≈168ms/字，比 wav 小 4 倍，600 字 ≈ 1.4MB） |
 | Content-Type | 按存储键扩展名给（`mp3 → audio/mpeg`）：写死 `audio/wav` 会「有文件但播不出声」 |
-| 分段 | 长回答按 **120 字**（`ai.speech.tts.segment-chars`）在句末切成多段，每段一条独立资产；返回 `segments[]`，前端顺序连播（只播第一段等于念不完整）。短文本仍是一段 |
+| 分段 | 长回答按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切开：首段短是为了让第一句尽快出声，后续变长是为了少切几刀、少几次请求；每段一条独立资产，返回 `segments[]`，前端顺序连播（只播第一段等于念不完整）。短文本仍是一段 |
+| 并发合成 | `ai.speech.tts.synthesize-parallelism=3`：多段用有界线程池（队列 32、`CallerRunsPolicy`）**并发**调上游再按序 join。串行 7 段要 26 秒（实测），并发后约 1/3；线程池在 `@PreDestroy` 里 `shutdown()` |
+| 命中记账 | `GET` 取音频时 `touchHit(asset_key)` 累加 `hit_count`：没有它就看不出「到底是缓存命中还是每次重合成」 |
 | 缓存 | 资产键 `sha256(文本|音色|模型|期望格式)`，**按段计算**：同句第二次直接命中（实测 `cached=true`，0 次上游调用）；多段里只重写没命中的段 |
 | 单飞 | 靠 `uk_tta_key(asset_key, is_deleted)` 唯一键占位，不是 Redis 锁；别人正在合成时轮询等待 |
 | 限流 | 6 次/分、100 次/天（**一次请求只计一次**，与分几段无关；只计未命中） |
 | 清理 | `SpeechAssetCleanupJob` 每天 01:20 删过期对象再标行（先删对象，否则丢了 `storage_key` 就是永久垃圾） |
-| 配置 | `ai.speech.tts.{enabled,model,voice,format,rate,segment-chars,native-base-url,native-path,max-chars,cache-days,max-per-minute,max-per-day}` |
+| 配置 | `ai.speech.tts.{enabled,model,voice,format,rate,first-segment-chars,segment-chars,synthesize-parallelism,native-base-url,native-path,max-chars,cache-days,max-per-minute,max-per-day}` |
 
 **关键坑（已写进代码注释）**：取音频必须 `client.get().uri(URI.create(url))`，不能用 `uri(String)`——
 后者会走模板展开并重新编码查询串，而 OSS 预签名是对**原样查询串**签的，重新编码立刻 `403 SignatureDoesNotMatch`
@@ -1647,17 +1649,20 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 
 ### 19.3 前端
 
-- `utils/speech-player.js`：单例 `InnerAudioContext` + `wx.downloadFile`（带 `Authorization` 换临时文件）+ 订阅广播；`speak()` 接收 `segments[]` 排队连播（`onEnded` 推进、`prefetch` 预取下一段、`session` 计数丢弃「停止后才回来的下载」）。
-- `components/speech-play/*`：一个按钮三态（合成中/播放中/停止）；多段时按 `groupKey` 认定「同一条回答」。
+- `utils/speech-player.js`：**A/B 两个** `InnerAudioContext` 交替（新段先 `play()` 再停旧段——同一实例上 stop→换 src→play 会被部分机型吞掉，段间卡住不动）、`wx.downloadFile`（带 `Authorization` 换临时文件）、**预取窗口 3**（起播首段后立刻下载后面 3 段，`inflight` 去重）、**失败重试 2 次退避 300ms**、**非首段失败跳过继续播**（首段失败才报错）、**落盘复用**（`wx.getFileSystemManager().copyFile` 到 `USER_DATA_PATH/tts/`，最多 24 个按落盘顺序淘汰）；`speak()` 接收 `segments[]` 排队连播（`onEnded` 推进），`session` 计数丢弃「停止后才回来的下载」。
+- `components/speech-play/*`：一个按钮三态（合成中/播放中/停止），失败时把服务端文案（含「今天的语音播报次数已用完」）用 toast 透出；多段时按 `groupKey` 认定「同一条回答」。
+- `services/api.js` 的 `synthesizeSpeech` 超时 **60 秒**：服务端要等全部段合成完才返回，30 秒会卡在边缘（8 段以上必超时，而超时被 `.catch` 吞掉就成了「只有部分播报」）。
 - `pages/voice`：回答下方播报按钮；`onSend/onHide/onUnload` 一律停播；`maybeAutoSpeak()` 按设置决定是否自动播。
 - 设置项 `ttsAutoPlay`（默认 **关**）/`ttsVoice`（默认服务端 Cherry），落在 `user_setting`。
 
 ### 19.4 已知边界
 
 1. **仍不是流式**：多段是「合成完第一段就能开播，剩下的边播边合」，但每段仍要等合成返回，段首约有 0.3~1 秒加载。
-2. **无逐句高亮**：`output.audio` 不含时间轴，无法做「读到哪句高亮哪句」。
-3. **单音色**：一条回答内不切换音色；语速是服务端全局 `rate`，用户不可调。
-4. **mp3 无精确时长**：`VBR` 下时长由前端估算（`字节数/16KBps`），不用于计费或审计。
+2. **段间不是无缝**：A/B 交替只能把空隙压到几十~几百毫秒，小程序 `InnerAudioContext` 做不到样本级 gapless（要做需要 Web Audio 的绝对时钟调度，小程序没有）。
+3. **首包仍要等**：`POST /speech-syntheses` 在全部段合成完才返回（并发 3 路后约为串行的 1/3），所以「点播报 → 出声」的等待与段数相关；想更快只能改成「先返回首段、其余段再拉」的两段式接口。
+4. **无逐句高亮**：`output.audio` 不含时间轴，无法做「读到哪句高亮哪句」。
+5. **单音色**：一条回答内不切换音色；语速是服务端全局 `rate`，用户不可调。
+6. **mp3 无精确时长**：`VBR` 下时长由前端估算（`字节数/16KBps`），不用于计费或审计。
 
 ---
 

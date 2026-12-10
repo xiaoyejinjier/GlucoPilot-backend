@@ -608,11 +608,13 @@ community_comment(1) ──< community_moderation_hit(target_type='COMMENT', tar
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | BIGINT UNSIGNED | 主键 |
-| `asset_key` | CHAR(64) | `sha256(清洗后文本\|音色\|模型\|格式)`，**缓存与单飞的唯一依据** |
+| `asset_key` | CHAR(64) | `sha256(段文本\|音色\|模型\|格式)`，**缓存与单飞的唯一依据**（长回答按 120 字分段后，每段各有自己的键） |
 | `storage_key` | VARCHAR(255) | 对象存储键；`status=0`（生成中）时为空 |
 | `voice_code` | VARCHAR(40) | 音色编码（当前单音色 `Cherry`） |
-| `model_code` | VARCHAR(60) | TTS 模型编码（当前 `qwen3-tts-flash`） |
-| `char_count` | INT UNSIGNED | 参与合成的字符数（截断后的值，不是原文长度） |
+| `model_code` | VARCHAR(60) | TTS 模型编码（当前 `qwen-audio-tts`） |
+| `char_count` | INT UNSIGNED | 参与合成的字符数（截断后的值，不是原文长度；分段后是**该段**的字数） |
+| `seg_no` | SMALLINT UNSIGNED | 该段在整条回答里的序号（从 0 开始） |
+| `segment_count` | SMALLINT UNSIGNED | 这条回答一共几段——用于「同一次播报的段」聚合，不参与缓存键 |
 | `status` | TINYINT UNSIGNED | `0` 生成中 / `1` 就绪 / `2` 失败（`chk_tta_status` 约束） |
 | `hit_count` | INT UNSIGNED | 缓存命中次数（观测去重收益） |
 | `last_hit_at` | DATETIME(3) | 最近一次命中时间 |

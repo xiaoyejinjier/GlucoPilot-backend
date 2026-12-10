@@ -1626,17 +1626,20 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 
 | 项 | 值 |
 | --- | --- |
-| 接口 | `POST /api/v1/speech-syntheses`（合成）/ `GET /api/v1/speech-syntheses/{assetKey}`（取音频） |
-| 上游 | **原生** `POST {native-base-url}{native-path}`，模型 `qwen3-tts-flash`，body `{"model":…,"input":{"text":…,"voice":…}}` |
+| 接口 | `POST /api/v1/speech-syntheses`（合成，返回若干段）/ `GET /api/v1/speech-syntheses/{assetKey}`（取某一段音频） |
+| 上游 | **原生** `POST {native-base-url}{native-path}`，模型 `qwen-audio-tts`（DashScope 原生合成模型），body `{"model":…,"input":{"text":…,"voice":…,"format":"mp3"},"parameters":{"rate":1.2}}` |
 | 为什么不用兼容层 | `POST /compatible-mode/v1/audio/speech` 实测 **404**：百炼的 OpenAI 兼容层只有 chat，没有 TTS |
+| 为什么换 `qwen-audio-tts` | `qwen3-tts-flash` 只回 wav、`input.format` 不生效（24 字 246KB，600 字约 5.8MB）；`qwen-audio-tts` 支持 `format=mp3` + `rate` 语速 |
+| 语速 | `rate=1.2`（`ai.speech.tts.rate`）：默认语速偏慢，念长回答明显拖沓 |
 | 两次请求 | 原生接口把音频放在 OSS 临时地址（`output.audio.url`，约 7 天过期），要再 GET 一次取字节；`output.audio.data`（base64）作为兜底 |
-| 实测体积 | 24 字 → **245,804 字节 wav**（约 5.1 秒，≈48KB/s）；`input.format` 不生效，回传固定 `.wav` |
-| Content-Type | 按存储键扩展名给（`wav → audio/wav`）：写死 `audio/mpeg` 会「有文件但播不出声」 |
-| 缓存 | 资产键 `sha256(文本|音色|模型|期望格式)`；同句第二次直接命中（实测 `cached=true`，0 次上游调用） |
+| 实测体积 | 24 字 → **约 58,000 字节 mp3**（≈168ms/字，比 wav 小 4 倍，600 字 ≈ 1.4MB） |
+| Content-Type | 按存储键扩展名给（`mp3 → audio/mpeg`）：写死 `audio/wav` 会「有文件但播不出声」 |
+| 分段 | 长回答按 **120 字**（`ai.speech.tts.segment-chars`）在句末切成多段，每段一条独立资产；返回 `segments[]`，前端顺序连播（只播第一段等于念不完整）。短文本仍是一段 |
+| 缓存 | 资产键 `sha256(文本|音色|模型|期望格式)`，**按段计算**：同句第二次直接命中（实测 `cached=true`，0 次上游调用）；多段里只重写没命中的段 |
 | 单飞 | 靠 `uk_tta_key(asset_key, is_deleted)` 唯一键占位，不是 Redis 锁；别人正在合成时轮询等待 |
-| 限流 | 6 次/分、100 次/天（**只计未命中**：重复播报不该被次数挡住） |
+| 限流 | 6 次/分、100 次/天（**一次请求只计一次**，与分几段无关；只计未命中） |
 | 清理 | `SpeechAssetCleanupJob` 每天 01:20 删过期对象再标行（先删对象，否则丢了 `storage_key` 就是永久垃圾） |
-| 配置 | `ai.speech.tts.{enabled,model,voice,format,native-base-url,native-path,max-chars,cache-days,max-per-minute,max-per-day}` |
+| 配置 | `ai.speech.tts.{enabled,model,voice,format,rate,segment-chars,native-base-url,native-path,max-chars,cache-days,max-per-minute,max-per-day}` |
 
 **关键坑（已写进代码注释）**：取音频必须 `client.get().uri(URI.create(url))`，不能用 `uri(String)`——
 后者会走模板展开并重新编码查询串，而 OSS 预签名是对**原样查询串**签的，重新编码立刻 `403 SignatureDoesNotMatch`
@@ -1644,17 +1647,17 @@ ChatSummaryServiceImpl ──► utilityChatClient, ChatMessageMapper, ChatSessi
 
 ### 19.3 前端
 
-- `utils/speech-player.js`：单例 `InnerAudioContext` + `wx.downloadFile`（带 `Authorization` 换临时文件）+ 订阅广播，避免多个按钮各自起播放器。
-- `components/speech-play/*`：一个按钮三态（合成中/播放中/停止）。
+- `utils/speech-player.js`：单例 `InnerAudioContext` + `wx.downloadFile`（带 `Authorization` 换临时文件）+ 订阅广播；`speak()` 接收 `segments[]` 排队连播（`onEnded` 推进、`prefetch` 预取下一段、`session` 计数丢弃「停止后才回来的下载」）。
+- `components/speech-play/*`：一个按钮三态（合成中/播放中/停止）；多段时按 `groupKey` 认定「同一条回答」。
 - `pages/voice`：回答下方播报按钮；`onSend/onHide/onUnload` 一律停播；`maybeAutoSpeak()` 按设置决定是否自动播。
 - 设置项 `ttsAutoPlay`（默认 **关**）/`ttsVoice`（默认服务端 Cherry），落在 `user_setting`。
 
 ### 19.4 已知边界
 
-1. **wav 不压缩**：600 字上限约 5.8MB，移动流量下代价明显（当前策略是整段播报，不做流式分片）。
-2. **无流式播放**：要等整段合成完才能开始播（首字延迟 ≈ 合成耗时，实测 1~3 秒）。
-3. **单音色**：不支持在一条回答里切换音色，也不支持语速/情感参数（原生接口当前不透出）。
-4. **无逐句高亮**：`output.audio` 不含时间轴，无法做「读到哪句高亮哪句」。
+1. **仍不是流式**：多段是「合成完第一段就能开播，剩下的边播边合」，但每段仍要等合成返回，段首约有 0.3~1 秒加载。
+2. **无逐句高亮**：`output.audio` 不含时间轴，无法做「读到哪句高亮哪句」。
+3. **单音色**：一条回答内不切换音色；语速是服务端全局 `rate`，用户不可调。
+4. **mp3 无精确时长**：`VBR` 下时长由前端估算（`字节数/16KBps`），不用于计费或审计。
 
 
 

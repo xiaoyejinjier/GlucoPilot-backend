@@ -139,8 +139,8 @@ class MinioObjectStorageServiceTest {
             throw new IllegalStateException(e);
         }
 
-        // 一次性凭证：同一 token 二次消费必须拒绝
-        assertThrows(IllegalArgumentException.class,
+        // 一次性凭证：同一 token 二次消费必须拒绝（410 语义，前端据此换凭证重传）
+        assertThrows(UploadCredentialExpiredException.class,
                 () -> storageService.acceptUpload(token, new ByteArrayInputStream(body), body.length));
     }
 

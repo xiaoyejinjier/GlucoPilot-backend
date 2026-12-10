@@ -1428,10 +1428,10 @@ community 按 `controller / dto / entity / mapper / service / support` 分类；
 | `POST` | `/api/v1/speech-syntheses` | 入参 `{text, voice?}`，返回 `{assetKey, audioUrl, chars, cached, voice, format, segments:[{assetKey, audioUrl, chars}]}` |
 | `GET` | `/api/v1/speech-syntheses/{assetKey}` | 返回音频字节流，`Content-Type` 按实际格式（`format=mp3` → `audio/mpeg`；`Cache-Control: private, max-age=604800`） |
 
-- **播报粒度是整段，但长回答会分段**：客户端把该轮 AI 回复的整段文本一次提交，服务端按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切成多段，每段一条独立音频，`segments[]` 按原顺序返回；各段在服务端**并发合成**（`synthesize-parallelism=3`），客户端顺序连播（只播 `segments[0]` 等于念不完整）。
+- **播报粒度是整段，但长回答会分段**：客户端把该轮 AI 回复的整段文本一次提交，服务端按 **首段 80 字、之后每段 240 字**（`ai.speech.tts.first-segment-chars` / `segment-chars`）在句末切成多段，每段一条独立音频，`segments[]` 按原顺序返回；各段在服务端**并发合成**（`synthesize-parallelism=4`），客户端顺序连播（只播 `segments[0]` 等于念不完整）。
 - **客户端超时要按「段数」放宽**：接口在全部段合成完才返回，小程序侧 `synthesizeSpeech` 用 **60 秒**；按 30 秒会在 8 段以上必超时，表现为「只播了一部分」。
 - **上游是百炼原生接口**：`POST {ai.speech.tts.native-base-url}{native-path}`（`/api/v1/services/aigc/multimodal-generation/generation`），body `{"model":"qwen-audio-tts","input":{"text":…,"voice":…,"format":"mp3"},"parameters":{"rate":1.2}}`；**兼容层没有 TTS**（`/compatible-mode/v1/audio/speech` 是 404）。上游回的是 OSS 临时地址，服务端再下载一次取字节。
-- `text` 上限 **600 字**（`ai.speech.tts.max-chars`）：超长时在最后一个句号/问号/感叹号/分号处截断，不切半句；`voice` 缺省取配置 `Cherry`，请求里可覆盖。
+- `text` 上限 **2000 字**（`ai.speech.tts.max-chars`）：这是「一条回答最多念多少」的安全网，超长时在最后一个句号/问号/感叹号/分号处截断，不切半句；**它不决定单次上游请求的长度**（那由 `first-segment-chars` / `segment-chars` 决定），所以调大它不会让单次合成变慢。历史上这里是 600，把一条 892 字的回答截在「第二步：等待 15 分钟复测血糖」处，用户听到一半就没声了。`voice` 缺省取配置 `longanhuan_v3.1`，请求里可覆盖。
 - **缓存键 = 内容指纹，按段计算**：`sha256(段文本|voice|model|format)`；命中直接返回同一 `assetKey`（`cached=true`），音频走对象存储 + `tts_audio_asset` 索引，落盘后 30 天过期清理（`ai.speech.tts.cache-days`）。
 - **限流**：每用户 **6 次/分钟**（`ai:tts:rate:{uid}`）+ **100 次/天**（`ai:tts:quota:{uid}:{yyyyMMdd}`，只计缓存未命中的真实合成）；**一次请求只计一次**，与分几段无关；超限 `429`。
 - **失败语义**：`text` 为空/纯符号 → `400`；上游不可用/未配置文本模型 → `503`（客户端提示「稍后再试」，不重试）；`assetKey` 不存在或未就绪 → `404`；同一文本并发请求只有一个占位者真正合成，其余轮询等它就绪（单飞）。

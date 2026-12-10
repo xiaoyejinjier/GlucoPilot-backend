@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.*;
 
 import java.util.List;
 
+/** 问诊数据访问接口；SQL位于同名XML，行锁和写操作参与服务层事务。 */
 @Mapper
 public interface ConsultationMapper {
     List<ConsultationTopic> topics();
@@ -15,14 +16,32 @@ public interface ConsultationMapper {
 
     /** 管理端分页仍使用数据库过滤，不返回已软删除记录。 */
     long adminCount(@Param("status") String status, @Param("keyword") String keyword);
-    List<ConsultationRow> adminList(@Param("status") String status, @Param("keyword") String keyword,
-            @Param("limit") int limit, @Param("offset") long offset);
-    int editCase(@Param("id") long id, @Param("form") EditRequest form);
-    int deleteCase(@Param("id") long id, @Param("version") long version);
-    int unlinkImages(@Param("id") long id);
-    int recordChange(@Param("id") long id, @Param("actor") long actor,
-            @Param("role") String role, @Param("action") String action, @Param("version") long version);
 
+    /** 按求助ID倒序分页查询管理端求助摘要。 */
+    List<ConsultationRow> adminList(
+            @Param("status") String status,
+            @Param("keyword") String keyword,
+            @Param("limit") int limit,
+            @Param("offset") long offset);
+
+    /** 仅在待接诊、未删除且版本匹配时更新患者填写的内容，并递增版本。 */
+    int editCase(@Param("id") long id, @Param("form") EditRequest form);
+
+    /** 条件软删除待接诊求助，返回影响行数供服务层判断冲突。 */
+    int deleteCase(@Param("id") long id, @Param("version") long version);
+
+    /** 替换图片时先解除原关联，媒体对象本身保持不变。 */
+    int unlinkImages(@Param("id") long id);
+
+    /** 记录操作者身份、修改或删除动作及操作后的求助版本。 */
+    int recordChange(
+            @Param("id") long id,
+            @Param("actor") long actor,
+            @Param("role") String role,
+            @Param("action") String action,
+            @Param("version") long version);
+
+    /** 校验图片属于该患者且符合问诊图片用途。 */
     int ownedImage(@Param("user") long user, @Param("media") long media);
 
     int linkImage(@Param("id") long id, @Param("media") long media, @Param("sort") int sort);

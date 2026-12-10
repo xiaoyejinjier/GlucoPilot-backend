@@ -1,5 +1,7 @@
 package com.threadfit.glucopilot.ai.business.speech.support;
 
+import lombok.extern.slf4j.Slf4j;
+
 import java.util.regex.Pattern;
 
 /**
@@ -17,6 +19,7 @@ import java.util.regex.Pattern;
  *   <li>超过上限时在句号处截断，不硬切分词，避免念出半个词。</li>
  * </ul>
  */
+@Slf4j
 public final class SpeechTextSanitizer {
 
     /** 围栏代码块：整块丢弃（代码念出来没有意义）。 */
@@ -108,11 +111,16 @@ public final class SpeechTextSanitizer {
      * 在 {@code maxChars} 以内找最后一个句末标点截断。
      *
      * <p>找不到标点（长句或列表）才硬切——硬切也保证不超限，宁可少念半句也不拖长音频。
+     *
+     * <p>截断一定是**丢内容**，所以记一条 warn：真出现「播报念到一半停住」时，
+     * 先来这里看是不是上限设小了（历史上 600 字上限就吞掉了一条 916 字回答的后半截）。
      */
     private static String cutAtSentence(String text, int maxChars) {
         if (text.length() <= maxChars) {
             return text;
         }
+        log.warn("播报文本超过上限，按句截断：{} → 最多 {} 字（详情见 ai.speech.tts.max-chars）",
+                text.length(), maxChars);
         String head = text.substring(0, maxChars);
         int lastEnd = -1;
         for (char mark : new char[] {'。', '！', '？', '；', '!', '?', ';'}) {

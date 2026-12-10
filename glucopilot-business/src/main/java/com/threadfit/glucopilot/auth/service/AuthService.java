@@ -8,6 +8,7 @@ import com.threadfit.glucopilot.auth.entity.AuthEmailCode;
 import com.threadfit.glucopilot.auth.entity.AuthSmsCode;
 import com.threadfit.glucopilot.auth.entity.UserSession;
 import com.threadfit.glucopilot.auth.mail.EmailCodeMailSender;
+import com.threadfit.glucopilot.auth.support.DevelopmentSmsCodeLogger;
 import com.threadfit.glucopilot.auth.mapper.AuthEmailCodeMapper;
 import com.threadfit.glucopilot.auth.mapper.AuthSmsCodeMapper;
 import com.threadfit.glucopilot.auth.mapper.UserSessionMapper;
@@ -41,6 +42,7 @@ import java.time.ZoneId;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+/** 用户登录与验证码服务，负责身份核对、验证码保存及登录会话创建。 */
 @Service
 @RequiredArgsConstructor
 public class AuthService {
@@ -64,6 +66,7 @@ public class AuthService {
     private final VerificationCodeConsumer verificationCodeConsumer;
     private final AccountCancellationRecovery cancellationRecovery;
     private final CancelRecoverTicketStore recoverTicketStore;
+    private final DevelopmentSmsCodeLogger smsCodeLogger;
 
     /** 短信发送冷却：phone -> 上次发送时间戳（进程内内存，重启清空） */
     private final ConcurrentHashMap<String, AtomicLong> smsCooldown = new ConcurrentHashMap<>();
@@ -91,6 +94,7 @@ public class AuthService {
         return finishLogin(account, session, isNew);
     }
 
+    /** 保存有时效的验证码并执行发送冷却；测试码日志由环境策略单独控制。 */
     public AuthDtos.SmsCodeResponse sendSmsCode(AuthDtos.SmsCodeRequest request) {
         String scene = request.getScene().trim().toLowerCase();
         if (!"login".equals(scene)
@@ -118,9 +122,7 @@ public class AuthService {
         row.setClientIp(RequestContext.getClientIp());
         authSmsCodeMapper.insert(row);
 
-        // 开发环境：日志可见验证码；生产应走短信网关且禁止打码
-        org.slf4j.LoggerFactory.getLogger(AuthService.class)
-                .info("sms code phone={} scene={} code={}", request.getPhone(), scene, code);
+        smsCodeLogger.logIssued(request.getPhone(), scene, code);
 
         return AuthDtos.SmsCodeResponse.builder().expireIn(SMS_EXPIRE_SECONDS).build();
     }

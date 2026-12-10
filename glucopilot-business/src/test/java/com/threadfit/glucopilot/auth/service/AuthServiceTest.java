@@ -18,6 +18,7 @@ import com.threadfit.glucopilot.auth.entity.AuthSmsCode;
 import com.threadfit.glucopilot.auth.entity.UserSession;
 import com.threadfit.glucopilot.auth.mapper.AuthSmsCodeMapper;
 import com.threadfit.glucopilot.auth.mapper.UserSessionMapper;
+import com.threadfit.glucopilot.auth.support.DevelopmentSmsCodeLogger;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.enums.CodeEnum;
 import com.threadfit.glucopilot.common.exception.BizException;
@@ -58,6 +59,7 @@ class AuthServiceTest {
     @Mock private VerificationCodeConsumer verificationCodeConsumer;
     @Mock private AccountCancellationRecovery cancellationRecovery;
     @Mock private CancelRecoverTicketStore recoverTicketStore;
+    @Mock private DevelopmentSmsCodeLogger smsCodeLogger;
 
     @InjectMocks private AuthService service;
 
@@ -177,7 +179,12 @@ class AuthServiceTest {
 
         // 60 秒冷却窗口内二次发送被拒，且不重复落库
         assertThrows(BizException.class, () -> service.sendSmsCode(request));
-        verify(authSmsCodeMapper).insert(any(AuthSmsCode.class));
+        var saved = ArgumentCaptor.forClass(AuthSmsCode.class);
+        verify(authSmsCodeMapper).insert(saved.capture());
+        assertEquals("13800000000", saved.getValue().getPhone());
+        assertEquals("login", saved.getValue().getScene());
+        assertEquals(6, saved.getValue().getVerifyCode().length());
+        verify(smsCodeLogger).logIssued("13800000000", "login", saved.getValue().getVerifyCode());
     }
 
     @Test

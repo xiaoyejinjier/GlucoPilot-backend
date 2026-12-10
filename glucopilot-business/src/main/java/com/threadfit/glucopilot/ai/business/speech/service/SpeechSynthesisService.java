@@ -5,6 +5,7 @@ import com.threadfit.glucopilot.ai.business.speech.dto.SpeechDtos;
 import com.threadfit.glucopilot.ai.business.speech.entity.TtsAudioAsset;
 import com.threadfit.glucopilot.ai.business.speech.mapper.TtsAudioAssetMapper;
 import com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSanitizer;
+import com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSegmenter;
 import com.threadfit.glucopilot.ai.config.properties.AIProperties;
 import com.threadfit.glucopilot.ai.support.lock.AiConcurrencyPolicy;
 import com.threadfit.glucopilot.common.api.ErrorCode;
@@ -29,8 +30,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -125,11 +128,20 @@ public class SpeechSynthesisService {
     }
 
     /**
-     * 合成（或命中缓存）一段播报音频。
+     * 合成（或命中缓存）一条回答的播报音频。
+     *
+     * <h2>为什么返回多段</h2>
+     * 整条回答合成成一整段音频会同时踩三个坑：文件几十 MB、下载容易超时、
+     * 长音频在小程序里播到一半会中断。所以文本先被
+     * {@link com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSegmenter} 切成
+     * ≤{@code segment-chars} 的小段，每段独立走「缓存 → 占位 → 合成 → 存对象」，
+     * 返回给前端顺序连播；某一段失败也只影响那一段（下次重试只补那一段）。
+     *
+     * <p>限流按「请求」计一次（不是按段）：一个 5 段的回答不该吃掉 5 次配额。
      *
      * @param userId  当前用户，用于限流与额度
      * @param request 待播报文本与可选音色
-     * @return 资产键、取音频的相对地址、实际字符数与是否命中缓存
+     * @return 段列表 + 兼容用的首段信息 + 总字符数 + 是否全部命中缓存
      */
     public SpeechDtos.SynthesisResult synthesize(long userId, SpeechDtos.SynthesisRequest request) {
         SpeechProperties.Tts tts = properties.getTts();
@@ -142,24 +154,71 @@ public class SpeechSynthesisService {
         if (text.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "这段回答里没有可播报的文字");
         }
+        List<String> pieces = SpeechTextSegmenter.split(text, tts.getSegmentChars());
+        if (pieces.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "这段回答里没有可播报的文字");
+        }
 
+        List<SpeechDtos.SynthesisSegment> segments = new ArrayList<>(pieces.size());
+        boolean allCached = true;
+        boolean quotaCharged = false;
+        for (int i = 0; i < pieces.size(); i++) {
+            String piece = pieces.get(i);
+            SegmentOutcome outcome = synthesizeSegment(userId, piece, voice, model, format,
+                    !quotaCharged, i, pieces.size());
+            if (!outcome.cached()) {
+                allCached = false;
+                quotaCharged = true;
+            }
+            segments.add(new SpeechDtos.SynthesisSegment(outcome.assetKey(),
+                    FileVos.SPEECH_AUDIO_PATH.replace("{assetKey}", outcome.assetKey()), piece.length()));
+        }
+        SpeechDtos.SynthesisSegment first = segments.get(0);
+        return new SpeechDtos.SynthesisResult(first.assetKey(), first.audioUrl(), text.length(),
+                allCached, segments);
+    }
+
+    /**
+     * 合成（或命中缓存）**一段**文本。
+     *
+     * <p>流程与单段实现一致：查缓存 → 未命中则限流并占位（{@code uk_tta_key} 唯一键单飞）→
+     * 别人正在合成则等它就绪 → 否则真正调上游。
+     *
+     * @param userId      当前用户
+     * @param text        本段文本（已清洗、已切分）
+     * @param voice       音色编码
+     * @param model       模型编码
+     * @param format      输出格式
+     * @param chargeQuota 本次未命中时是否计入限流/额度（同一请求只有第一段计）
+     * @param segNo       本段在整条回答里的序号（从 0 开始）
+     * @param segmentCount 整条回答共分几段
+     * @return 本段资产键 + 是否命中缓存
+     */
+    private SegmentOutcome synthesizeSegment(long userId, String text, String voice, String model,
+                                             String format, boolean chargeQuota, int segNo,
+                                             int segmentCount) {
+        SpeechProperties.Tts tts = properties.getTts();
         String assetKey = assetKey(text, voice, model, format);
 
         // 1. 命中缓存：不再限流（重复播报不应该被"次数"挡住）
         TtsAudioAsset cached = assetMapper.selectByKey(assetKey);
         if (cached != null && isReady(cached)) {
             assetMapper.touchHit(assetKey);
-            return result(assetKey, text.length(), true);
+            return new SegmentOutcome(assetKey, true);
         }
 
         // 2. 未命中：先限流再占位
         if (cached == null) {
-            concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
-            cached = claim(assetKey, voice, model, text.length(), userId);
+            if (chargeQuota) {
+                concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
+            }
+            cached = claim(assetKey, voice, model, text.length(), userId, segNo, segmentCount);
         } else if (cached.getStatus() != null && cached.getStatus() == 2) {
             // 上次失败过：重新占位（CAS 到 0），抢不到说明别人已经抢到了，走等待分支
             if (assetMapper.reclaimFailed(assetKey, userId) == 1) {
-                concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
+                if (chargeQuota) {
+                    concurrencyPolicy.checkSynthesisLimits(userId, tts.getMaxPerMinute(), tts.getMaxPerDay());
+                }
                 cached = assetMapper.selectByKey(assetKey);
             }
         }
@@ -168,19 +227,28 @@ public class SpeechSynthesisService {
         }
         if (isReady(cached)) {
             assetMapper.touchHit(assetKey);
-            return result(assetKey, text.length(), true);
+            return new SegmentOutcome(assetKey, true);
         }
         if (cached.getStatus() != null && cached.getStatus() == 0 && !isMine(cached, userId)) {
             // 别人正在合成同一句：等它就绪，避免重复付费
             TtsAudioAsset ready = awaitReady(assetKey);
             if (ready != null) {
                 assetMapper.touchHit(assetKey);
-                return result(assetKey, text.length(), true);
+                return new SegmentOutcome(assetKey, true);
             }
             throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "这段语音正在生成，请稍后再试");
         }
 
-        return generate(assetKey, text, voice, model, format, userId);
+        return new SegmentOutcome(generate(assetKey, text, voice, model, format, userId), false);
+    }
+
+    /**
+     * 一段的合成结果。
+     *
+     * @param assetKey 资产键
+     * @param cached   是否命中缓存
+     */
+    private record SegmentOutcome(String assetKey, boolean cached) {
     }
 
     /**
@@ -253,9 +321,17 @@ public class SpeechSynthesisService {
 
     /**
      * 真正的合成：占位行由调用方保证是"我的且生成中"。
+     *
+     * @param assetKey 资产键（占位行主键）
+     * @param text     本段文本
+     * @param voice    音色编码
+     * @param model    模型编码
+     * @param format   输出格式
+     * @param userId   当前用户（写 updated_by）
+     * @return 资产键
      */
-    private SpeechDtos.SynthesisResult generate(String assetKey, String text, String voice,
-                                                String model, String format, long userId) {
+    private String generate(String assetKey, String text, String voice,
+                            String model, String format, long userId) {
         try {
             Audio audio = synthesizeAudio(text, voice, model, format);
             String storageKey = storageKey(assetKey, audio.extension());
@@ -263,7 +339,7 @@ public class SpeechSynthesisService {
             assetMapper.markReady(assetKey, storageKey, userId);
             log.info("语音播报合成完成 asset={} chars={} bytes={} type={}",
                     assetKey, text.length(), audio.bytes().length, audio.contentType());
-            return result(assetKey, text.length(), false);
+            return assetKey;
         } catch (RuntimeException e) {
             assetMapper.markFailed(assetKey, userId);
             log.warn("语音播报合成失败 asset={} chars={} err={}", assetKey, text.length(), e.toString());
@@ -276,26 +352,36 @@ public class SpeechSynthesisService {
      *
      * <h2>为什么不是 OpenAI 兼容的 {@code POST /audio/speech}</h2>
      * 实测 {@code POST https://dashscope.aliyuncs.com/compatible-mode/v1/audio/speech} 返回 404——
-     * 兼容层只做了 chat，没有 TTS。{@code qwen3-tts-flash} 只挂在
-     * {@code /api/v1/services/aigc/multimodal-generation/generation} 上。
+     * 兼容层只做了 chat，没有 TTS。
+     *
+     * <h2>为什么走 {@code /api/v1/services/audio/tts/SpeechSynthesizer}</h2>
+     * 这是 Qwen-Audio-TTS 的专用端点，`input.format` 才真的生效（默认 mp3，实测体积只有 wav 的 1/8），
+     * 还支持 {@code rate}（语速）与 {@code enable_markdown_filter}。早期的
+     * {@code /api/v1/services/aigc/multimodal-generation/generation} 只回 wav、语速不可调。
      *
      * <h2>为什么要两次请求</h2>
-     * 原生接口把音频放在对象存储的临时地址里回传（{@code output.audio.url}，约 7 天过期），
-     * 不是响应体里的字节流；所以要再 GET 一次那一个地址，取到 wav 本体后存进我们自己的桶。
-     * {@code output.audio.data}（base64）在请求了非 URL 模式时才有，作为兜底一起支持。
+     * 原生接口把音频放在对象存储的临时地址里回传（{@code output.audio.url}，24 小时过期），
+     * 不是响应体里的字节流；所以要再 GET 一次那一个地址，取到本体后存进我们自己的桶。
+     * {@code output.audio.data}（base64）在流式/内联模式才有，作为兜底一起支持。
      *
      * <p>包级可见是为了让测试用 spy 直接替换掉网络调用，不必搭 MockWebServer。
      *
-     * @param text  已清洗的播报文本
-     * @param voice 音色编码（如 Cherry）
-     * @param model TTS 模型编码（如 qwen3-tts-flash）
-     * @param format 期望格式，仅在拿不到地址扩展名时兜底
+     * @param text   已清洗、已切分的播报文本
+     * @param voice  音色编码（如 longanhuan_v3.1）
+     * @param model  TTS 模型编码（如 qwen-audio-3.1-tts-flash）
+     * @param format 输出格式（mp3/wav/pcm/opus）
      * @return 音频本体 + 扩展名 + 内容类型
      */
     Audio synthesizeAudio(String text, String voice, String model, String format) {
-        Map<String, Object> body = Map.of(
-                "model", model,
-                "input", Map.of("text", text, "voice", voice));
+        SpeechProperties.Tts tts = properties.getTts();
+        Map<String, Object> input = new java.util.LinkedHashMap<>();
+        input.put("text", text);
+        input.put("voice", voice);
+        input.put("format", format);
+        input.put("sample_rate", tts.getSampleRate());
+        input.put("rate", tts.getRate());
+        input.put("enable_markdown_filter", tts.isMarkdownFilter());
+        Map<String, Object> body = Map.of("model", model, "input", input);
         try {
             String raw = client.post()
                     .uri(properties.getTts().getNativePath())
@@ -447,13 +533,16 @@ public class SpeechSynthesisService {
     }
 
     /** 占位：插入 status=0 的行；唯一键冲突说明别人刚抢到，返回 null 让调用方等待。 */
-    private TtsAudioAsset claim(String assetKey, String voice, String model, int chars, long userId) {
+    private TtsAudioAsset claim(String assetKey, String voice, String model, int chars, long userId,
+                                int segNo, int segmentCount) {
         TtsAudioAsset asset = new TtsAudioAsset();
         asset.setAssetKey(assetKey);
         asset.setStorageKey("");
         asset.setVoiceCode(voice);
         asset.setModelCode(model);
         asset.setCharCount(chars);
+        asset.setSegNo(segNo);
+        asset.setSegmentCount(segmentCount);
         asset.setStatus(0);
         asset.setHitCount(0);
         asset.setCreatedBy(userId);
@@ -542,11 +631,6 @@ public class SpeechSynthesisService {
     private String resolveVoice(SpeechProperties.Tts tts, String requested) {
         String voice = requested == null ? "" : requested.trim();
         return voice.isEmpty() ? tts.getVoice() : voice;
-    }
-
-    private SpeechDtos.SynthesisResult result(String assetKey, int chars, boolean cached) {
-        return new SpeechDtos.SynthesisResult(assetKey,
-                FileVos.SPEECH_AUDIO_PATH.replace("{assetKey}", assetKey), chars, cached);
     }
 
     private static String storageKey(String assetKey, String format) {

@@ -220,6 +220,71 @@ class SpeechSynthesisServiceTest {
         assertThat(audio.contentType()).isEqualTo("audio/wav");
     }
 
+    @Test
+    @DisplayName("长文本切成多段：每段一条资产，返回顺序与原文一致、段字符数相加等于总字符数")
+    void splitsLongTextIntoSegments() {
+        properties.getTts().setSegmentChars(40);
+        when(mapper.selectByKey(anyString())).thenReturn(null);
+        doReturn(new SpeechSynthesisService.Audio(new byte[1024], "mp3", "audio/mpeg"))
+                .when(service).synthesizeAudio(anyString(), anyString(), anyString(), anyString());
+        String first = "血糖".repeat(14) + "。";
+        String second = "饮食".repeat(14) + "。";
+        String third = "运动".repeat(14) + "。";
+
+        SpeechDtos.SynthesisResult result =
+                service.synthesize(9L, new SpeechDtos.SynthesisRequest(first + second + third, null));
+
+        assertThat(result.segments()).hasSize(3);
+        assertThat(result.segments().stream().mapToInt(SpeechDtos.SynthesisSegment::chars).sum())
+                .isEqualTo(result.chars());
+        for (SpeechDtos.SynthesisSegment segment : result.segments()) {
+            assertThat(segment.chars()).isLessThanOrEqualTo(40);
+            assertThat(segment.audioUrl()).endsWith(segment.assetKey());
+        }
+        assertThat(result.assetKey()).isEqualTo(result.segments().get(0).assetKey());
+        assertThat(result.cached()).isFalse();
+    }
+
+    @Test
+    @DisplayName("多段只计一次限流：一条 3 段的回答不该吃掉 3 次配额")
+    void chargesQuotaOncePerRequest() {
+        properties.getTts().setSegmentChars(40);
+        when(mapper.selectByKey(anyString())).thenReturn(null);
+        doReturn(new SpeechSynthesisService.Audio(new byte[1024], "mp3", "audio/mpeg"))
+                .when(service).synthesizeAudio(anyString(), anyString(), anyString(), anyString());
+        String text = "血糖".repeat(14) + "。" + "饮食".repeat(14) + "。" + "运动".repeat(14) + "。";
+
+        SpeechDtos.SynthesisResult result =
+                service.synthesize(9L, new SpeechDtos.SynthesisRequest(text, null));
+
+        assertThat(result.segments()).hasSize(3);
+        verify(policy, Mockito.times(1)).checkSynthesisLimits(anyLong(), Mockito.anyInt(), Mockito.anyInt());
+    }
+
+    @Test
+    @DisplayName("部分段命中缓存：整体 cached=false，只对未命中的段调上游")
+    void mixesCachedAndFreshSegments() {
+        properties.getTts().setSegmentChars(40);
+        String first = "血糖".repeat(14) + "。";
+        String second = "饮食".repeat(14) + "。";
+        TtsAudioAsset cached = ready("tts/2026/12/first.mp3", 1L);
+        cached.setAssetKey(SpeechSynthesisService.assetKey(first, properties.getTts().getVoice(),
+                properties.getTts().getModel(), properties.getTts().getFormat()));
+        when(mapper.selectByKey(anyString())).thenReturn(null);
+        when(mapper.selectByKey(eq(cached.getAssetKey()))).thenReturn(cached);
+        doReturn(new SpeechSynthesisService.Audio(new byte[1024], "mp3", "audio/mpeg"))
+                .when(service).synthesizeAudio(anyString(), anyString(), anyString(), anyString());
+
+        SpeechDtos.SynthesisResult result = service.synthesize(9L,
+                new SpeechDtos.SynthesisRequest(first + second, null));
+
+        assertThat(result.cached()).isFalse();
+        assertThat(result.segments()).hasSize(2);
+        assertThat(result.segments().get(0).assetKey()).isEqualTo(cached.getAssetKey());
+        verify(service, Mockito.times(1))
+                .synthesizeAudio(anyString(), anyString(), anyString(), anyString());
+    }
+
     private static TtsAudioAsset ready(String storageKey, long createdBy) {
         TtsAudioAsset asset = new TtsAudioAsset();
         asset.setAssetKey("a".repeat(64));

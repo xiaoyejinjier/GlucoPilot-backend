@@ -33,8 +33,14 @@ public class TtsAudioAsset extends BaseEntity {
     /** TTS 模型编码。 */
     private String modelCode;
 
-    /** 实际参与合成的字符数。 */
+    /** 实际参与合成的字符数（分段后是本段的字数）。 */
     private Integer charCount;
+
+    /** 本段在整条回答里的序号，从 0 开始。 */
+    private Integer segNo;
+
+    /** 整条回答一共切了几段（同次播报的段靠它聚合）。 */
+    private Integer segmentCount;
 
     /** 0 生成中 / 1 就绪 / 2 失败。 */
     private Integer status;

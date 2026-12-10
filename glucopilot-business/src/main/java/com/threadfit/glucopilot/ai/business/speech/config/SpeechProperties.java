@@ -42,17 +42,38 @@ public class SpeechProperties {
     public static class Tts {
         /** 播报开关；关闭后接口返回"尚未配置"，前端按钮可隐藏。 */
         private boolean enabled = true;
-        /** TTS 模型编码。 */
-        private String model = "qwen3-tts-flash";
-        /** 默认音色编码（qwen-tts 的 Cherry 为女声）；用户偏好为空时用它。 */
-        private String voice = "Cherry";
         /**
-         * 期望的输出格式，仅作「扩展名兜底」与资产键的一部分。
+         * TTS 模型编码。
          *
-         * <p>实测：`qwen3-tts-flash` 的原生接口不认 {@code input.format}，回传的永远是 {@code .wav}
-         * 地址，所以真正的扩展名按下载地址推断，这个值只在拿不到地址扩展名时兜底。
+         * <p>用 {@code qwen-audio-3.1-tts-flash}（专用 TTS 端点）而不是早期的 {@code qwen3-tts-flash}：
+         * 后者只挂在 multimodal-generation 上，返回固定 wav、语速不可调；前者默认就回 mp3，
+         * 还支持 {@code rate}/{@code sample_rate}/{@code enable_markdown_filter}。
+         */
+        private String model = "qwen-audio-3.1-tts-flash";
+        /**
+         * 默认音色编码；用户偏好为空时用它。
+         *
+         * <p>音色 ID 是**跟模型绑定**的：旧模型的 {@code Cherry} 在这个模型上会报
+         * {@code Engine error [411]}，必须换该模型音色表里的 ID（{@code longanhuan_v3.1} 为女声）。
+         */
+        private String voice = "longanhuan_v3.1";
+        /**
+         * 输出音频格式；专用端点真的认这个参数（实测 mp3 只有 wav 的 1/8 体积）。
+         *
+         * <p>它同时是资产键的一部分：换格式等于换资产，不会读到旧格式的缓存。
          */
         private String format = "mp3";
+        /** 语速，0.5~2.0；1.2 是实测「既不赶也不拖」的值（默认 1.0 偏慢）。 */
+        private double rate = 1.2D;
+        /** 采样率（Hz）；24000 足够语音清晰，再高只是变大。 */
+        private int sampleRate = 24000;
+        /**
+         * 是否让上游顺带过滤 Markdown。
+         *
+         * <p>我们自己的 {@link com.threadfit.glucopilot.ai.business.speech.support.SpeechTextSanitizer}
+         * 仍是第一道清洗（还要处理表格/代码块/长度），这里开着只作兜底。
+         */
+        private boolean markdownFilter = true;
         /**
          * 原生接口的 base。
          *
@@ -60,15 +81,25 @@ public class SpeechProperties {
          * （{@code POST /compatible-mode/v1/audio/speech} 返回 404），播报只能走这个原生 base。
          */
         private String nativeBaseUrl = "https://dashscope.aliyuncs.com";
-        /** 原生 TTS 路径：qwen3-tts 系列只在这里提供。 */
-        private String nativePath = "/api/v1/services/aigc/multimodal-generation/generation";
         /**
-         * 单次合成的字符上限。
+         * 原生 TTS 路径。
          *
-         * <p>超过后在句末截断而不是报错：一条 800 字的回答合成 40 秒音频没人听完，
-         * 播前 600 字（约 20 秒）体验更好，剩余部分由前端按"继续播报"推进。
+         * <p>Qwen-Audio-TTS 的专用端点；{@code input.format} 在这里才生效（默认 mp3）。
+         */
+        private String nativePath = "/api/v1/services/audio/tts/SpeechSynthesizer";
+        /**
+         * 单次请求的字符上限（整条回答）。
+         *
+         * <p>超过后在句末截断而不是报错：一条 800 字的回答没人听完，
+         * 播前 600 字体验更好，剩余部分由前端按"继续播报"推进。
          */
         private int maxChars = 600;
+        /**
+         * 单段字符上限：超出的文本会被切成多段，每段一条资产、单独缓存。
+         *
+         * <p>120 字约 10~20 秒音频；调大能减少请求数，但单段下载/播放失败的代价也跟着变大。
+         */
+        private int segmentChars = 120;
         /** 声音资产保留天数；过期由清理任务删除对象与索引行。 */
         private int cacheDays = 30;
         /** 每人每分钟合成次数上限。 */

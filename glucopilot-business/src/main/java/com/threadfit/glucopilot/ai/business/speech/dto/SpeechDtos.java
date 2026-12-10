@@ -40,12 +40,30 @@ public final class SpeechDtos {
             @Size(max = 40, message = "音色编码过长") String voice) { }
 
     /**
+     * 一个可播报的音频段。
+     *
+     * @param assetKey 段资产键（sha256），也是下载路径的最后一段
+     * @param audioUrl 取音频的相对路径
+     * @param chars    本段字符数
+     */
+    public record SynthesisSegment(String assetKey, String audioUrl, int chars) { }
+
+    /**
      * 播报合成结果。
      *
-     * @param assetKey 资产键（sha256），前端缓存与"继续播报"游标都用它
-     * @param audioUrl 取音频的相对路径；用带 Authorization 的下载请求换取临时文件后播放
-     * @param chars    实际参与合成的字符数（可能因截断小于原文）
-     * @param cached   是否命中已有音频；命中时不计入每日额度
+     * <h2>为什么是"段"而不是"一个文件"</h2>
+     * 一条 600 字的回答合成成单个音频有好几分钟、几十 MB，小程序下载会超时、长音频播放会中断。
+     * 服务端按句切成 ≤{@code segment-chars} 的小段、每段独立缓存，前端把 {@code segments}
+     * 顺序连播即可（还能一边播一边预取下一段）。
+     *
+     * <p>{@code assetKey/audioUrl} 是**第一段**的副本，只为兼容「只播一段」的旧调用方。
+     *
+     * @param assetKey 第一段的资产键
+     * @param audioUrl 第一段的下载路径
+     * @param chars    实际参与合成的总字符数（可能因截断小于原文）
+     * @param cached   是否全部命中缓存；只要有一段现合成，就是 false
+     * @param segments 按播放顺序排列的段
      */
-    public record SynthesisResult(String assetKey, String audioUrl, int chars, boolean cached) { }
+    public record SynthesisResult(String assetKey, String audioUrl, int chars, boolean cached,
+                                  java.util.List<SynthesisSegment> segments) { }
 }

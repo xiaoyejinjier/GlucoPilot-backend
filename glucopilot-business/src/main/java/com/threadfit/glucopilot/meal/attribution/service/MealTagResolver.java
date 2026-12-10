@@ -3,8 +3,8 @@ package com.threadfit.glucopilot.meal.attribution.service;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.threadfit.glucopilot.ai.business.meal.dto.MealAnalysisDtos;
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
-import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
 import com.threadfit.glucopilot.meal.attribution.entity.FoodAlias;
+import com.threadfit.glucopilot.meal.attribution.entity.FoodTag;
 import com.threadfit.glucopilot.meal.attribution.entity.FoodTagRel;
 import com.threadfit.glucopilot.meal.attribution.mapper.FoodAliasMapper;
 import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper;
@@ -35,25 +35,19 @@ import java.util.stream.Collectors;
  *   <li>命中不了 → 不打标签（不猜），成分行标「属性未知」。</li>
  * </ol>
  *
- * <p>标签编码顺序按归因优先级稳定排序（ADDED_SUGAR &gt; REFINED_CARB &gt; HIGH_STARCH_VEG &gt; FRIED
- * &gt; HIGH_FAT_PROTEIN &gt; FIBER），便于展示与快照落库一致。
+ * <p>标签顺序与启用状态以 {@code food_tag} 字典为准：停用标签不参与新派生，
+ * 顺序按 {@code priority} 升序（同优先级按编码字典序，保证结果稳定）。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class MealTagResolver {
 
-    private static final List<String> TAG_ORDER = List.of(
-            "ADDED_SUGAR", "REFINED_CARB", "HIGH_STARCH_VEG", "FRIED", "HIGH_FAT_PROTEIN", "FIBER");
-
-    /** 归因优先级排序；新增/未知标签排末尾（indexOf 返回 -1 不能跑到最前）。 */
-    private static final Comparator<String> TAG_PRIORITY = Comparator.comparingInt(code -> {
-        int index = TAG_ORDER.indexOf(code);
-        return index < 0 ? Integer.MAX_VALUE : index;
-    });
-
     private final FoodTagRelMapper foodTagRelMapper;
     private final FoodAliasMapper foodAliasMapper;
+
+    /** 字典只读视图：提供启用集合、展示名与排序依据。 */
+    private final FoodTagCatalog foodTagCatalog;
 
     /** 批量派生（preview/save 链路）：就地改写 items 的 tagCodes 字段（入参为 resolver 浅拷贝后的新列表）。 */
     public void enrichTags(List<ItemInput> items) {
@@ -64,7 +58,7 @@ public class MealTagResolver {
                 .map(item -> new TagSource(item.getLibraryFoodId(), item.getFoodName(),
                         item.getCategoryCode(), item.getCookMethod()))
                 .toList();
-        List<List<String>> derived = deriveAll(sources);
+        List<List<String>> derived = deriveAll(sources, foodTagCatalog.load());
         for (int i = 0; i < items.size(); i++) {
             items.get(i).setTagCodes(derived.get(i));
         }
@@ -79,13 +73,13 @@ public class MealTagResolver {
                 .map(item -> new TagSource(parseId(item.getLibraryFoodId()), item.getFoodName(),
                         item.getCategoryCode(), item.getCookMethod()))
                 .toList();
-        List<List<String>> derived = deriveAll(sources);
+        FoodTagCatalog.Snapshot snapshot = foodTagCatalog.load();
+        List<List<String>> derived = deriveAll(sources, snapshot);
         for (int i = 0; i < items.size(); i++) {
             List<String> codes = derived.get(i);
             items.get(i).setTagCodes(codes);
-            items.get(i).setTagLabels(codes.stream()
-                    .map(code -> MealTagAttribution.TAG_NAMES.getOrDefault(code, code))
-                    .toList());
+            // 展示名改读字典：新增编码不再只能显示原始 code。
+            items.get(i).setTagLabels(snapshot.labelsOf(codes));
         }
     }
 
@@ -105,7 +99,7 @@ public class MealTagResolver {
         }
     }
 
-    private List<List<String>> deriveAll(List<TagSource> sources) {
+    private List<List<String>> deriveAll(List<TagSource> sources, FoodTagCatalog.Snapshot snapshot) {
         Set<Long> libIds = sources.stream()
                 .map(TagSource::libraryFoodId)
                 .filter(Objects::nonNull)
@@ -115,12 +109,12 @@ public class MealTagResolver {
         Set<Long> allIds = new LinkedHashSet<>(libIds);
         allIds.addAll(aliasFoodId.values());
 
-        Map<Long, List<String>> relByFood = loadRels(allIds);
+        Map<Long, List<String>> relByFood = loadRels(allIds, snapshot);
 
         List<List<String>> out = new ArrayList<>(sources.size());
         for (TagSource source : sources) {
             // 拷贝成不可变列表：避免多个 item 共享 loadRels 里的同一个可变列表
-            out.add(List.copyOf(derive(source, relByFood, aliasFoodId)));
+            out.add(List.copyOf(derive(source, relByFood, aliasFoodId, snapshot)));
         }
         return out;
     }
@@ -145,22 +139,30 @@ public class MealTagResolver {
         return result;
     }
 
-    /** 一次性取回所有候选 food_id 的标签，并按归因优先级排序。 */
-    private Map<Long, List<String>> loadRels(Set<Long> ids) {
+    /**
+     * 一次性取回所有候选 food_id 的标签。
+     * <p>停用标签在这里被过滤掉：停用只影响新派生，历史快照仍按原 tag_codes 展示。
+     */
+    private Map<Long, List<String>> loadRels(Set<Long> ids, FoodTagCatalog.Snapshot snapshot) {
         if (ids.isEmpty()) {
             return Map.of();
         }
-        List<FoodTagRel> rels = foodTagRelMapper.selectList(
-                new QueryWrapper<FoodTagRel>().in("food_id", ids));
+        List<FoodTagRel> rels = foodTagRelMapper.selectByFoodIds(ids);
+        Set<String> enabled = snapshot.enabledCodes();
+        Comparator<String> order = priorityOrder(snapshot);
         Map<Long, List<String>> result = new LinkedHashMap<>();
         for (FoodTagRel rel : rels) {
+            if (!enabled.contains(rel.getTagCode())) {
+                continue;
+            }
             result.computeIfAbsent(rel.getFoodId(), k -> new ArrayList<>()).add(rel.getTagCode());
         }
-        result.values().forEach(tags -> tags.sort(TAG_PRIORITY));
+        result.values().forEach(tags -> tags.sort(order));
         return result;
     }
 
-    private List<String> derive(TagSource source, Map<Long, List<String>> relByFood, Map<String, Long> aliasFoodId) {
+    private List<String> derive(TagSource source, Map<Long, List<String>> relByFood,
+                                Map<String, Long> aliasFoodId, FoodTagCatalog.Snapshot snapshot) {
         if (source.libraryFoodId() != null) {
             List<String> tags = relByFood.get(source.libraryFoodId());
             if (tags != null) {
@@ -175,27 +177,44 @@ public class MealTagResolver {
                 return tags;
             }
         }
-        return deriveByRule(source);
+        return deriveByRule(source, snapshot);
     }
 
-    /** 规则兜底：只按品类 / 做法 / 名称特征，不做营养值推断。 */
-    private List<String> deriveByRule(TagSource source) {
+    /** 规则兜底：只按品类 / 做法 / 名称特征，不做营养值推断；停用标签同样不兜底。 */
+    private List<String> deriveByRule(TagSource source, FoodTagCatalog.Snapshot snapshot) {
+        Set<String> enabled = snapshot.enabledCodes();
         List<String> tags = new ArrayList<>(2);
         String name = source.foodName() == null ? "" : source.foodName();
         Integer cat = source.categoryCode();
 
         if (Integer.valueOf(1).equals(cat)
                 && (name.contains("米") || name.contains("面") || name.contains("馒头") || name.contains("粥"))) {
-            tags.add("REFINED_CARB");
+            addIfEnabled(tags, "REFINED_CARB", enabled);
         }
         if (name.contains("土豆") || name.contains("马铃薯") || name.contains("山药")
                 || name.contains("芋头") || name.contains("莲藕") || name.contains("玉米") || name.contains("豌豆")) {
-            tags.add("HIGH_STARCH_VEG");
+            addIfEnabled(tags, "HIGH_STARCH_VEG", enabled);
         }
         if (source.cookMethod() != null && source.cookMethod().contains("炸")) {
-            tags.add("FRIED");
+            addIfEnabled(tags, "FRIED", enabled);
         }
-        tags.sort(TAG_PRIORITY);
+        tags.sort(priorityOrder(snapshot));
         return tags;
+    }
+
+    private static void addIfEnabled(List<String> tags, String code, Set<String> enabled) {
+        if (enabled.contains(code)) {
+            tags.add(code);
+        }
+    }
+
+    /** 排序键：priority 升序，同优先级按编码字典序；字典里没有的编码排末尾。 */
+    private static Comparator<String> priorityOrder(FoodTagCatalog.Snapshot snapshot) {
+        return Comparator
+                .comparingInt((String code) -> {
+                    FoodTag tag = snapshot.byCode().get(code);
+                    return tag == null || tag.getPriority() == null ? Integer.MAX_VALUE : tag.getPriority();
+                })
+                .thenComparing(Comparator.naturalOrder());
     }
 }

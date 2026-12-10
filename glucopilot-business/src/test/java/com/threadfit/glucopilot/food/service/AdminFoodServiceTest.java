@@ -9,6 +9,9 @@ import com.threadfit.glucopilot.food.entity.FoodCategory;
 import com.threadfit.glucopilot.food.entity.FoodNutrition;
 import com.threadfit.glucopilot.food.mapper.FoodCategoryMapper;
 import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
+import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -18,12 +21,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 
@@ -38,8 +43,22 @@ class AdminFoodServiceTest {
     @Mock
     private FoodCatalogCache cache;
 
+    /** 标签关联：这些用例只关心食物主数据，返回空关联即可。 */
+    @Mock
+    private FoodTagRelMapper foodTagRelMapper;
+
+    /** 标签字典：空快照（无标签）足以覆盖列表组装分支。 */
+    @Mock
+    private FoodTagCatalog foodTagCatalog;
+
     @InjectMocks
     private AdminFoodService service;
+
+    @BeforeEach
+    void stubTagCatalog() {
+        lenient().when(foodTagCatalog.load())
+                .thenReturn(new FoodTagCatalog.Snapshot(List.of(), Map.of()));
+    }
 
     @Test
     void sourcePhotoRemainsAvailableAfterApprovalAndDisabling() {
@@ -197,7 +216,7 @@ class AdminFoodServiceTest {
         query.setPageNum(2);
         query.setPageSize(10);
         PageResult<AdminFoodDtos.FoodItem> result =
-                service.pageFoods(1L, " 糙米 ", true, null, query);
+                service.pageFoods(1L, " 糙米 ", true, null, null, query);
 
         assertEquals(2, result.getPageNum());
         assertEquals(10, result.getPageSize());

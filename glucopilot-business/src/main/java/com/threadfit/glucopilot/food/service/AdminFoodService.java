@@ -15,6 +15,10 @@ import com.threadfit.glucopilot.food.entity.FoodCategory;
 import com.threadfit.glucopilot.food.entity.FoodNutrition;
 import com.threadfit.glucopilot.food.mapper.FoodCategoryMapper;
 import com.threadfit.glucopilot.food.mapper.FoodNutritionMapper;
+import com.threadfit.glucopilot.meal.attribution.entity.FoodTag;
+import com.threadfit.glucopilot.meal.attribution.entity.FoodTagRel;
+import com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 
 import lombok.RequiredArgsConstructor;
 
@@ -25,8 +29,12 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -49,6 +57,12 @@ public class AdminFoodService {
 
     /** 分类或食品修改成功时，在同一数据库事务中切换缓存版本。 */
     private final FoodCatalogCache cache;
+
+    /** 食物↔属性标签关联；关联表无软删语义，删除一律走手写 DELETE。 */
+    private final FoodTagRelMapper foodTagRelMapper;
+
+    /** 标签字典只读视图：列表回显名称与保存前校验编码都从这里取。 */
+    private final FoodTagCatalog foodTagCatalog;
 
     /** 查询全部未逻辑删除分类，并转换成管理端分类 DTO。 */
     public List<AdminFoodDtos.FoodCategoryItem> listCategories() {
@@ -142,12 +156,14 @@ public class AdminFoodService {
                                         (a, b) -> a));
 
         // 新创建的食品排在前面，再逐条转换为管理端 DTO。
-        return foodNutritionMapper
+        List<AdminFoodDtos.FoodItem> items = foodNutritionMapper
                 .selectList(
                         new LambdaQueryWrapper<FoodNutrition>().orderByDesc(FoodNutrition::getId))
                 .stream()
                 .map(f -> toFood(f, catNames))
-                .toList();
+                .collect(Collectors.toCollection(ArrayList::new));
+        attachTags(items);
+        return items;
     }
 
     /** 按管理端筛选条件分页查询食品。筛选和分页均在数据库执行，避免管理端 先拉取固定数量的数据后遗漏记录。 */
@@ -156,7 +172,10 @@ public class AdminFoodService {
             String keyword,
             Boolean enabled,
             Boolean pendingReview,
+            String tagCode,
             PageQuery query) {
+        // 标签筛选走 EXISTS 子查询：食物与标签是多对多，直接 JOIN 会让分页 total 重复计数。
+        boolean hasTag = StringUtils.hasText(tagCode);
         LambdaQueryWrapper<FoodNutrition> wrapper =
                 new LambdaQueryWrapper<FoodNutrition>()
                         .eq(categoryId != null, FoodNutrition::getCategoryId, categoryId)
@@ -173,6 +192,11 @@ public class AdminFoodService {
                                 FoodNutrition::getNutritionSource,
                                 "AI_ESTIMATE")
                         .eq(Boolean.TRUE.equals(pendingReview), FoodNutrition::getShelfStatus, 0)
+                        .exists(
+                                hasTag,
+                                "SELECT 1 FROM food_tag_rel r WHERE r.food_id = food_nutrition.id"
+                                        + " AND r.tag_code = {0} AND r.is_deleted = 0",
+                                hasTag ? tagCode.trim() : null)
                         .orderByDesc(FoodNutrition::getId);
 
         Page<FoodNutrition> page =
@@ -186,7 +210,10 @@ public class AdminFoodService {
                                         FoodCategory::getCategoryName,
                                         (a, b) -> a));
         List<AdminFoodDtos.FoodItem> records =
-                page.getRecords().stream().map(food -> toFood(food, catNames)).toList();
+                page.getRecords().stream()
+                        .map(food -> toFood(food, catNames))
+                        .collect(Collectors.toCollection(ArrayList::new));
+        attachTags(records);
         return PageResult.of(page.getCurrent(), page.getSize(), page.getTotal(), records);
     }
 
@@ -231,21 +258,108 @@ public class AdminFoodService {
 
         // 重新读取保存结果，确保返回值包含数据库自动填充的审计字段。
         FoodNutrition saved = requireFood(row.getId());
+
+        // 标签：null 表示本次不修改（例如只改营养值），空数组表示清空，非空为全量替换。
+        if (req.getTagCodes() != null) {
+            replaceTags(saved.getId(), req.getTagCodes());
+        }
+
         cache.advanceCatalogVersion();
-        return toFood(saved, Map.of(cat.getId(), cat.getCategoryName()));
+        List<AdminFoodDtos.FoodItem> items =
+                new ArrayList<>(List.of(toFood(saved, Map.of(cat.getId(), cat.getCategoryName()))));
+        attachTags(items);
+        return items.get(0);
     }
 
     /** 逻辑删除指定食品，并记录删除时间和操作人。 */
     @Transactional
     public void removeFood(Long id) {
+        FoodNutrition row = requireFood(id);
         softDelete(
                 foodNutritionMapper,
-                requireFood(id).getId(),
+                row.getId(),
                 FoodNutrition::getId,
                 FoodNutrition::getIsDeleted,
                 FoodNutrition::getDeletedAt,
                 FoodNutrition::getDeletedBy);
+        // 关联表没有软删语义：食物删掉后必须物理清理，否则标签使用数会虚高。
+        foodTagRelMapper.deleteByFoodId(row.getId());
         cache.advanceCatalogVersion();
+    }
+
+    /**
+     * 全量替换某个食物的标签关联。
+     *
+     * <p>唯一键 {@code (food_id, tag_code)} 不含 is_deleted，所以「取消后再加回」必须物理删除旧行，
+     * 这里只走手写 DELETE，绝不使用 MyBatis-Plus 内置 delete（会被 @TableLogic 改写成软删）。
+     */
+    private void replaceTags(Long foodId, List<String> tagCodes) {
+        FoodTagCatalog.Snapshot snapshot = foodTagCatalog.load();
+        // 去空白、去重；允许已停用编码，便于保留历史归属。
+        Set<String> desired = new LinkedHashSet<>();
+        for (String code : tagCodes) {
+            if (StringUtils.hasText(code)) {
+                desired.add(code.trim());
+            }
+        }
+        for (String code : desired) {
+            if (!snapshot.byCode().containsKey(code)) {
+                throw new BizException(ErrorCode.BIZ_REJECTED, "标签不存在：" + code);
+            }
+        }
+
+        Set<String> current = new LinkedHashSet<>();
+        for (FoodTagRel rel : foodTagRelMapper.selectByFoodIds(List.of(foodId))) {
+            current.add(rel.getTagCode());
+        }
+
+        // 差集：先删后插，避免同一事务内撞唯一键。
+        for (String code : current) {
+            if (!desired.contains(code)) {
+                foodTagRelMapper.deleteByFoodIdAndTag(foodId, code);
+            }
+        }
+        for (String code : desired) {
+            if (!current.contains(code)) {
+                FoodTagRel rel = new FoodTagRel();
+                rel.setFoodId(foodId);
+                rel.setTagCode(code);
+                // 人工打标：来源固定 MANUAL，置信度 100（自动识别为 80，见方案 §3.3）。
+                rel.setSource("MANUAL");
+                rel.setConfidenceLevel(100);
+                foodTagRelMapper.insert(rel);
+            }
+        }
+    }
+
+    /** 给一批食物补齐标签字段：一次查关联、一次查字典，避免逐条查询造成 N+1。 */
+    private void attachTags(List<AdminFoodDtos.FoodItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<Long> foodIds = items.stream().map(AdminFoodDtos.FoodItem::getId).toList();
+        Map<Long, List<String>> codesByFood = new LinkedHashMap<>();
+        for (FoodTagRel rel : foodTagRelMapper.selectByFoodIds(foodIds)) {
+            codesByFood.computeIfAbsent(rel.getFoodId(), k -> new ArrayList<>()).add(rel.getTagCode());
+        }
+        FoodTagCatalog.Snapshot snapshot = foodTagCatalog.load();
+        for (AdminFoodDtos.FoodItem item : items) {
+            List<String> codes = codesByFood.getOrDefault(item.getId(), List.of());
+            item.setTagCodes(codes);
+            List<AdminFoodDtos.FoodTagBrief> briefs = new ArrayList<>(codes.size());
+            for (String code : codes) {
+                FoodTag tag = snapshot.byCode().get(code);
+                briefs.add(
+                        AdminFoodDtos.FoodTagBrief.builder()
+                                .tagCode(code)
+                                .tagName(tag == null ? code : tag.getTagName())
+                                .direction(tag == null ? "" : tag.getDirection())
+                                // 字典里找不到说明编码已被物理清理，按停用灰显
+                                .enabled(tag != null && Integer.valueOf(1).equals(tag.getIsEnabled()))
+                                .build());
+            }
+            item.setTags(briefs);
+        }
     }
 
     /** 对分类和食品复用同一套逻辑删除方法。 SFunction 参数告诉公共工具每个审计字段对应哪个 Java getter。 */

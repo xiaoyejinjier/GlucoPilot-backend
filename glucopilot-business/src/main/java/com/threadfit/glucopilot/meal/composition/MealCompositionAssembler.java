@@ -1,7 +1,6 @@
 package com.threadfit.glucopilot.meal.composition;
 
 import com.threadfit.glucopilot.ai.business.meal.service.MealFoodCatalogService;
-import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
 import com.threadfit.glucopilot.meal.composition.dto.MealCompositionDtos;
 import com.threadfit.glucopilot.meal.support.IngredientKeyUtils;
 
@@ -53,8 +52,11 @@ public final class MealCompositionAssembler {
             List<String> tagCodes,
             int sortNo) {}
 
+    /**
+     * @param tagNames 标签编码 → 展示名（取自 food_tag 字典，含停用标签）；未命中时回退为编码本身
+     */
     public static MealCompositionDtos.Composition assemble(
-            List<ItemRow> rows, CookAdjustRuleSet rules) {
+            List<ItemRow> rows, CookAdjustRuleSet rules, Map<String, String> tagNames) {
         CookAdjustRuleSet effective = rules == null ? CookAdjustRuleSet.defaults() : rules;
         if (rows == null || rows.isEmpty()) {
             return MealCompositionDtos.Composition.builder()
@@ -68,7 +70,7 @@ public final class MealCompositionAssembler {
                     .build();
         }
 
-        List<MealCompositionDtos.IngredientCard> cards = buildCards(rows);
+        List<MealCompositionDtos.IngredientCard> cards = buildCards(rows, tagNames);
         List<MealCompositionDtos.DishNutrition> dishes = buildDishes(rows, effective);
 
         return MealCompositionDtos.Composition.builder()
@@ -82,8 +84,10 @@ public final class MealCompositionAssembler {
                 .build();
     }
 
-    private static List<MealCompositionDtos.IngredientCard> buildCards(List<ItemRow> rows) {
+    private static List<MealCompositionDtos.IngredientCard> buildCards(
+            List<ItemRow> rows, Map<String, String> tagNames) {
         Map<String, MealCompositionDtos.IngredientCard> cards = new LinkedHashMap<>();
+        Map<String, String> names = tagNames == null ? Map.of() : tagNames;
         for (ItemRow row : rows) {
             String key = cardKey(row);
             if (key == null || cards.containsKey(key)) {
@@ -92,7 +96,7 @@ public final class MealCompositionAssembler {
             List<String> codes = row.tagCodes() == null ? List.of() : row.tagCodes();
             List<String> labels =
                     codes.stream()
-                            .map(code -> MealTagAttribution.TAG_NAMES.getOrDefault(code, code))
+                            .map(code -> names.getOrDefault(code, code))
                             .toList();
             cards.put(
                     key,

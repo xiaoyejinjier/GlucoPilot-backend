@@ -3,6 +3,7 @@ package com.threadfit.glucopilot.meal.suitability;
 import com.threadfit.glucopilot.common.api.ErrorCode;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.meal.service.MealNutritionResolver;
 import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos;
 import com.threadfit.glucopilot.meal.suitability.engine.SuitabilityRuleEngine;
@@ -11,6 +12,7 @@ import com.threadfit.glucopilot.meal.suitability.mapper.FoodSuitabilityRuleMappe
 import com.threadfit.glucopilot.meal.suitability.service.SuitabilityConfigService;
 import com.threadfit.glucopilot.meal.suitability.service.MealContextResolver;
 import com.threadfit.glucopilot.meal.suitability.service.impl.MealSuitabilityServiceImpl;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -28,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 /**
@@ -42,7 +45,16 @@ class MealSuitabilityServiceImplTest {
     @Mock private SuitabilityConfigService configService;
     /** 情境取数（血糖/档案）在响应层测试里不关心，返回 null 即「正餐、无餐前血糖」。 */
     @Mock private MealContextResolver contextResolver;
+    /** 标签字典：这里只验证响应层回填，字典内容用空快照，等价于「没有可归因标签」。 */
+    @Mock private FoodTagCatalog foodTagCatalog;
     @InjectMocks private MealSuitabilityServiceImpl service;
+
+    @BeforeEach
+    void stubTagCatalog() {
+        // lenient：部分用例不触发 preview，避免不必要的桩导致严格模式失败
+        lenient().when(foodTagCatalog.load())
+                .thenReturn(new FoodTagCatalog.Snapshot(List.of(), Map.of()));
+    }
 
     private static final Map<String, String> CONFIG = Map.of(
             "advice_low", "升糖负担低，可按常量食用",

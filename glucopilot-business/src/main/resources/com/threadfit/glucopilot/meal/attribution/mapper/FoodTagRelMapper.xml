@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.threadfit.glucopilot.meal.attribution.mapper.FoodTagRelMapper">
+
+    <!-- 关联表没有软删语义：读取只取有效行，删除一律物理删除。 -->
+    <select id="selectByFoodIds" resultType="com.threadfit.glucopilot.meal.attribution.entity.FoodTagRel">
+        SELECT id, food_id, tag_code, source, confidence_level
+        FROM food_tag_rel
+        WHERE is_deleted = 0
+          AND food_id IN
+        <foreach collection="foodIds" item="foodId" open="(" separator="," close=")">
+            #{foodId}
+        </foreach>
+    </select>
+
+    <delete id="deleteByFoodIdAndTag">
+        DELETE FROM food_tag_rel
+        WHERE food_id = #{foodId}
+          AND tag_code = #{tagCode}
+    </delete>
+
+    <delete id="deleteByFoodId">
+        DELETE FROM food_tag_rel
+        WHERE food_id = #{foodId}
+    </delete>
+
+    <!-- 只统计未删除食物：食物删除后其关联虽然会同步清理，历史孤儿行也不应计入使用数。 -->
+    <select id="selectFoodCounts" resultType="com.threadfit.glucopilot.meal.attribution.mapper.FoodTagUsage">
+        SELECT r.tag_code   AS tagCode,
+               COUNT(DISTINCT r.food_id) AS foodCount
+        FROM food_tag_rel r
+                 JOIN food_nutrition f ON f.id = r.food_id AND f.is_deleted = 0
+        WHERE r.is_deleted = 0
+        GROUP BY r.tag_code
+    </select>
+
+</mapper>

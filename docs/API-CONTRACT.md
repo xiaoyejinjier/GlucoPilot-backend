@@ -1,5 +1,19 @@
 # API 契约
 
+## 2026-12-10 食物属性标签管理（V137）
+
+- **食品库打标**：`GET /admin/v1/foods` 新增可选 `tagCode` 筛选（`EXISTS food_tag_rel`）；`GET/POST/PUT` 的食品对象新增 `tagCodes[]`（按字典 `priority` 升序）与 `tags[]`（`{tagCode,tagName,direction,enabled}`，含已停用标签供灰显）。`POST/PUT /admin/v1/foods` 请求新增 `tagCodes`：`null` 不修改、`[]` 清空、非空全量替换；写入 `food_tag_rel` 时 `source=MANUAL`、`confidence_level=100`。
+- **关联删除为物理删除**：`food_tag_rel` 唯一键 `(food_id,tag_code)` 不含 `is_deleted`，取消后重新添加必须物理删除旧行；删除食物同事务清理其全部关联。
+- **标签字典管理**（权限复用 `food:library:manage`）：
+  - `GET /admin/v1/food-tags?includeDisabled=false`：按 `priority`、`id` 升序返回 `{id,tagCode,tagName,tagGroup,direction,priority,copyTpl,enabled,foodCount,suitabilityTier,suitabilityAdviceText}`。`foodCount` 只统计 `food_nutrition.is_deleted=0` 的食物。
+  - `PUT /admin/v1/food-tags/{id}`：可改 `tagName/priority/copyTpl/isEnabled`；`tagCode/tagGroup/direction` 只读，`tagCode` 不一致返回 `BIZ_REJECTED`；`copyTpl` 非空时必须含 `{foodNames}`。保存后同步 `rule_code='TAG_'+tagCode` 的规则 `priority`（最新启用版本）。
+  - `POST /admin/v1/food-tags`：`tagCode` 新建后不可改，格式 `^[A-Z][A-Z0-9_]{2,28}$`（`TAG_` 前缀 + 28 位贴合 `rule_code VARCHAR(32)`）；`tagGroup ∈ CARB_QUALITY/SUGAR/FAT_PROTEIN/FIBER`，`direction ∈ RISK/NEUTRAL/POSITIVE`；默认 `isEnabled=false`；可选 `suitabilityTier/suitabilityAdviceText` 同事务写规则。
+  - `DELETE /admin/v1/food-tags/{id}`：内置 6 个编码（`ADDED_SUGAR/REFINED_CARB/HIGH_STARCH_VEG/FRIED/HIGH_FAT_PROTEIN/FIBER`）禁止删除，只能停用；仍有食物引用时拒绝；删除时同步停用 `TAG_<code>` 规则。
+  - `PUT /admin/v1/food-tags/{id}/suitability`：请求 `{tier,adviceText}`；`tier=null` 停用对应规则，非空则 upsert 到最新启用规则版本（无启用版本时拒绝）。
+- **启用约束**：新建 `direction=RISK` 标签必须配置适食档位才能启用；`NEUTRAL/POSITIVE` 可只做归因（`suitabilityTier=null`）；内置 6 个不受限。
+- **派生与展示读字典**：标签派生只保留 `food_tag.is_enabled=1` 的关联并按 `priority` 排序；标签展示名、归因顺序、`drivers[].copyText` 均以 `food_tag` 为准（`copy_tpl` 的 `{foodNames}` 替换为命中成分名）。停用标签不回溯历史：`analysis_tier/advice_tier/advice_text` 为快照，历史归因仍按 `tag_codes` 快照计算。
+- **迁移 V137**：清理 `food_tag_rel` 历史软删行并新增 `tag_code` 格式 CHECK；`food_tag_rel` 无软删语义，后续写入一律物理删除。
+
 ## 2026-12-09 问诊求助编辑、删除与管理
 
 - 用户新增鉴权PUT `/api/v1/consultations/{id}`：请求为 `{title,topic,symptoms,glucoseNote,medicationNote,anonymous,imageMediaIds,version}`；仅本人、未删除、WAITING且尚未接诊的求助可修改。字段约束与发布一致，图片仅接受该患者本人上传的合法问诊图片。

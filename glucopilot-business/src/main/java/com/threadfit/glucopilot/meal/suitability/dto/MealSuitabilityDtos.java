@@ -295,5 +295,7 @@ public final class MealSuitabilityDtos {
         private String tagCode;
         private String tagName;
         private List<String> foodNames;
+        /** 可直接展示的归因文案：来源 food_tag.copy_tpl，{foodNames} 已替换为命中成分。 */
+        private String copyText;
     }
 }

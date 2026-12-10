@@ -40,7 +40,7 @@ public final class MealTagAttribution {
     /** 正向 / 中立标签：用于「无明确风险」场景的正面陈述（不单独触发 RISK）。 */
     private static final List<String> NON_RISK_ORDER = List.of("HIGH_FAT_PROTEIN", "FIBER");
 
-    /** tag_code → 展示名（六类标签固定，纯函数自包含，避免依赖 DB）。 */
+    /** 内置六个编码的展示名：仅作为「字典不可用」时的兜底，正常链路一律以 food_tag 为准。 */
     public static final Map<String, String> TAG_NAMES = Map.of(
             "HIGH_STARCH_VEG", "高淀粉蔬菜",
             "ADDED_SUGAR", "添加糖",
@@ -52,12 +52,30 @@ public final class MealTagAttribution {
     private MealTagAttribution() {
     }
 
+    /**
+     * 归因档位（全部由入参提供，引擎不再内嵌业务名称）。
+     *
+     * @param riskCodes    触发 {@code CLEAR_RISK} 的标签，按 priority 升序
+     * @param nonRiskCodes 正向/中立标签，按 priority 升序
+     * @param names        tag_code → 展示名
+     * @param copyTpls     tag_code → 文案模板，支持 {@code {foodNames}}，缺失时按名称兜底
+     */
+    public record TagProfile(List<String> riskCodes,
+                             List<String> nonRiskCodes,
+                             Map<String, String> names,
+                             Map<String, String> copyTpls) {
+    }
+
+    /** 无字典时的内置档位：保证纯函数与单测不依赖 DB。 */
+    public static final TagProfile DEFAULT_PROFILE =
+            new TagProfile(RISK_ORDER, NON_RISK_ORDER, TAG_NAMES, Map.of());
+
     /** 归因输入：单个成分行。 */
     public record Input(String foodName, String dishName, List<String> tagCodes, boolean libraryMatched) {
     }
 
-    /** 驱动成分：一个标签 + 命中它的成分名列表（去重、按出现顺序）。 */
-    public record Driver(String tagCode, String tagName, List<String> foodNames) {
+    /** 驱动成分：一个标签 + 命中它的成分名列表（去重、按出现顺序）+ 可直接展示的归因文案。 */
+    public record Driver(String tagCode, String tagName, List<String> foodNames, String copyText) {
     }
 
     /** 归因输出。 */
@@ -65,13 +83,18 @@ public final class MealTagAttribution {
     }
 
     public static Attribution evaluate(List<Input> inputs) {
+        return evaluate(inputs, DEFAULT_PROFILE);
+    }
+
+    public static Attribution evaluate(List<Input> inputs, TagProfile profile) {
         if (inputs == null || inputs.isEmpty()) {
             return new Attribution(LEVEL_INSUFFICIENT, List.of(), LEVEL_INSUFFICIENT);
         }
+        TagProfile effective = profile == null ? DEFAULT_PROFILE : profile;
 
-        Map<String, List<String>> riskHits = collectByTag(inputs, RISK_ORDER);
+        Map<String, List<String>> riskHits = collectByTag(inputs, effective.riskCodes());
         if (!riskHits.isEmpty()) {
-            return new Attribution(LEVEL_CLEAR_RISK, toDrivers(riskHits), LEVEL_CLEAR_RISK);
+            return new Attribution(LEVEL_CLEAR_RISK, toDrivers(riskHits, effective), LEVEL_CLEAR_RISK);
         }
 
         long unmatched = inputs.stream().filter(input -> !input.libraryMatched()).count();
@@ -79,8 +102,8 @@ public final class MealTagAttribution {
             return new Attribution(LEVEL_INSUFFICIENT, List.of(), LEVEL_INSUFFICIENT);
         }
 
-        Map<String, List<String>> nonRiskHits = collectByTag(inputs, NON_RISK_ORDER);
-        return new Attribution(LEVEL_NO_CLEAR_RISK, toDrivers(nonRiskHits), LEVEL_NO_CLEAR_RISK);
+        Map<String, List<String>> nonRiskHits = collectByTag(inputs, effective.nonRiskCodes());
+        return new Attribution(LEVEL_NO_CLEAR_RISK, toDrivers(nonRiskHits, effective), LEVEL_NO_CLEAR_RISK);
     }
 
     /** 按给定优先级顺序收集命中该标签的成分名（跳过未命中的标签，保持顺序稳定）。 */
@@ -102,9 +125,22 @@ public final class MealTagAttribution {
         return hits;
     }
 
-    private static List<Driver> toDrivers(Map<String, List<String>> hits) {
+    private static List<Driver> toDrivers(Map<String, List<String>> hits, TagProfile profile) {
         List<Driver> drivers = new ArrayList<>(hits.size());
-        hits.forEach((tag, names) -> drivers.add(new Driver(tag, TAG_NAMES.getOrDefault(tag, tag), names)));
+        hits.forEach((tag, names) -> {
+            String tagName = profile.names().getOrDefault(tag, tag);
+            drivers.add(new Driver(tag, tagName, names, copyTextOf(tag, tagName, names, profile)));
+        });
         return drivers;
+    }
+
+    /** 文案优先用字典 copy_tpl；没有模板时按「名称（成分名）」兜底，保证前端总有可展示文本。 */
+    private static String copyTextOf(String tag, String tagName, List<String> names, TagProfile profile) {
+        String joined = String.join("、", names);
+        String tpl = profile.copyTpls().get(tag);
+        if (tpl == null || tpl.isBlank()) {
+            return tagName + "（" + joined + "）";
+        }
+        return tpl.replace("{foodNames}", joined);
     }
 }

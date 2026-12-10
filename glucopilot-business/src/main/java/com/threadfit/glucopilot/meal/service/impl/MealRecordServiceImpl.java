@@ -19,6 +19,7 @@ import com.threadfit.glucopilot.food.service.FoodService;
 import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
 import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
 import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
 import com.threadfit.glucopilot.meal.composition.CookAdjustRuleSet;
 import com.threadfit.glucopilot.meal.composition.MealCompositionAssembler;
@@ -99,6 +100,9 @@ public class MealRecordServiceImpl implements MealRecordService {
     private final MealNutritionResolver nutritionResolver;
     /** 只读查询营养库，用于校验 libraryFoodId 是否归属本餐照片。 */
     private final FoodNutritionMapper foodNutritionMapper;
+
+    /** 标签字典只读视图：详情标签名与归因档位以 food_tag 为准（含已停用标签，保证历史展示稳定）。 */
+    private final FoodTagCatalog foodTagCatalog;
     /** 识别快照（只读），用于低置信拦截与 library_status 对齐。 */
     private final MealAnalysisSnapshotStore analysisSnapshots;
     /** 保存后分析：提交后独立事务生成，失败只置 FAILED。 */
@@ -121,6 +125,7 @@ public class MealRecordServiceImpl implements MealRecordService {
             MealAnalysisGenerator analysisGenerator,
             GlucoseRecordService glucoseRecordService,
             CookAdjustRuleService cookAdjustRuleService,
+            FoodTagCatalog foodTagCatalog,
             PlatformTransactionManager transactionManager) {
         this.mealRecordMapper = mealRecordMapper;
         this.mealFoodItemMapper = mealFoodItemMapper;
@@ -132,6 +137,7 @@ public class MealRecordServiceImpl implements MealRecordService {
         this.analysisGenerator = analysisGenerator;
         this.glucoseRecordService = glucoseRecordService;
         this.cookAdjustRuleService = cookAdjustRuleService;
+        this.foodTagCatalog = foodTagCatalog;
         this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
@@ -712,7 +718,10 @@ public class MealRecordServiceImpl implements MealRecordService {
                             : com.threadfit.glucopilot.meal.service.MealPhotoService.path(
                                     media.getId());
         }
-        List<MealVos.MealItemDetail> itemDetails = items.stream().map(this::toItemDetail).toList();
+        // 字典只读一次：明细标签名、归因顺序/文案、成分卡标签共用同一快照。
+        FoodTagCatalog.Snapshot tagSnapshot = foodTagCatalog.load();
+        List<MealVos.MealItemDetail> itemDetails =
+                items.stream().map(item -> toItemDetail(item, tagSnapshot)).toList();
         return MealVos.MealDetail.builder()
                 .id(String.valueOf(r.getId()))
                 .nodeCode(r.getNodeCode())
@@ -726,11 +735,11 @@ public class MealRecordServiceImpl implements MealRecordService {
                 .analysisStatus(analysisStatusOf(r.getAnalysisStatus()))
                 .analysis(toAnalysis(r, items))
                 .glucoseContext(toGlucoseContext(r.getNodeCode(), glucoseByNode))
-                .attribution(buildAttribution(items))
+                .attribution(buildAttribution(items, tagSnapshot.profile()))
                 .items(itemDetails)
                 .composition(
                         MealCompositionAssembler.assemble(
-                                toCompositionRows(items), cookAdjustRules))
+                                toCompositionRows(items), cookAdjustRules, tagSnapshot.names()))
                 .build();
     }
 
@@ -837,7 +846,7 @@ public class MealRecordServiceImpl implements MealRecordService {
     }
 
     /** 组装单条明细 VO（id 导出为字符串以兼容前端 id 类型）。 */
-    private MealVos.MealItemDetail toItemDetail(MealFoodItem i) {
+    private MealVos.MealItemDetail toItemDetail(MealFoodItem i, FoodTagCatalog.Snapshot tagSnapshot) {
         return MealVos.MealItemDetail.builder()
                 .foodId(i.getFoodId() == null ? null : String.valueOf(i.getFoodId()))
                 .libraryFoodId(i.getLibraryFoodId() == null ? null : String.valueOf(i.getLibraryFoodId()))
@@ -858,12 +867,13 @@ public class MealRecordServiceImpl implements MealRecordService {
                 .adviceTier(i.getAdviceTier())
                 .adviceReasonCode(i.getAdviceReasonCode())
                 .adviceText(i.getAdviceText())
-                .tags(tagsOf(i.getTagCodes()))
+                .tags(tagSnapshot.labelsOf(splitTags(i.getTagCodes())))
                 .build();
     }
 
     /** 归因（attribution）：读时按 tag_codes 快照计算，不落库；历史行无标签按「信息不足」处理。 */
-    private MealVos.Attribution buildAttribution(List<MealFoodItem> items) {
+    private MealVos.Attribution buildAttribution(List<MealFoodItem> items,
+                                                 MealTagAttribution.TagProfile profile) {
         List<MealTagAttribution.Input> inputs = items.stream()
                 .map(item -> new MealTagAttribution.Input(
                         item.getFoodName(),
@@ -873,7 +883,7 @@ public class MealRecordServiceImpl implements MealRecordService {
                         // 历史行 tag_codes 为 null 表示未打标，恒按信息不足处理。
                         item.getTagCodes() != null && !"UNRESOLVED".equals(item.getLibraryStatus())))
                 .toList();
-        MealTagAttribution.Attribution result = MealTagAttribution.evaluate(inputs);
+        MealTagAttribution.Attribution result = MealTagAttribution.evaluate(inputs, profile);
         return MealVos.Attribution.builder()
                 .level(result.level())
                 .copyKey(result.copyKey())
@@ -881,19 +891,9 @@ public class MealRecordServiceImpl implements MealRecordService {
                         .tagCode(driver.tagCode())
                         .tagName(driver.tagName())
                         .foodNames(driver.foodNames())
+                        .copyText(driver.copyText())
                         .build()).toList())
                 .build();
-    }
-
-    /** tag_codes 快照（逗号分隔）→ 展示名列表。 */
-    private static List<String> tagsOf(String tagCodes) {
-        List<String> codes = splitTags(tagCodes);
-        if (codes.isEmpty()) {
-            return List.of();
-        }
-        return codes.stream()
-                .map(code -> MealTagAttribution.TAG_NAMES.getOrDefault(code, code))
-                .toList();
     }
 
     private static List<String> splitTags(String tagCodes) {

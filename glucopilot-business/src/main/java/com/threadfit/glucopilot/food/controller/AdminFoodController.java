@@ -87,8 +87,9 @@ public class AdminFoodController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Boolean enabled,
             @RequestParam(required = false) Boolean pendingReview,
+            @RequestParam(required = false) String tagCode,
             @Valid PageQuery query) {
-        var page = adminFoodService.pageFoods(categoryId, keyword, enabled, pendingReview, query);
+        var page = adminFoodService.pageFoods(categoryId, keyword, enabled, pendingReview, tagCode, query);
         giDemo.adminItems(page.getRecords());
         return ApiResponse.ok(page);
     }

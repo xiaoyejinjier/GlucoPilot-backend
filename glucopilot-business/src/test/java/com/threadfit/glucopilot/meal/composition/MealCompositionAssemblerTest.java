@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,7 +25,7 @@ class MealCompositionAssemblerTest {
                         egg("韭菜鸡蛋", "炒", "100", "2.8", "144.0"),
                         row("韭菜", "韭菜鸡蛋", "炒", "80", "3.7", "20.0", "4.6", "25.0", "F:34", 34L, 2));
 
-        MealCompositionDtos.Composition result = MealCompositionAssembler.assemble(rows, RULES);
+        MealCompositionDtos.Composition result = MealCompositionAssembler.assemble(rows, RULES, Map.of());
 
         assertEquals(2, result.getIngredientCards().size());
         assertEquals("鸡蛋", result.getIngredientCards().get(0).getFoodName());
@@ -42,7 +43,7 @@ class MealCompositionAssemblerTest {
     void stirFryAddsOilButNotToIngredients() {
         MealCompositionDtos.Composition result =
                 MealCompositionAssembler.assemble(
-                        List.of(egg("韭菜鸡蛋", "炒", "100", "2.8", "144.0")), RULES);
+                        List.of(egg("韭菜鸡蛋", "炒", "100", "2.8", "144.0")), RULES, Map.of());
 
         MealCompositionDtos.DishNutrition dish = result.getDishes().get(0);
         assertEquals(1, dish.getIngredients().size());
@@ -61,7 +62,7 @@ class MealCompositionAssemblerTest {
     void steamedDishGetsWaterNoteWithoutOil() {
         MealCompositionDtos.Composition result =
                 MealCompositionAssembler.assemble(
-                        List.of(egg("鸡蛋羹", "蒸", "100", "2.8", "144.0")), RULES);
+                        List.of(egg("鸡蛋羹", "蒸", "100", "2.8", "144.0")), RULES, Map.of());
 
         MealCompositionDtos.DishNutrition dish = result.getDishes().get(0);
         assertNull(dish.getOil());
@@ -74,7 +75,7 @@ class MealCompositionAssemblerTest {
     void standaloneFoodWithoutDishNameBecomesOwnDish() {
         MealCompositionDtos.Composition result =
                 MealCompositionAssembler.assemble(
-                        List.of(egg(null, null, "150", "2.8", "144.0")), RULES);
+                        List.of(egg(null, null, "150", "2.8", "144.0")), RULES, Map.of());
 
         MealCompositionDtos.DishNutrition dish = result.getDishes().get(0);
         assertTrue(dish.getDishKey().startsWith("item:"));
@@ -91,7 +92,7 @@ class MealCompositionAssemblerTest {
                         List.of(
                                 egg("混合菜", "煎", "100", "2.8", "144.0"),
                                 row("土豆", "混合菜", "炒", "100", "17.0", "77.0", "17.0", "77.0", "F:7", 7L, 1)),
-                        RULES);
+                        RULES, Map.of());
 
         MealCompositionDtos.DishNutrition dish = result.getDishes().get(0);
         assertEquals("炒", dish.getCookMethod());
@@ -102,7 +103,7 @@ class MealCompositionAssemblerTest {
     void missingValuesAreSkippedAndMarkedPartial() {
         MealCompositionDtos.Composition result =
                 MealCompositionAssembler.assemble(
-                        List.of(egg("鸡蛋羹", "蒸", "100", null, "144.0")), RULES);
+                        List.of(egg("鸡蛋羹", "蒸", "100", null, "144.0")), RULES, Map.of());
 
         MealCompositionDtos.DishNutrition dish = result.getDishes().get(0);
         assertTrue(dish.getPartial());
@@ -123,7 +124,7 @@ class MealCompositionAssemblerTest {
                                 null, null, null, "UNKNOWN", null,
                                 null, 0));
 
-        MealCompositionDtos.Composition result = MealCompositionAssembler.assemble(rows, RULES);
+        MealCompositionDtos.Composition result = MealCompositionAssembler.assemble(rows, RULES, Map.of());
 
         MealCompositionDtos.IngredientCard card = result.getIngredientCards().get(0);
         assertEquals(0, new BigDecimal("25.9").compareTo(card.getCarbsPer100g()));
@@ -134,7 +135,7 @@ class MealCompositionAssemblerTest {
 
     @Test
     void emptyItemsReturnEmptyComposition() {
-        MealCompositionDtos.Composition result = MealCompositionAssembler.assemble(List.of(), null);
+        MealCompositionDtos.Composition result = MealCompositionAssembler.assemble(List.of(), null, Map.of());
 
         assertTrue(result.getIngredientCards().isEmpty());
         assertTrue(result.getDishes().isEmpty());

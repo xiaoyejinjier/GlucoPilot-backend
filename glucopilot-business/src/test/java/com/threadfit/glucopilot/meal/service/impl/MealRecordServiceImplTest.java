@@ -14,6 +14,7 @@ import com.threadfit.glucopilot.food.service.FoodService;
 import com.threadfit.glucopilot.glucose.entity.GlucoseRecord;
 import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
 import com.threadfit.glucopilot.meal.attribution.engine.MealTagAttribution;
+import com.threadfit.glucopilot.meal.attribution.service.FoodTagCatalog;
 import com.threadfit.glucopilot.meal.composition.CookAdjustRuleService;
 import com.threadfit.glucopilot.meal.dto.MealDtos;
 import com.threadfit.glucopilot.meal.entity.MealFoodItem;
@@ -26,6 +27,7 @@ import com.threadfit.glucopilot.meal.suitability.dto.MealSuitabilityDtos.ItemInp
 import com.threadfit.glucopilot.meal.vo.MealVos;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -37,6 +39,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -45,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -78,8 +82,18 @@ class MealRecordServiceImplTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    /** 标签字典：单测只锁 VO 组装，字典内容用空快照（名称回退为编码）。 */
+    @Mock
+    private FoodTagCatalog foodTagCatalog;
+
     @InjectMocks
     private MealRecordServiceImpl service;
+
+    @BeforeEach
+    void stubTagCatalog() {
+        lenient().when(foodTagCatalog.load())
+                .thenReturn(new FoodTagCatalog.Snapshot(List.of(), Map.of()));
+    }
 
     @BeforeAll
     static void initTableInfo() {

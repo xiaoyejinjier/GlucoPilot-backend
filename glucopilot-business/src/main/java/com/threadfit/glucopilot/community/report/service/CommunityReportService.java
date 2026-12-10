@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 
+/** 社区举报受理与运营处理；内容下架、举报结论和操作记录在同一事务中保存。 */
 @Service
 @RequiredArgsConstructor
 public class CommunityReportService {
@@ -123,6 +124,7 @@ public class CommunityReportService {
         return rows.isEmpty() ? "内容已不存在" : Objects.toString(rows.getFirst(), "");
     }
 
+    /** 处理举报；HIDE_ARTICLE同步下架官方文章或社区投稿，全部写入成功后才返回。 */
     @Transactional
     public void resolveReport(long admin, long id, Resolution request) {
         var rows = mapper.lockReport(id);

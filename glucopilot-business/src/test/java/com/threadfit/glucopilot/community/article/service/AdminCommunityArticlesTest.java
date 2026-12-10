@@ -862,6 +862,124 @@ class AdminCommunityArticlesTest {
     }
 
     @Test
+    void reportHideActionUnpublishesCommunityAndOfficialArticlesForAllReaders() {
+        jdbc.update("INSERT INTO user_account(id) VALUES(3),(4)");
+        for (long target : List.of(21L, 10L)) {
+            access().requireReadable(4L, target);
+            var saved =
+                    tx().execute(
+                                    s ->
+                                            service.report(
+                                                    3,
+                                                    new ReportRequest(
+                                                            "ARTICLE",
+                                                            target,
+                                                            "SPAM",
+                                                            "请求核查",
+                                                            "report-hide-" + target)));
+            long reportId = Long.parseLong(saved.get("id").toString());
+            // 举报本身仅对举报人隐藏；其他读者仍能查看，直到管理员确认下架。
+            access().requireReadable(4L, target);
+            tx().executeWithoutResult(
+                            s ->
+                                    service.resolveReport(
+                                            99,
+                                            reportId,
+                                            new Resolution("HIDE_ARTICLE", "核查成立，立即下架文章")));
+            assertEquals(
+                    2,
+                    jdbc.queryForObject(
+                            "SELECT publish_status FROM cms_news WHERE id=?",
+                            Integer.class,
+                            target));
+            if (target == 21L) {
+                assertEquals(
+                        "HIDDEN",
+                        jdbc.queryForObject(
+                                "SELECT state FROM community_article WHERE news_id=?",
+                                String.class,
+                                target));
+                assertEquals(
+                        1,
+                        jdbc.queryForObject(
+                                "SELECT publish_status FROM cms_news WHERE id=10", Integer.class));
+            }
+            assertThrows(BizException.class, () -> access().requireReadable(4L, target));
+            assertTrue(
+                    service.feed(4, null, false, null, new PageQuery()).getRecords().stream()
+                            .noneMatch(article -> article.id().equals(Long.toString(target))));
+            assertTrue(
+                    service.adminArticles("HIDDEN", null, null, new PageQuery()).getRecords().stream()
+                            .anyMatch(article -> article.id().equals(Long.toString(target))));
+            assertEquals("HIDE_ARTICLE", feedback().get(3, reportId).resolution());
+            assertThrows(
+                    BizException.class,
+                    () ->
+                            tx().executeWithoutResult(
+                                            s ->
+                                                    service.resolveReport(
+                                                            99,
+                                                            reportId,
+                                                            new Resolution(
+                                                                    "HIDE_ARTICLE", "重复处理"))));
+            assertEquals(
+                    1,
+                    jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM community_moderation_log WHERE"
+                                + " target_type='REPORT' AND target_id=? AND"
+                                + " decision='HIDE_ARTICLE'",
+                            Integer.class,
+                            reportId));
+        }
+    }
+
+    @Test
+    void reportHideAndResolutionRollBackTogetherIfAuditWriteFails() {
+        jdbc.update("INSERT INTO user_account(id) VALUES(3),(4)");
+        var saved =
+                tx().execute(
+                                s ->
+                                        service.report(
+                                                3,
+                                                new ReportRequest(
+                                                        "ARTICLE",
+                                                        21,
+                                                        "SPAM",
+                                                        "请求核查",
+                                                        "report-hide-rollback")));
+        long reportId = Long.parseLong(saved.get("id").toString());
+        jdbc.execute(
+                "ALTER TABLE community_moderation_log ADD CONSTRAINT reject_hide_fixture"
+                    + " CHECK(target_type <> 'REPORT' OR decision <> 'HIDE_ARTICLE')");
+        assertThrows(
+                RuntimeException.class,
+                () ->
+                        tx().executeWithoutResult(
+                                        s ->
+                                                service.resolveReport(
+                                                        99,
+                                                        reportId,
+                                                        new Resolution("HIDE_ARTICLE", "核查后下架"))));
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT publish_status FROM cms_news WHERE id=21", Integer.class));
+        assertEquals(
+                "PUBLISHED",
+                jdbc.queryForObject(
+                        "SELECT state FROM community_article WHERE news_id=21", String.class));
+        assertEquals("OPEN", feedback().get(3, reportId).state());
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM community_moderation_log WHERE target_type='REPORT'"
+                            + " AND target_id=?",
+                        Integer.class,
+                        reportId));
+        access().requireReadable(4L, 21L);
+    }
+
+    @Test
     void reportFeedbackIsPrivateAndPersistsAfterTargetIsHidden() {
         long id = createReport("feedback-hidden-01");
         assertEquals("官方已发布", feedback().get(2, id).targetTitle());

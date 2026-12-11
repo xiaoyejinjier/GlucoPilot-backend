@@ -1,5 +1,16 @@
 ﻿# 拆仓工作记录
 
+## 2026-12-11 修复导出单测缺体征表导致 CI 红
+
+- CI `DataExportServiceTest` 失败：生成 PDF 已查询 `health_vital_record`，H2 隔离库未建表。测试 setup 补齐该表精简 DDL，并断言空导出含「暂无体征记录」。
+- 本地复跑 `DataExportServiceTest`/`ExportPdfTest`/`VitalManualServiceTest`/`MigrationFilesTest` 通过后重推 `main`。
+
+## 2026-12-11 体征手填写入与导出 PDF 体征表
+
+- 新增 `POST /api/v1/vitals`：登录用户手填 BP/HR/SPO2/WEIGHT/SLEEP，`provider=MANUAL`、`deviceId` 空，校验必填与合理区间；`clientRequestId` 或 `X-Idempotency-Key` 幂等；写入后走既有主源选举，不写同步快照。汇览中手动记录 `deviceName` 为「手动录入」。
+- 更新 `API-CONTRACT.md`；历史导出 PDF 增加体征表并收紧列宽，配套 Mapper/Service/单测。
+- 验证：`MigrationFilesTest`、`VitalManualServiceTest`、`ExportPdfTest` 通过；本地无新增 Flyway（最大仍为远端已有编号，无撞号）。需重建重启后端；小程序需配套前端。管理端设备管理未改。
+
 ## 2026-12-11 初审需处理状态交由管理员接手
 
 - 用户重试初审接口保留兼容但禁止用户发起，管理员可对AI_ERROR、AI_REJECTED重新派发；成功仍只进入PENDING_ADMIN，禁止绕过终审发布。
@@ -20,7 +31,7 @@
 ## 2026-12-10 拉取问诊摘要与设备更新
 
 - 快进拉取远端问诊AI摘要、MQ生成链路、同期健康快照、摘要查询工具及接口，保留设备解绑/清史和体征趋势更新；配套小程序已拉取摘要展示，管理端无新增提交。
-- 远端已将摘要迁移顺延为V139/V140，提示词一致性测试仍引用旧V138路径；本机仅修正测试常量及对应说明，未修改业务实现或已发布迁移，修正暂未上传。
+- 远端已将摘要迁移顺延为V139/V140，提示词一致性测试仍引用旧V138路径；本机仅修正测试常量及对应说明，未修改业务实现或已发布迁移，修正已与远端同项修复合并。
 - 后端隔离环境编译通过，11个相关测试类共94项通过；小程序842项测试及问诊详情原生模板/样式编译通过。私有配置保留，未操作业务数据库、重启服务或部署服务器；需重建重启后端并重新编译小程序加载新功能。
 
 ## 2026-12-10 验证举报处理与文章下架联动

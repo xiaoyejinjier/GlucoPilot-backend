@@ -57,7 +57,35 @@ class ExportPdfTest {
                                 longNote,
                                 "recorded_at",
                                 LocalDateTime.of(2026, 10, 23, 12, 30)));
-        try (var pdf = Loader.loadPDF(ExportPdf.create(task, glucose, meals))) {
+        var vitals =
+                List.<Map<String, Object>>of(
+                        Map.of(
+                                "record_date",
+                                "2026-10-23",
+                                "metric_type",
+                                "BP",
+                                "systolic",
+                                127,
+                                "diastolic",
+                                70,
+                                "provider",
+                                "HUAWEI",
+                                "recorded_at",
+                                LocalDateTime.of(2026, 10, 23, 8, 12)),
+                        Map.of(
+                                "record_date",
+                                "2026-10-23",
+                                "metric_type",
+                                "SLEEP",
+                                "sleep_total_min",
+                                450,
+                                "sleep_deep_min",
+                                90,
+                                "provider",
+                                "HUAWEI",
+                                "recorded_at",
+                                LocalDateTime.of(2026, 10, 23, 7, 0)));
+        try (var pdf = Loader.loadPDF(ExportPdf.create(task, glucose, meals, vitals))) {
             assertTrue(pdf.getNumberOfPages() >= 5);
             var stripper = new PDFTextStripper();
             String all = stripper.getText(pdf);
@@ -67,6 +95,10 @@ class ExportPdfTest {
             assertTrue(all.contains("[U+1F600]"));
             assertTrue(all.contains("长备注结束标记"));
             assertTrue(all.contains("32.5"));
+            assertTrue(all.contains("127/70 mmHg"));
+            assertTrue(all.contains("7.5 小时"));
+            assertTrue(all.contains("深睡 90 分钟"));
+            assertTrue(all.contains("体征记录"));
             for (int i = 0; i < pdf.getNumberOfPages(); i++) {
                 stripper.setStartPage(i + 1);
                 stripper.setEndPage(i + 1);

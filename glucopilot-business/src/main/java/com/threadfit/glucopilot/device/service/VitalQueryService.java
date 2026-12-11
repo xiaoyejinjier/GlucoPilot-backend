@@ -72,13 +72,15 @@ public class VitalQueryService {
         for (HealthVitalRecord row : metricRows) {
             UserDevice device = row.getDeviceId() == null ? null : deviceMap.get(row.getDeviceId());
             Display d = displayOf(row);
+            boolean manual = VitalManualService.PROVIDER_MANUAL.equalsIgnoreCase(row.getProvider());
             metrics.add(VitalDtos.SummaryMetric.builder()
                     .metricType(row.getMetricType())
                     .displayValue(d.value())
                     .unit(d.unit())
                     .recordedAt(row.getRecordedAt())
                     .deviceId(row.getDeviceId() == null ? null : String.valueOf(row.getDeviceId()))
-                    .deviceName(device == null ? null : device.getDeviceName())
+                    .deviceName(manual ? VitalManualService.DEVICE_NAME_MANUAL
+                            : (device == null ? null : device.getDeviceName()))
                     .deviceCategory(device == null ? null : device.getDeviceCategory())
                     .isPrimary(Integer.valueOf(1).equals(row.getIsPrimary()))
                     .build());

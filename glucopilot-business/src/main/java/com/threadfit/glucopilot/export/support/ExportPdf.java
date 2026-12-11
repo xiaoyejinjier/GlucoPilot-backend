@@ -46,12 +46,28 @@ public final class ExportPdf implements AutoCloseable {
             List<Map<String, Object>> glucose,
             List<Map<String, Object>> meals)
             throws IOException {
+        return create(task, glucose, meals, List.of());
+    }
+
+    public static byte[] create(
+            DataExportDtos.Task task,
+            List<Map<String, Object>> glucose,
+            List<Map<String, Object>> meals,
+            List<Map<String, Object>> vitals)
+            throws IOException {
+        var vitalRows = formatVitals(vitals);
         try (var pdf = new ExportPdf(task);
                 var output = new ByteArrayOutputStream()) {
             pdf.section = "记录概览";
             pdf.page();
             pdf.text(
-                    "血糖记录 " + glucose.size() + " 条     饮食记录 " + meals.size() + " 条",
+                    "血糖记录 "
+                            + glucose.size()
+                            + " 条     饮食记录 "
+                            + meals.size()
+                            + " 条     体征记录 "
+                            + vitalRows.size()
+                            + " 条",
                     MARGIN,
                     pdf.y,
                     12,
@@ -62,7 +78,7 @@ public final class ExportPdf implements AutoCloseable {
             pdf.table(
                     "血糖记录",
                     new String[] {"日期", "时段", "血糖 mmol/L", "来源", "记录时间", "备注"},
-                    new float[] {70, 85, 78, 55, 116, 365},
+                    new float[] {82, 72, 78, 52, 124, 220},
                     new String[] {
                         "record_date",
                         "node_code",
@@ -76,7 +92,7 @@ public final class ExportPdf implements AutoCloseable {
             pdf.table(
                     "饮食记录",
                     new String[] {"日期", "餐点", "食物", "碳水 g", "饥饱程度", "补充信息", "记录时间"},
-                    new float[] {70, 70, 215, 60, 60, 178, 116},
+                    new float[] {82, 64, 168, 56, 64, 140, 124},
                     new String[] {
                         "record_date",
                         "node_code",
@@ -87,6 +103,13 @@ public final class ExportPdf implements AutoCloseable {
                         "recorded_at"
                     },
                     meals);
+            pdf.y -= 20;
+            pdf.table(
+                    "体征记录",
+                    new String[] {"日期", "指标", "读数", "补充", "来源", "记录时间"},
+                    new float[] {82, 56, 96, 210, 72, 124},
+                    new String[] {"record_date", "metric", "reading", "detail", "source", "recorded_at"},
+                    vitalRows);
             pdf.stream.close();
             pdf.stream = null;
             for (int i = 0; i < pdf.document.getNumberOfPages(); i++) {
@@ -304,6 +327,116 @@ public final class ExportPdf implements AutoCloseable {
         stream.newLineAtOffset(x, at);
         stream.showText(safe(value).replace('\n', ' '));
         stream.endText();
+    }
+
+    /** 把体征行收成「指标 + 读数 + 补充」，血压收缩/舒张写在同一格。 */
+    static List<Map<String, Object>> formatVitals(List<Map<String, Object>> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        var formatted = new ArrayList<Map<String, Object>>(rows.size());
+        for (var row : rows) {
+            String metric = String.valueOf(row.getOrDefault("metric_type", ""));
+            formatted.add(
+                    Map.of(
+                            "record_date", Objects.toString(row.get("record_date"), ""),
+                            "metric", metricLabel(metric),
+                            "reading", vitalReading(metric, row),
+                            "detail", vitalDetail(metric, row),
+                            "source", providerLabel(Objects.toString(row.get("provider"), "")),
+                            "recorded_at", row.get("recorded_at") == null ? "" : row.get("recorded_at")));
+        }
+        return formatted;
+    }
+
+    private static String metricLabel(String metric) {
+        return switch (metric) {
+            case "BP" -> "血压";
+            case "HR" -> "心率";
+            case "SPO2" -> "血氧";
+            case "WEIGHT" -> "体重";
+            case "SLEEP" -> "睡眠";
+            default -> metric;
+        };
+    }
+
+    private static String providerLabel(String provider) {
+        return switch (provider) {
+            case "HUAWEI" -> "华为";
+            case "HEALTH_CONNECT" -> "Health Connect";
+            case "APPLE_HEALTH" -> "苹果健康";
+            case "MOCK" -> "模拟设备";
+            case "NIGHTSCOUT" -> "Nightscout";
+            default -> provider;
+        };
+    }
+
+    private static String vitalReading(String metric, Map<String, Object> row) {
+        return switch (metric) {
+            case "BP" -> plainNumber(row.get("systolic")) + "/" + plainNumber(row.get("diastolic")) + " mmHg";
+            case "HR" -> plainNumber(row.get("hr_bpm")) + " bpm";
+            case "SPO2" -> plainNumber(row.get("spo2_pct")) + "%";
+            case "WEIGHT" -> plainNumber(row.get("weight_kg")) + " kg";
+            case "SLEEP" -> sleepHours(row.get("sleep_total_min"));
+            default -> "";
+        };
+    }
+
+    private static String vitalDetail(String metric, Map<String, Object> row) {
+        if ("WEIGHT".equals(metric)) {
+            var parts = new ArrayList<String>();
+            if (row.get("bmi") != null) {
+                parts.add("BMI " + plainNumber(row.get("bmi")));
+            }
+            if (row.get("body_fat_pct") != null) {
+                parts.add("体脂 " + plainNumber(row.get("body_fat_pct")) + "%");
+            }
+            return String.join(" · ", parts);
+        }
+        if ("SLEEP".equals(metric)) {
+            var parts = new ArrayList<String>();
+            appendMinutes(parts, "深睡", row.get("sleep_deep_min"));
+            appendMinutes(parts, "REM", row.get("sleep_rem_min"));
+            appendMinutes(parts, "浅睡", row.get("sleep_light_min"));
+            appendMinutes(parts, "清醒", row.get("sleep_awake_min"));
+            return String.join(" · ", parts);
+        }
+        return "";
+    }
+
+    private static void appendMinutes(List<String> parts, String label, Object raw) {
+        if (raw == null || raw.toString().isBlank()) {
+            return;
+        }
+        parts.add(label + " " + plainNumber(raw) + " 分钟");
+    }
+
+    private static String sleepHours(Object raw) {
+        if (raw == null) {
+            return "";
+        }
+        double minutes = ((Number) raw).doubleValue();
+        double hours = Math.round(minutes / 6.0) / 10.0;
+        String text = hours == Math.rint(hours) ? String.valueOf((long) hours) : String.valueOf(hours);
+        return text + " 小时";
+    }
+
+    private static String plainNumber(Object raw) {
+        if (raw == null) {
+            return "";
+        }
+        if (raw instanceof Number number) {
+            double value = number.doubleValue();
+            if (Math.abs(value - Math.rint(value)) < 0.05) {
+                return String.valueOf((long) Math.rint(value));
+            }
+            return String.valueOf(Math.round(value * 10) / 10.0);
+        }
+        String text = raw.toString();
+        if (text.endsWith(".0")) {
+            return text.substring(0, text.length() - 2);
+        }
+        return text;
     }
 
     private static String value(String key, Object raw) {

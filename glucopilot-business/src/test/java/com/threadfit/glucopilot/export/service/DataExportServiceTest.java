@@ -72,6 +72,34 @@ class DataExportServiceTest {
         new ResourceDatabasePopulator(
                         new ClassPathResource("db/migration/V40__export_task_user_removal.sql"))
                 .populate(connection);
+        // 导出已查体征表；H2 不跑完整 Flyway，只补被测 SQL 用到的列。
+        jdbc.execute(
+                """
+                CREATE TABLE health_vital_record (
+                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                  user_id BIGINT NOT NULL,
+                  device_id BIGINT NULL,
+                  provider VARCHAR(32) NOT NULL,
+                  metric_type VARCHAR(16) NOT NULL,
+                  record_date DATE NOT NULL,
+                  recorded_at TIMESTAMP NOT NULL,
+                  systolic DECIMAL(8,2) NULL,
+                  diastolic DECIMAL(8,2) NULL,
+                  hr_bpm DECIMAL(8,2) NULL,
+                  spo2_pct DECIMAL(8,2) NULL,
+                  weight_kg DECIMAL(8,2) NULL,
+                  bmi DECIMAL(8,2) NULL,
+                  body_fat_pct DECIMAL(8,2) NULL,
+                  sleep_total_min INT NULL,
+                  sleep_deep_min INT NULL,
+                  sleep_rem_min INT NULL,
+                  sleep_light_min INT NULL,
+                  sleep_awake_min INT NULL,
+                  external_id VARCHAR(128) NULL,
+                  is_primary INT NOT NULL DEFAULT 0,
+                  is_deleted INT NOT NULL DEFAULT 0
+                )
+                """);
         jdbc.update("INSERT INTO user_account(id,username) VALUES(1,'one'),(2,'two')");
         jdbc.update("INSERT INTO user_profile(user_id,nickname) VALUES(1,'用户甲'),(2,'用户乙')");
         var config = new MybatisConfiguration();
@@ -176,7 +204,9 @@ class DataExportServiceTest {
         String text = pdfText(service.file(1L, id));
         assertTrue(text.contains("所选日期内暂无血糖记录。"));
         assertTrue(text.contains("所选日期内暂无饮食记录。"));
+        assertTrue(text.contains("所选日期内暂无体征记录。"));
         assertTrue(text.contains("血糖记录 0 条"));
+        assertTrue(text.contains("体征记录 0 条"));
         assertThrows(
                 BizException.class,
                 () ->

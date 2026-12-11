@@ -1147,6 +1147,21 @@ class ConsultationWorkflowTest {
     }
 
     @Test
+    void reportingPublishesSummaryJobExactlyOnce() {
+        approve(2);
+        var c = publish();
+        service.claim(2, c.id());
+        service.report(2, c.id(), reportForm());
+        // 回归：出报告只能投递一次摘要任务。历史 bug 是 report() 末尾调 detail() 触发兜底补投、
+        // 又与手动注册的 afterCommit 各投一次（版本号被 +2）；后来又发现手动 afterCommit 会让
+        // JobPublisher 再注册一个永不触发的内层 afterCommit，消息被静默丢弃、PENDING 永久卡死。
+        var summaryJobs = context.getBean(ConsultSummaryJobs.class);
+        var summaryPort = context.getBean(ConsultSummaryPort.class);
+        verify(summaryJobs, times(1)).publish(eq(c.id()), eq("report"));
+        verify(summaryPort, times(1)).requestPending(c.id());
+    }
+
+    @Test
     void listAndDetailReadNicknameFromProfileWithoutRequiringAProfile() {
         var form =
                 new PublishRequest(

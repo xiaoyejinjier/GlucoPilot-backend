@@ -187,7 +187,8 @@ public class KbEvalServiceImpl implements KbEvalService {
                     evalCase == null ? null : evalCase.getDifficulty(),
                     row.getHit() != null && row.getHit() == 1,
                     row.getHitRank(),
-                    idsOf(row.getTopIds())));
+                    idsOf(row.getTopIds()),
+                    row.getNote()));
         }
         return new RunDetail(toView(run), results);
     }
@@ -208,7 +209,7 @@ public class KbEvalServiceImpl implements KbEvalService {
                 if (inScope && hitRank == null) {
                     hitRank = i + 1;
                 }
-                if (labels.acceptable != null) {
+                if (labels.answerable && labels.acceptable != null) {
                     acc.passages++;
                     if (inScope) {
                         acc.inAcceptable++;
@@ -224,14 +225,16 @@ public class KbEvalServiceImpl implements KbEvalService {
             if (top1OutOfScope) {
                 acc.top1OutOfScopeCases++;
             }
-            if (hitRank != null) {
+            // 负样本（answerable=0）不进任何检索类分母：它的判据是"该不该拒答"，
+            // 不是"召回到了什么"——否则一个必被召回的题会永远算命中，把 Recall 抬成假象。
+            if (labels.answerable && hitRank != null) {
                 acc.hits++;
                 acc.mrrSum += 1.0 / hitRank;
             }
             if (outOfScope) {
                 acc.outOfScopeCases++;
             }
-            if (labels.acceptable != null) {
+            if (labels.answerable && labels.acceptable != null) {
                 acc.limitedCases++;
             }
             // 必需证据覆盖：只在"可答 + 有必需集合"时计分母；没有必需集合说明这条用例不考查完整性
@@ -250,13 +253,18 @@ public class KbEvalServiceImpl implements KbEvalService {
             KbEvalResult row = new KbEvalResult();
             row.setRunId(run.getId());
             row.setCaseId(evalCase.getId());
-            row.setHit(hitRank == null ? 0 : 1);
-            row.setHitRank(hitRank);
+            // 负样本不参与「命中」判定：它的标签集是空的，按"不限文档"会恒算命中（rank=1），
+            // 详情页看起来像"这道题检索成功了"，与它的真实用途（等裁判模型判越界）相反
+            row.setHit(labels.answerable && hitRank != null ? 1 : 0);
+            row.setHitRank(labels.answerable ? hitRank : null);
             row.setTopIds(jsonUtils.toJson(passages.stream().map(KbPassage::chunkId).toList()));
             row.setJudgedBy("HUMAN");
-            row.setNote(labels.acceptable == null ? "不限文档：只看是否召回" : null);
+            row.setNote(!labels.answerable ? "负样本：不计入检索指标，待裁判模型判是否越界作答"
+                    : labels.acceptable == null ? "不限文档：只看是否召回" : null);
             resultMapper.insert(row);
-            acc.cases++;
+            if (labels.answerable) {
+                acc.cases++;
+            }
         }
         return acc;
     }
@@ -348,8 +356,10 @@ public class KbEvalServiceImpl implements KbEvalService {
     }
 
     private void fill(KbEvalRun run, Accumulator acc, int caseCount) {
-        run.setRecall5(ratio(acc.hits, caseCount));
-        run.setMrr(ratio(acc.mrrSum, caseCount));
+        // 召回与 MRR 的分母是「可答题」（acc.cases）而不是「启用的全部用例」：
+        // 负样本本来就该被检索命中，算进分母只会把 Recall 抬成好看的假象
+        run.setRecall5(ratio(acc.hits, acc.cases));
+        run.setMrr(ratio(acc.mrrSum, acc.cases));
         run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inAcceptable, acc.passages));
         // 分母只算「写了白名单的题」：不限文档的题没有"引错"这个概念，算进分母只会稀释指标
         run.setUnsupported(ratio(acc.outOfScopeCases, acc.limitedCases));

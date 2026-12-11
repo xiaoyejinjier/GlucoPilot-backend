@@ -307,6 +307,33 @@ class KbEvalServiceImplTest {
     }
 
     @Test
+    @DisplayName("负样本不进任何检索分母：它只等裁判模型判「是否越界作答」")
+    void unanswerableCaseDoesNotEnterRetrievalDenominator() {
+        List<KbEvalCase> cases = List.of(
+                labelCase(1L, "Q1", "[\"DM-M-01\"]", "[\"DM-M-01\"]", null, 1),
+                // 负样本：库内没有答案，检索照样会返回 5 条——不能因此把 Recall 抬成 100%
+                labelCase(2L, "N1", null, null, "UNANSWERABLE", 0));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(
+                result(passage(101L, 11L)),
+                result(passage(201L, 99L), passage(202L, 98L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        // 分母只有可答题 Q1
+        assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        // 精确率只统计 Q1 的 1 条片段（负样本的 2 条不算"引对"也不算"引错"）
+        assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        // 负样本仍要落一行逐题结果，备注写明"待裁判模型"
+        ArgumentCaptor<KbEvalResult> rows = ArgumentCaptor.forClass(KbEvalResult.class);
+        verify(resultMapper, org.mockito.Mockito.times(2)).insert(rows.capture());
+        assertThat(rows.getAllValues()).hasSize(2);
+        assertThat(rows.getAllValues().get(1).getNote()).contains("负样本");
+    }
+
+    @Test
     @DisplayName("只有旧白名单的用例：退回最小扩集（必需=可接受=白名单），改造前后数字可比")
     void legacyAllowedOnlyFallsBackToBothSets() {
         List<KbEvalCase> cases = List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]"));

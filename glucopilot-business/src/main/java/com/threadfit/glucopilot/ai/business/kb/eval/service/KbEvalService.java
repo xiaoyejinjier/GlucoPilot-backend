@@ -41,9 +41,14 @@ public interface KbEvalService {
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }
 
-    /** 单个用例的结果（详情页用）。 */
+    /**
+     * 单个用例的结果（详情页用）。
+     *
+     * @param note 这一题的备注：负样本会写「不计入检索指标，待裁判模型判是否越界作答」，
+     *             不限文档的老用例会写「只看是否召回」，正常题为空
+     */
     record CaseResultView(String caseCode, String question, String category, Integer difficulty,
-                          boolean hit, Integer hitRank, List<Long> topIds) {
+                          boolean hit, Integer hitRank, List<Long> topIds, String note) {
     }
 
     /**

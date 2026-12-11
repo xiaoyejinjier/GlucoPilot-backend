@@ -20,8 +20,13 @@ import java.util.List;
      */
 public interface KbEvalCaseMapper extends BaseMapper<KbEvalCase> {
 
-    @Select("SELECT id, case_code, category, question, expected_points, allowed_doc_ids, must_not_claim,"
-            + " difficulty, is_enabled, remark, created_by"
-            + " FROM kb_eval_case WHERE is_enabled = 1 ORDER BY case_code")
+    /**
+     * <p>{@code kb_eval_case} 的数据访问：取全部启用的用例（按编码排序，保证多次运行顺序一致）。</p>
+     *
+     * <p>列清单用 {@code *}：V145 加过 {@code acceptable_doc_ids}/{@code answerable} 等列，
+     * 当时这里还是手写列清单，结果迁移改了表、查询没跟着改，标注在库里生效了但评测读不到
+     * （表现为「扩集后精确率一点没变」）。用 {@code *} 免得下次加列再踩一遍。</p>
+     */
+    @Select("SELECT * FROM kb_eval_case WHERE is_enabled = 1 ORDER BY case_code")
     List<KbEvalCase> selectEnabled();
 }

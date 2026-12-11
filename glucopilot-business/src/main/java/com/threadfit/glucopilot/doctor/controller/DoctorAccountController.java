@@ -15,6 +15,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/** 管理员维护医生后台登录账号；医生资质和问诊资金记录由对应业务模块保留。 */
 @RestController
 @Validated
 @RequiredArgsConstructor
@@ -41,6 +42,14 @@ public class DoctorAccountController {
     public ApiResponse<Void> update(
             @PathVariable @Positive long userId, @Valid @RequestBody UpdateAccount form) {
         doctors.update(userId, form);
+        return ApiResponse.ok();
+    }
+
+    /** 删除当前绑定的后台账号，必须携带列表中展示的账号编号。 */
+    @DeleteMapping("/doctor-accounts/{userId}")
+    public ApiResponse<Void> delete(
+            @PathVariable @Positive long userId, @RequestParam @Positive long opsId) {
+        doctors.delete(userId, opsId);
         return ApiResponse.ok();
     }
 

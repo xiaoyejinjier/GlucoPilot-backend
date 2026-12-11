@@ -53,6 +53,7 @@ class DoctorSecurityTest {
                 realm.grants(7, user, Set.of("*:*:*", "user:manage", "doctor:income:view")));
         assertFalse(realm.allowed("GET", "/admin/v1/users"));
         assertFalse(realm.allowed("PUT", "/admin/v1/doctor-accounts/1"));
+        assertFalse(realm.allowed("DELETE", "/admin/v1/doctor-accounts/1"));
         assertFalse(realm.allowed("PUT", "/admin/v1/doctor-role-permissions"));
         assertFalse(realm.allowed("GET", "/admin/v1/consultations"));
         assertFalse(realm.allowed("PUT", "/admin/v1/consultations/1"));

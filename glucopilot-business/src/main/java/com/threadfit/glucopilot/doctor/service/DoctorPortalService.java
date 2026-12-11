@@ -23,6 +23,7 @@ import org.springframework.transaction.support.*;
 
 import java.util.*;
 
+/** 医生后台身份管理，维护登录绑定和功能权限，不删除问诊及资金业务身份。 */
 @Service
 @RequiredArgsConstructor
 public class DoctorPortalService {
@@ -69,14 +70,20 @@ public class DoctorPortalService {
         mapper.bind(doctor, account.getId(), actor);
     }
 
+    /** 与开通和删除共用医生行锁，保留既有角色、资料和岗位，仅修改账号字段。 */
     @Transactional
     public void update(long doctor, UpdateAccount form) {
-        if (profiles.lockDoctor(doctor) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        if (profiles.lockDoctor(doctor) == null) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
         Long ops = mapper.opsForDoctor(doctor);
-        if (ops == null) throw new BizException(ErrorCode.NOT_FOUND, "医生尚未开通后台账号");
+        if (ops == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "医生尚未开通后台账号");
+        }
+        checkAccount(ops, form.opsId());
         var old = users.get(ops);
         var request = new RuoYiAdminDtos.UserRequest();
-        request.setUsername(old.getUsername());
+        request.setUsername(form.username() == null ? old.getUsername() : form.username());
         request.setNickname(old.getNickname());
         request.setMobile(old.getMobile());
         request.setEmail(old.getEmail());
@@ -86,6 +93,31 @@ public class DoctorPortalService {
         request.setStatus(form.status());
         request.setPassword(form.password());
         users.update(ops, request);
+    }
+
+    /** 删除当前绑定的后台登录账号；医生行锁防止与重新开通并发。 停用和软删除复用账号服务并撤销登录，只有绑定关系解除，医生资质和业务账本保留。 */
+    @Transactional
+    public void delete(long doctor, long expectedOps) {
+        if (profiles.lockDoctor(doctor) == null) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
+        Long ops = mapper.opsForDoctor(doctor);
+        if (ops == null) {
+            return;
+        }
+        checkAccount(ops, expectedOps);
+        users.disable(ops);
+        users.delete(ops);
+        if (mapper.unbind(doctor, ops) != 1) {
+            throw new BizException(ErrorCode.CONFLICT, "医生账号已更新，请刷新后重试");
+        }
+    }
+
+    /** 核对展示时绑定的账号，阻止旧页面对重新开通的新账号执行写操作。 */
+    private void checkAccount(long actual, Long expected) {
+        if (expected != null && actual != expected.longValue()) {
+            throw new BizException(ErrorCode.CONFLICT, "医生账号已更新，请刷新后重试");
+        }
     }
 
     public Workbench workbench(long ops, PageQuery page) {

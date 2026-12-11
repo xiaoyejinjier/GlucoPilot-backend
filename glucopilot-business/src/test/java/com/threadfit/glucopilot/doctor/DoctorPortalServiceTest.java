@@ -87,6 +87,82 @@ class DoctorPortalServiceTest {
     }
 
     @Test
+    void editingChangesLoginFieldsAndPreservesExistingProfileAndRoles() {
+        when(profiles.lockDoctor(20)).thenReturn(new DoctorProfile());
+        when(mapper.opsForDoctor(20)).thenReturn(7L);
+        var old = new RuoYiAdminDtos.UserItem();
+        old.setUsername("doctor_old");
+        old.setNickname("医生姓名");
+        old.setMobile("13800000000");
+        old.setEmail("doctor@example.test");
+        old.setDeptId(5L);
+        old.setPostIds(List.of(6L));
+        old.setRoleCodes(List.of("doctor"));
+        when(users.get(7L)).thenReturn(old);
+        service.update(20, new UpdateAccount(0, "password_456", "doctor_new", 7L));
+        var input = ArgumentCaptor.forClass(RuoYiAdminDtos.UserRequest.class);
+        verify(users).update(eq(7L), input.capture());
+        assertEquals("doctor_new", input.getValue().getUsername());
+        assertEquals(0, input.getValue().getStatus());
+        assertEquals("password_456", input.getValue().getPassword());
+        assertEquals(old.getNickname(), input.getValue().getNickname());
+        assertEquals(old.getMobile(), input.getValue().getMobile());
+        assertEquals(old.getEmail(), input.getValue().getEmail());
+        assertEquals(old.getDeptId(), input.getValue().getDeptId());
+        assertEquals(old.getRoleCodes(), input.getValue().getRoleCodes());
+        assertEquals(old.getPostIds(), input.getValue().getPostIds());
+        service.update(20, new UpdateAccount(1, null, null, null));
+        verify(users)
+                .update(
+                        eq(7L),
+                        argThat(
+                                r ->
+                                        "doctor_old".equals(r.getUsername())
+                                                && r.getPassword() == null));
+    }
+
+    @Test
+    void deletingDisablesAndSoftDeletesOnlyBoundAccountThenAllowsReopening() {
+        var profile = new DoctorProfile();
+        profile.setStatus("APPROVED");
+        profile.setRealName("保留医生资质");
+        when(profiles.lockDoctor(20)).thenReturn(profile);
+        when(profiles.doctor(20)).thenReturn(profile);
+        when(mapper.opsForDoctor(20)).thenReturn(7L, null);
+        when(mapper.unbind(20, 7)).thenReturn(1);
+        service.delete(20, 7);
+        var order = inOrder(profiles, mapper, users);
+        order.verify(profiles).lockDoctor(20);
+        order.verify(mapper).opsForDoctor(20);
+        order.verify(users).disable(7L);
+        order.verify(users).delete(7L);
+        order.verify(mapper).unbind(20, 7);
+        assertEquals("APPROVED", profile.getStatus());
+        var replacement = new RuoYiAdminDtos.UserItem();
+        replacement.setId(9L);
+        when(users.create(any())).thenReturn(replacement);
+        service.create(1, 20, new CreateAccount("doctor_reopened", "password_789"));
+        verify(mapper).bind(20, 9, 1);
+    }
+
+    @Test
+    void staleBindingCannotUpdateOrDeleteReplacementAndRepeatedDeleteIsHarmless() {
+        when(profiles.lockDoctor(20)).thenReturn(new DoctorProfile());
+        when(mapper.opsForDoctor(20)).thenReturn(9L);
+        assertThrows(BizException.class, () -> service.delete(20, 7));
+        assertThrows(
+                BizException.class,
+                () -> service.update(20, new UpdateAccount(0, null, "old_page", 7L)));
+        verifyNoInteractions(users);
+        verify(mapper, never()).unbind(anyLong(), anyLong());
+        when(mapper.opsForDoctor(20)).thenReturn(null);
+        service.delete(20, 7);
+        verifyNoInteractions(users);
+        when(profiles.lockDoctor(20)).thenReturn(null);
+        assertThrows(BizException.class, () -> service.delete(20, 7));
+    }
+
+    @Test
     void permissionConfigurationUsesRealRoleMenuIdsAndRevokesOnlyDoctorsAfterCommit() {
         var root = new SysUser();
         root.setUserId(1L);

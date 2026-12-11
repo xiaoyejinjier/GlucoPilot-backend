@@ -100,6 +100,35 @@ class DoctorPortalMapperTest {
     }
 
     @Test
+    void unbindingChecksBothIdsAndKeepsDoctorAndFinancialHistory() {
+        jdbc.update("INSERT INTO consultation_order VALUES('kept',1,20,'PAID')");
+        jdbc.update(
+                "INSERT INTO"
+                    + " consultation_wallet_entry(id,order_no,user_id,amount_cents,balance_after_cents)"
+                    + " VALUES(1,'kept',20,100,100)");
+        assertEquals(0, mapper.unbind(20, 8));
+        assertEquals(7L, mapper.opsForDoctor(20));
+        assertEquals(1, mapper.unbind(20, 7));
+        assertNull(mapper.opsForDoctor(20));
+        assertNull(mapper.boundDoctor(7));
+        assertFalse(mapper.bindingExists(7));
+        assertEquals(2, mapper.accountCount());
+        var doctor =
+                mapper.accounts(10, 0).stream()
+                        .filter(a -> a.doctorUserId() == 20L)
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals("APPROVED", doctor.doctorStatus());
+        assertNull(doctor.opsId());
+        assertEquals(1, mapper.incomeCount(20));
+        assertEquals("kept", mapper.income(20, 10, 0).getFirst().orderNo());
+        assertEquals(0, mapper.unbind(20, 7));
+        assertEquals(1, mapper.bind(20, 9, 1));
+        assertEquals(0, mapper.unbind(20, 7));
+        assertEquals(9L, mapper.opsForDoctor(20));
+    }
+
+    @Test
     void incomeShowsOnlyOwnPaidPositiveTransfers() {
         jdbc.update(
                 "INSERT INTO consultation_order"

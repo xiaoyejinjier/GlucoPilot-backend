@@ -13,6 +13,10 @@
     </select>
     <select id="opsForDoctor" resultType="long">SELECT ops_id FROM doctor_ops_binding WHERE doctor_user_id=#{user}</select>
     <insert id="bind">INSERT INTO doctor_ops_binding(doctor_user_id,ops_id,created_by) VALUES(#{user},#{ops},#{actor})</insert>
+    <!-- 医生行锁下仍核对账号编号，旧页面不能解除重新开通后的新绑定。 -->
+    <delete id="unbind">
+        DELETE FROM doctor_ops_binding WHERE doctor_user_id=#{user} AND ops_id=#{ops}
+    </delete>
     <sql id="accountScope">
         FROM consultation_doctor d JOIN user_account u ON u.id=d.user_id
         LEFT JOIN doctor_ops_binding b ON b.doctor_user_id=d.user_id

@@ -136,6 +136,15 @@ public class MediaFileServiceImpl implements MediaFileService {
     }
 
     @Override
+    public MediaFile findOwnedMedia(Long mediaId, Long userId) {
+        return mediaFileMapper.selectOne(new LambdaQueryWrapper<MediaFile>()
+                // 只校验归属与可用性：业务类型留给调用方判断，用来区分 404 与 400
+                .eq(MediaFile::getId, mediaId)
+                .eq(MediaFile::getUserId, userId)
+                .eq(MediaFile::getFileStatus, FILE_STATUS_AVAILABLE)
+                .last("LIMIT 1"));
+    }
+    @Override
     public List<MediaFile> listOwnedByIds(Collection<Long> mediaIds, Long userId, MediaBizType bizType) {
         if (mediaIds == null || mediaIds.isEmpty()) {
             // 空集合直接返回，不发一条 `IN ()` 的废查询

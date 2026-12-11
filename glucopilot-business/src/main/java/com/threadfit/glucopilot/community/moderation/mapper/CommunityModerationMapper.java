@@ -93,9 +93,9 @@ public interface CommunityModerationMapper extends BaseMapper<CommunityModeratio
 
     @Insert(
             "<script>INSERT INTO"
-                + " community_moderation_hit(target_type,target_id,revision,hit_source,category_code,severity,confidence,reason,model_code,prompt_ver)"
+                + " community_moderation_hit(target_type,target_id,revision,hit_source,category_code,severity,confidence,reason,model_code,prompt_ver,start_offset,end_offset,snippet_hash,snippet_len)"
                 + " VALUES <foreach collection='hits' item='hit'"
-                + " separator=','>(#{hit.targetType},#{hit.targetId},#{hit.revision},'AI',#{hit.categoryCode},#{hit.severity},#{hit.confidence},#{hit.reason},#{hit.modelCode},#{hit.promptVer})</foreach></script>"
+                + " separator=','>(#{hit.targetType},#{hit.targetId},#{hit.revision},'AI',#{hit.categoryCode},#{hit.severity},#{hit.confidence},#{hit.reason},#{hit.modelCode},#{hit.promptVer},#{hit.startOffset},#{hit.endOffset},#{hit.snippetHash},#{hit.snippetLen})</foreach></script>"
                 + " ")
     int insertHits(@Param("hits") List<CommunityModerationHit> hits);
 

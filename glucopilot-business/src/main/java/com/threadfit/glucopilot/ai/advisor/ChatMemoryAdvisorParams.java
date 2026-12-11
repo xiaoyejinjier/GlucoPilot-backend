@@ -33,6 +33,16 @@ public final class ChatMemoryAdvisorParams {
     public static final String USER_ID = "userId";
 
     /**
+     * 本轮用户消息 ID（知识库预检索审计用）。
+     * <p>
+     * 为什么要传进来：预检索是<b>系统替模型查</b>的，不经过工具层，而 {@code kb_query_log}
+     * 的行必须挂到一条用户消息上，事后才能用 {@code (user_id, message_id)} 反查出
+     * 「这条回答引用的资料是哪一次检索给的」。拿不到就退化成"这次检索没有档案"——
+     * 审计页看不到、证据分片也补不出来。
+     */
+    public static final String USER_MESSAGE_ID = "userMessageId";
+
+    /**
      * 本轮分片元数据的回传槽（③ 期新增）：一个 {@code AtomicReference<List<ChatContextShard>>}。
      * <p>
      * 写法与 {@link #PROMPT_ESTIMATE} 完全一致——<b>调用方持有对象引用，Advisor 往里写</b>。

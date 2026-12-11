@@ -5,6 +5,8 @@ import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbQueryRewriter;
+import com.threadfit.glucopilot.ai.business.kb.query.dto.KbQueryRecord;
+import com.threadfit.glucopilot.ai.business.kb.query.service.KbQueryRecorder;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbTriggerRules;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClientRequest;
@@ -72,10 +74,15 @@ public class KbPrefetchAdvisor implements CallAdvisor, StreamAdvisor {
 
     private final KbQueryRewriter queryRewriter;
 
-    public KbPrefetchAdvisor(KbTriggerRules triggerRules, KbRetriever retriever, KbQueryRewriter queryRewriter) {
+    /** 预检索也是「一次检索」，必须与工具检索一样留审计：否则审计页看不到、证据分片补不出来。 */
+    private final KbQueryRecorder queryRecorder;
+
+    public KbPrefetchAdvisor(KbTriggerRules triggerRules, KbRetriever retriever, KbQueryRewriter queryRewriter,
+                             KbQueryRecorder queryRecorder) {
         this.triggerRules = triggerRules;
         this.retriever = retriever;
         this.queryRewriter = queryRewriter;
+        this.queryRecorder = queryRecorder;
     }
 
     @Override
@@ -124,7 +131,7 @@ public class KbPrefetchAdvisor implements CallAdvisor, StreamAdvisor {
         }
         // 指代改写只在这里做：多轮里的「它/这个」靠上一轮补全，模型调工具时通常已经自己改写过了
         String effective = queryRewriter.rewrite(question, sessionId);
-        String block = render(retrieve(effective));
+        String block = render(retrieve(effective, sessionId, request));
         if (block == null) {
             return request;
         }
@@ -136,12 +143,37 @@ public class KbPrefetchAdvisor implements CallAdvisor, StreamAdvisor {
                 .build();
     }
 
-    private KbRetrieveResult retrieve(String question) {
+    private KbRetrieveResult retrieve(String question, Long sessionId, ChatClientRequest request) {
         try {
-            return retriever.retrieve(KbRetrieveQuery.of(question, null, TOP_K));
+            KbRetrieveResult result = retriever.retrieve(KbRetrieveQuery.of(question, null, TOP_K));
+            recordAudit(request, sessionId, question, result);
+            return result;
         } catch (RuntimeException e) {
             log.warn("知识库预检索失败，本轮不注入资料：{}", e.toString());
             return null;
+        }
+    }
+
+    /**
+     * 给这次预检索补一条审计。
+     * <p>
+     * 与工具检索的差别只在"谁触发的"：这里是系统替模型查，必须记成同一张表的行，
+     * 否则事后无法回答「这条回答引用的资料是哪次检索给的」——{@code selectPassageShards}
+     * 按 {@code (user_id, message_id)} 反查，没有行就是空分片。
+     * <p>
+     * 失败只 WARN：审计是旁路，不能因为写日志失败让用户问不了问题（与 {@code KbQueryRecorderImpl} 同口径）。
+     */
+    private void recordAudit(ChatClientRequest request, Long sessionId, String query, KbRetrieveResult result) {
+        try {
+            queryRecorder.record(new KbQueryRecord(
+                    longParam(request, ChatMemoryAdvisorParams.USER_ID),
+                    sessionId,
+                    longParam(request, ChatMemoryAdvisorParams.USER_MESSAGE_ID),
+                    query,
+                    null,
+                    result));
+        } catch (RuntimeException e) {
+            log.warn("知识库预检索审计写入失败（不影响本次回答）：{}", e.toString());
         }
     }
 

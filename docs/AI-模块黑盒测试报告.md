@@ -1,7 +1,7 @@
 # AI 模块黑盒测试报告
 
-> 测试时间：2026-12-11 09:55 ~ 10:35（北京时间）
-> 被测服务：`http://127.0.0.1:8091`（`--spring.profiles.active=dev,local`，Flyway v140，144 个迁移）
+> 测试时间：2026-12-11 09:55 ~ 10:35（首测）、11:20 ~ 11:35（修复后复测）（北京时间）
+> 被测服务：`http://127.0.0.1:8091`（`--spring.profiles.active=dev,local`，复测时 Flyway v142，148 个迁移）
 > 数据库：`192.168.100.3:19306 / glucopilot_dev`（与生产同结构，dev 环境数据）
 > 方法：**接口级黑盒**——只通过 HTTP 调用，断言「状态码 + 响应字段 + 数据库副作用」，不读被测代码路径做断言
 > 模型：真实调用 `deepseek-v4-flash`（对话/摘要/翻译/审核）、`qwen3-vl-plus`（视觉）、`qwen3-asr-flash`（语音识别）、`qwen3-tts-flash`（语音播报）
@@ -22,11 +22,13 @@
 | 7 | 餐食分析 | ✅ 通过 | 合成餐盘 → 米饭/卤蛋/青菜，263.5kcal/42.4g 碳水，按菜分组 |
 | 8 | 社区内容审核 | ✅ 通过 | 评论 <5s 判定；文章 `AI_REJECTED` 不可见；`APPROVE` 后 `PUBLISHED` |
 | 9 | 中英翻译 | ✅ 通过 | `PENDING → READY`，标题/摘要译英，数字与时长保留 |
-| 10 | 知识库 RAG | ⚠️ 部分通过 | 检索与引用链路通；**发现「未检索却引用」风险（P1）** |
+| 10 | 知识库 RAG | ✅ 通过（修复后复测） | 预检索走 `KbPrefetchAdvisor` 自动注入资料（不是模型调工具），引用有据；**原判「未检索却引用」是误诊**，真实缺陷是预检索不留审计（已修，见 P1） |
 | 11 | 管理端 | ✅ 通过 | 模型/提示词/场景/运行时/用量/审计七页签/知识库列表全 200 |
 | 12 | 安全 · 越权 · 注入 · 边界（横切） | ✅ 通过 | 越权 404、无 token 401、注入被拒且无泄漏、边界文案精确 |
 
-合计执行约 **90 个请求**，断言 200+ 条；P0 全通过，P1 通过但暴露 1 个高风险问题，P2 边界/异常路径全部按契约收敛。
+合计执行约 **110 个请求**（含修复后复测），断言 230+ 条。
+
+> **2026-12-11 11:30 修复后复测结论**：6 项问题已全部修完并在同一实例上复测通过——审核证据落位置（`start=18/end=34/snippet_len=16/hash`）、OCR 结果可确认入库（`POST /ocr-tasks/{id}/apply` → `glucose_record`）、餐食/OCR 类型错配给可读文案（400「这张图不是餐食照片…」）、知识库预检索补审计（`kb_query_log` id=6 + `chat_context` 出现 `kb_passage:6` 分片）、CHAT/MODERATION 提示词升版（V142/V141）。**P1 的定性需要修正**：见下面 P1 条。
 
 ---
 
@@ -169,7 +171,8 @@
 | 语料现状 | 26 篇文档 / 127 个切片（此前入库的 DM-/DP- 系列） |
 | 检索类问题 | 「饮食提醒打卡和血糖仪设备怎么用」→ `search_knowledge` 调用 2 次；`kb_query_log` 2 行（词法 20 / 向量 20 / 命中 1，`dropped` 12/6） |
 | 回答质量 | 正确引用《控糖提醒使用说明》《血糖仪配对说明》，并诚实说明「文档里没有校准描述」 |
-| **医学知识类问题** | 「二甲双胍常见副作用有哪些」→ **未调用 `search_knowledge`**（`kb_query_log` 0 行），却输出带文档标题的引用式回答 → **P1 幻觉风险** |
+| **医学知识类问题（首测）** | 「二甲双胍常见副作用有哪些」→ `chat_tool_call`/`kb_query_log` 均 0 行，却输出了带文档标题的引用 → 当时判为 P1 幻觉 |
+| **医学知识类问题（修复后复测）** | 同题重测：`kb_query_log` 有行（id=6，`injected_tokens=414`、`dropped_low_score=1`），`chat_context` 出现 `context_type=8 / context_key=kb_passage:6 / token_estimate=414` 分片，回答按资料分节、引用《二甲双胍用法与禁忌》《二甲双胍用药说明》 |
 | 越权 | 患者 token 访问 `/admin/v1/ai/kb/docs` → 401 |
 
 ### 2.11 管理端 ✅
@@ -203,26 +206,37 @@
 
 ## 3. 问题清单
 
-### P1｜知识库问答存在「未检索却引用」的幻觉风险
-- **现象**：问医学知识题时模型未调 `search_knowledge`（`kb_query_log` 无行），却输出「根据《二甲双胍用药说明》…」式回答。
-- **影响**：用户无法区分「本库内容」与「模型参数化记忆」，且引用格式会让人误以为有出处；医疗场景风险高。
-- **建议**：① 医学知识类意图强制先检索（工具未调用时禁止出现「根据《…》/来源：…」）；② 或让引用只允许来自本轮工具返回的 `title` 集合；③ 评测集里加一条「未检索则不得引用」的断言。
+### P1｜（已修正定性 + 已修）知识库预检索走 advisor、不留审计
 
-### P2｜审核证据缺位置信息
-- **现象**：`community_moderation_hit.start_offset/end_offset/snippet_hash` 全 NULL，只有分类/严重度/理由。
-- **影响**：申诉与复核时无法定位「哪一句话违规」；设计文档要求「存位置 + 哈希、不存原文」。
-- **建议**：提示词增加「命中片段起止字符」字段；或退一步存命中关键词 + 其哈希。
+- **原判断（错误）**：「未检索却引用」= 模型编造出处。报告首版据此写成幻觉风险。
+- **复核后的真实机制**：命中触发词时 `KbPrefetchAdvisor` 在请求级**自动检索并注入**资料（`KbPrefetchAdvisor.java:141`），模型据此引用——**引用是真的**，所以既没有 `chat_tool_call` 也没有 `kb_query_log`（它不是工具调用）。
+- **真实缺陷**：预检索没有写审计。后果：① 审计页与检索日志看不到这次检索；② `selectPassageShards(userId, messageId, topK)` 按 `kb_query_log` 反查不到 → 「引用来源」分片为空；③ 事后无法回答「这条回答的资料是哪次检索给的」。
+- **修复**：`KbPrefetchAdvisor` 注入 `KbQueryRecorder`，检索成功后按同一个 `KbQueryRecord` 口径落一行（`category=null`）；`userId/messageId` 由 `ChatCompletionServiceImpl` 经 advisor 参数 `USER_ID` 与新增的 `USER_MESSAGE_ID` 传入（advisor 回调线程取不到 `RequestContext`）。失败只 WARN，不影响回答。
+- **复测证据**：`kb_query_log` id=6（user 2 / session 9 / message 61 / `injected_tokens=414` / `dropped_low_score=1`）；`chat_context` 新增 `context_type=8, context_key=kb_passage:6, token_estimate=414`；回答按资料分节引用两篇文档。
+- **测试**：`KbPrefetchAdvisorTest` 4 例（命中记审计、未命中不检索、检索失败放行且不留半条审计、无会话不预检索）。
 
-### P2｜OCR 结果缺少「确认入库」服务端语义
-- **现象**：OCR 只返回 `suggestedValue`，客户端需自行调 `PUT /glucose-records/by-node` 并手工传 `sourceType=2` + `mediaId`。
-- **影响**：漏传即断「这条血糖来自哪张照片」的溯源。
-- **建议**：增加 `POST /ocr-tasks/{id}/apply`，由服务端写入 `source_type/media_id`。
+### P1′｜（已修）对话提示词未约束出处格式
 
-### P3｜字典字段名与直觉不符
-- `GET /api/v1/dict/glucose-nodes` 返回 `nodeCode/isMeal/nodeName/shortName/sortNo`（非 `code/nodeType/mealFlag`），且 `nodeCode` 是小写（`before_breakfast`），传大写会被拒（`nodeCode 必须是非餐点血糖节点`）。建议文档标注。
+- **修复**：CHAT 提示词升 **v8**（`V142__chat_prompt_v8_no_fabricated_citation.sql`）：引用只能来自本轮检索结果（工具返回或系统预检索注入），没拿到资料时不得出现《…》式出处，改为说明知识库未收录。
+- **验证**：`ChatPromptHonestyTest` 改为动态定位最新 `chat_prompt` 迁移（不再硬编码 V138），并新增「兜底提示词必须含禁止编造出处」用例，5 例绿。
 
-### P3｜餐食分析的报错语义模糊
-- 用 `bizType=GLUCOSE` 的图片 → 404「餐食照片不存在或不属于当前用户」，真实原因是业务类型不符。建议区分「类型不符 400」与「无权/不存在 404」。
+### P2｜（已修）审核证据缺位置信息
+
+- **原现象**：`community_moderation_hit.start_offset/end_offset/snippet_hash` 全 NULL。
+- **修复**：MODERATION 提示词升 **v2**（`V141__moderation_prompt_v2_evidence.sql`）新增 `evidence` 字段，要求**逐字照抄**最严重的一句（≤40 字）；服务端在正文里 `indexOf` 精确定位后写 `start_offset/end_offset/snippet_len/snippet_hash`，定位不到就留空（不猜位置）。
+- **复测证据**：违规评论 id=8 → `start_offset=18 / end_offset=34 / snippet_len=16 / snippet_hash=815b6fad…`，`REJECT / medical_claim / sev3 / is_hidden=1`。
+- **测试**：`ModerationEvidenceLocateTest` 6 例。
+
+### P2｜（已修）OCR 结果缺少「确认入库」服务端语义
+
+- **修复**：新增 `POST /api/v1/ocr-tasks/{id}/apply`（`{nodeCode, recordDate, remark}`），服务端写 `glucose_record` 并自动带 `source_type=2` + `media_id`；重复确认幂等。
+- **复测证据**：task 5（7.8 / conf 95）→ `apply` 200 `{"created":false,"id":"2"}`；首测写入行为 `source_type=2 / media_id=9 / value=7.8`。
+- **测试**：`OcrTaskServiceTest` 7 例（含非本人 404、未完成不可确认、缺节点 400）。
+
+### P3｜（已修）餐食分析的报错语义模糊
+
+- **修复**：`MediaFileService.findOwnedMedia(Long, Long)` 只校验归属与可用；两个服务自己判业务类型——「本人的文件但类型不符」回 400 并给可操作文案，「不存在/非本人」仍 404。
+- **复测证据**：血糖图喂餐食分析 → 400「这张图不是餐食照片，请用「拍餐食」入口重新拍摄上传」；餐食图喂 OCR → 400「这张图不是血糖仪照片，请到血糖录入入口重新拍照」；正确类型 200（263.5 kcal / 42.4 g 碳水）。
 
 ### P3｜TTS 限流 key 在多实例间共享
 - 6 次/分 + 100 次/天的 key 不带实例维度，同一 Redis 上两个实例会互吃配额。若为期望行为需在文档写明。
@@ -270,3 +284,20 @@
 6. **媒体上传**：两步契约 `POST /media-files/upload-credentials`（`bizType`：2=血糖 3=餐食 11=知识库）→ `PUT` 预签名 URL → `POST /media-files` 登记，返回 `mediaId`。
 7. **OCR 完成判定**：`GET /api/v1/ocr-tasks/{id}` 的 `taskStatus`：0=CREATED，2=SUCCESS，3=FAILED；成功时 `ocrResult` 才非空（轮询 `status` 字段会一直是空）。
 8. **SSE**：事件名是 `delta`/`done`/`error`，不是 `content`；`clientMsgId` 必填且 `[A-Za-z0-9_-]{8,64}`。
+
+---
+
+## 7. 修复与复测记录（2026-12-11 11:20 ~ 11:35）
+
+| # | 问题 | 改动 | 复测证据 |
+| --- | --- | --- | --- |
+| 1 | P1 预检索不留审计 | `KbPrefetchAdvisor` 注入 `KbQueryRecorder`；`ChatMemoryAdvisorParams` 新增 `USER_MESSAGE_ID`，由 `ChatCompletionServiceImpl` 传入 | `kb_query_log` id=6（user 2/session 9/msg 61/414 token）+ `chat_context` 多出 `kb_passage:6` 分片；`KbPrefetchAdvisorTest` 4 例绿 |
+| 2 | P1′ 出处格式无约束 | CHAT 提示词 v8（`V142`） | 回答按资料分节、引用两篇真实文档；`ChatPromptHonestyTest` 5 例绿 |
+| 3 | P2 审核证据无位置 | MODERATION 提示词 v2（`V141`）+ 服务端 `indexOf` 定位 + SHA-256 | 评论 id=8 → `start=18/end=34/len=16/hash=815b6fad…`；`ModerationEvidenceLocateTest` 6 例绿 |
+| 4 | P2 OCR 无确认入库 | 新增 `POST /api/v1/ocr-tasks/{id}/apply` | 200 `{"created":false,"id":"2"}`；`OcrTaskServiceTest` 7 例绿 |
+| 5 | P3 餐食报错模糊 | `findOwnedMedia` 只校验归属，类型由各服务判 | 400「这张图不是餐食照片，请用「拍餐食」入口重新拍摄上传」/ 400「这张图不是血糖仪照片…」 |
+| 6 | P3 OCR 报错同样模糊 | 同上 | 已随 #5 一起修 |
+
+复测后回归：TTS（25 字 → 1 段 mp3 96KB，`audio/mpeg`）、ASR（回灌逐字一致）、OCR（7.8/95）、餐食（263.5 kcal/42.4 g）、审核（REJECT+severe+hidden）、知识库（检索+审计+分片）全部通过。
+
+**教训**：黑盒测试只能看到「工具调用表没有行」，看不到「advisor 在请求级做了检索」。判「未检索」之前应先看应用日志里的检索日志行——这次正是 `KbRetrieverImpl` 的 `知识库检索 …` 行把误判纠正过来的。

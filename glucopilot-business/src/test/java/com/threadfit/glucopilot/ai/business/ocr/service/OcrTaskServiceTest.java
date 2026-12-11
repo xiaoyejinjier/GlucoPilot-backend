@@ -6,6 +6,7 @@ import com.threadfit.glucopilot.ai.business.ocr.mapper.OcrTaskMapper;
 import com.threadfit.glucopilot.ai.scene.SceneCode;
 import com.threadfit.glucopilot.ai.vision.VisionAnalyzer;
 import com.threadfit.glucopilot.common.enums.CodeEnum;
+import com.threadfit.glucopilot.glucose.dto.GlucoseDtos;
 import com.threadfit.glucopilot.common.exception.BizException;
 import com.threadfit.glucopilot.common.idempotency.IdempotencyStore;
 import com.threadfit.glucopilot.common.util.JsonUtils;
@@ -37,6 +38,8 @@ class OcrTaskServiceTest {
     private final VisionAnalyzer visionAnalyzer = mock(VisionAnalyzer.class);
     private final JsonUtils jsonUtils = new JsonUtils(new ObjectMapper());
     private final IdempotencyStore idempotencyStore = mock(IdempotencyStore.class);
+    private final com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService glucoseRecordService =
+            mock(com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService.class);
     private final Executor directExecutor = Runnable::run;
     /** 返回 false = 队列没开，走本地线程池（本类的用例正是要覆盖这条降级路径）。 */
     private final com.threadfit.glucopilot.ai.business.ocr.mq.OcrTaskJobs taskJobs =
@@ -47,7 +50,7 @@ class OcrTaskServiceTest {
     @BeforeEach
     void setUp() {
         service = new OcrTaskServiceImpl(taskMapper, mediaFileService, visionAnalyzer,
-                jsonUtils, idempotencyStore, directExecutor, taskJobs);
+                jsonUtils, idempotencyStore, directExecutor, taskJobs, glucoseRecordService);
         when(taskJobs.publish(any(), any())).thenReturn(false);
         // 认领：条件更新抢到任务（抢不到时整条链路应当直接返回，另有专门用例）
         when(taskMapper.claimTask(any(), any())).thenReturn(1);
@@ -137,5 +140,79 @@ class OcrTaskServiceTest {
         media.setMimeType("image/jpeg");
         media.setSizeBytes(1024L);
         return media;
+    }
+
+    // ---------------------------------------------------------------- apply：识别结果确认入库
+
+    @Test
+    void applyRejectsTaskOfAnotherUser() {
+        when(taskMapper.selectOne(any())).thenReturn(null);
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.apply(88L, applyRequest("breakfast"), 7L));
+
+        assertTrue(ex.getMessage().contains("不存在或不属于当前用户"));
+        verify(glucoseRecordService, org.mockito.Mockito.never()).upsertByNode(any(), any());
+    }
+
+    @Test
+    void applyRejectsUnfinishedTask() {
+        when(taskMapper.selectOne(any())).thenReturn(task(CodeEnum.TaskStatus.RUNNING.getCode(), null));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.apply(88L, applyRequest("breakfast"), 7L));
+
+        assertTrue(ex.getMessage().contains("尚未完成"));
+        verify(glucoseRecordService, org.mockito.Mockito.never()).upsertByNode(any(), any());
+    }
+
+    @Test
+    void applyRejectsResultWithoutUsableValue() {
+        when(taskMapper.selectOne(any())).thenReturn(task(CodeEnum.TaskStatus.SUCCEEDED.getCode(),
+                "{\"schemaVersion\":1,\"bizType\":1,\"suggestedValue\":null,\"confidence\":20}"));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.apply(88L, applyRequest("breakfast"), 7L));
+
+        assertTrue(ex.getMessage().contains("没有可用数值"));
+        verify(glucoseRecordService, org.mockito.Mockito.never()).upsertByNode(any(), any());
+    }
+
+    @Test
+    void applyWritesGlucoseRecordWithOcrSourceAndMediaId() {
+        when(taskMapper.selectOne(any())).thenReturn(task(CodeEnum.TaskStatus.SUCCEEDED.getCode(),
+                "{\"schemaVersion\":1,\"bizType\":1,\"suggestedValue\":6.2,\"confidence\":95}"));
+        when(glucoseRecordService.upsertByNode(any(), any()))
+                .thenReturn(GlucoseDtos.UpsertResult.builder().id("501").created(true).build());
+
+        GlucoseDtos.UpsertResult result = service.apply(88L, applyRequest("breakfast"), 7L);
+
+        assertEquals("501", result.getId());
+        ArgumentCaptor<GlucoseDtos.UpsertRequest> captor =
+                ArgumentCaptor.forClass(GlucoseDtos.UpsertRequest.class);
+        verify(glucoseRecordService).upsertByNode(eq(7L), captor.capture());
+        GlucoseDtos.UpsertRequest written = captor.getValue();
+        assertEquals("breakfast", written.getNodeCode());
+        assertEquals(new BigDecimal("6.2"), written.getGlucoseValue());
+        assertEquals(CodeEnum.GlucoseSourceType.OCR.getCode(), written.getSourceType());
+        assertEquals(1001L, written.getMediaId());
+        assertEquals("OCR 识别确认", written.getRemark());
+    }
+
+    private static OcrDtos.ApplyRequest applyRequest(String nodeCode) {
+        OcrDtos.ApplyRequest request = new OcrDtos.ApplyRequest();
+        request.setNodeCode(nodeCode);
+        return request;
+    }
+
+    private static OcrTask task(Integer status, String resultJson) {
+        OcrTask task = new OcrTask();
+        task.setId(88L);
+        task.setUserId(7L);
+        task.setMediaId(1001L);
+        task.setBizType(1);
+        task.setTaskStatus(status);
+        task.setOcrResultJson(resultJson);
+        return task;
     }
 }

@@ -61,12 +61,33 @@ public class MealAnalysisServiceImpl implements MealAnalysisService {
     @Value("${ai.meal.low-confidence-threshold:70}")
     private int lowConfidenceThreshold = 70;
 
+    /**
+     * 取本轮的餐食照片，并把「不是你的/不存在」与「类型不对」分开报。
+     *
+     * <p>两种情况的修复动作完全不同：前者要用户重新从相册选，后者要用户走「拍餐食」入口重传。
+     * 都回一句「餐食照片不存在或不属于当前用户」时，用户只会反复重拍同一张图。
+     *
+     * @param mediaId 请求里的媒体 id
+     * @param userId  当前用户
+     * @return 可用的餐食照片
+     * @throws BizException 404 不存在/非本人；400 是本人的文件但不是餐食照
+     */
+    private MediaFile findMealPhoto(Long mediaId, Long userId) {
+        MediaFile media = mediaFiles.findOwnedMedia(mediaId, userId, MediaBizType.MEAL);
+        if (media != null) {
+            return media;
+        }
+        if (mediaFiles.findOwnedMedia(mediaId, userId) != null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "这张图不是餐食照片，请用「拍餐食」入口重新拍摄上传");
+        }
+        throw new BizException(ErrorCode.NOT_FOUND, "餐食照片不存在或不属于当前用户");
+    }
     @Override
     public MealAnalysisDtos.Result analyze(Long userId, MealAnalysisDtos.Request request) {
         if (!GlucoseNodes.isMealNode(request.getNodeCode())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请选择早餐、中餐或晚餐节点");
         }
-        MediaFile media = mediaFiles.findOwnedMedia(request.getMediaId(), userId, MediaBizType.MEAL);
+        MediaFile media = findMealPhoto(request.getMediaId(), userId);
         if (media == null) throw new BizException(ErrorCode.NOT_FOUND, "餐食照片不存在或不属于当前用户");
         String foodText = request.getFoodText() == null ? "" : request.getFoodText().trim();
         String header = RequestContext.getIdempotencyKey();

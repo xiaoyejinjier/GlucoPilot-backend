@@ -277,6 +277,8 @@ public class ChatCompletionServiceImpl implements ChatCompletionService {
                         .param(ChatMemory.CONVERSATION_ID, sessionId.toString())
                         .param(ChatMemoryAdvisorParams.FIXED_OVERHEAD_TOKENS, fixedOverhead)
                         .param(ChatMemoryAdvisorParams.USER_ID, userId)
+                        // 预检索审计要把检索行挂到这条用户消息上，否则证据分片查不到来源
+                        .param(ChatMemoryAdvisorParams.USER_MESSAGE_ID, target.getId())
                         .param(ChatMemoryAdvisorParams.PROMPT_ESTIMATE, promptEstimate)
                         .param(ChatMemoryAdvisorParams.PROTECTED_TAIL, protectedTail)
                         .param(ChatMemoryAdvisorParams.PROTECTED_CHARS, protectedChars)

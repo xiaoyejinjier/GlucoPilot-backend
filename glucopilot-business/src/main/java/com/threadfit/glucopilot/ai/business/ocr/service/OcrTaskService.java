@@ -29,6 +29,18 @@ public interface OcrTaskService {
     OcrDtos.TaskView detail(Long id, Long userId);
 
     /**
+     * 把识别出的血糖值确认入库（2.23）。
+     *
+     * <p>语义是「用户看过识别结果，说『对，就记这个数』」：服务端用任务行上的
+     * {@code media_id} 与固定的 {@code sourceType=OCR} 落库，客户端不需要（也不应该）自己拼来源，
+     * 否则「这条血糖来自哪张照片」的溯源会在客户端漏传时静默断掉。</p>
+     *
+     * @return 与 {@code PUT /glucose-records/by-node} 相同的 UpsertResult（同一节点当天覆盖、不新增行）
+     */
+    com.threadfit.glucopilot.glucose.dto.GlucoseDtos.UpsertResult apply(
+            Long id, OcrDtos.ApplyRequest request, Long userId);
+
+    /**
      * 账号注销：物理删除该用户的识别任务记录。
      * <p>识别结果含血糖读数，属敏感健康数据，注销后不留行。
      */

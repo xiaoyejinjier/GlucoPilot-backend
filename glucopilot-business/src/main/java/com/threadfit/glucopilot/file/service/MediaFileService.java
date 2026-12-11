@@ -25,6 +25,18 @@ public interface MediaFileService {
     MediaFile findOwnedMedia(Long mediaId, Long userId, MediaBizType bizType);
 
     /**
+     * 只按「归属 + 可用」查，不校验业务类型。
+     * <p>
+     * 唯一用途是让调用方把 404 的两种成因分开：「不是你的/不存在」与「是你的但类型不对」。
+     * 前者该回 404，后者该回 400 并告诉用户去对应入口重传——两种情况都回
+     * 「餐食照片不存在或不属于当前用户」，用户会一直重拍同一张图。
+     * <p>
+     * **不要**用它替代 {@link #findOwnedMedia(Long, Long, MediaBizType)} 做业务取文件：
+     * 跨业务复用文件会绕过各自的类型约束。
+     */
+    MediaFile findOwnedMedia(Long mediaId, Long userId);
+
+    /**
      * 批量取"当前用户拥有的、业务类型匹配的、可用的"媒体（供会话历史一次性取回图片地址）。
      * <p>
      * 存在的意义只有一个：避免在列表/历史这种"一页多条"的场景里逐条查（N+1）。

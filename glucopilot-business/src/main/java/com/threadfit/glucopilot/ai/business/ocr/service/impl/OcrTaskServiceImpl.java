@@ -1,6 +1,7 @@
 package com.threadfit.glucopilot.ai.business.ocr.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.threadfit.glucopilot.ai.business.ocr.dto.OcrDtos.ApplyRequest;
 import com.threadfit.glucopilot.ai.business.ocr.dto.OcrDtos.CreateRequest;
 import com.threadfit.glucopilot.ai.business.ocr.dto.OcrDtos.GlucoseResult;
 import com.threadfit.glucopilot.ai.business.ocr.dto.OcrDtos.TaskView;
@@ -19,6 +20,8 @@ import com.threadfit.glucopilot.common.idempotency.IdempotencyStore;
 import com.threadfit.glucopilot.common.util.JsonUtils;
 import com.threadfit.glucopilot.file.entity.MediaFile;
 import com.threadfit.glucopilot.file.service.MediaFileService;
+import com.threadfit.glucopilot.glucose.dto.GlucoseDtos;
+import com.threadfit.glucopilot.glucose.record.service.GlucoseRecordService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -26,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.concurrent.Executor;
@@ -39,6 +43,8 @@ public class OcrTaskServiceImpl implements OcrTaskService {
             "请读取这张血糖仪照片中的血糖数值和单位，严格按系统提示词输出 JSON。";
     private static final int RAW_TEXT_MAX_LENGTH = 128;
     private static final int ERROR_MAX_LENGTH = 512;
+    /** 用户没写备注时的默认值：让「这条是 OCR 识出来的」在列表里也能一眼看出。 */
+    private static final String DEFAULT_APPLY_REMARK = "OCR 识别确认";
 
     private final OcrTaskMapper taskMapper;
     private final MediaFileService mediaFileService;
@@ -46,6 +52,8 @@ public class OcrTaskServiceImpl implements OcrTaskService {
     private final JsonUtils jsonUtils;
     private final IdempotencyStore idempotencyStore;
     private final Executor taskExecutor;
+    /** 识别结果最终要落进血糖记录表；这里直接复用血糖模块的 upsert，避免两套写入口径。 */
+    private final GlucoseRecordService glucoseRecordService;
     /** 任务队列的派发口；队列没开时返回 false，这里退回本地线程池。 */
     private final com.threadfit.glucopilot.ai.business.ocr.mq.OcrTaskJobs taskJobs;
 
@@ -55,7 +63,8 @@ public class OcrTaskServiceImpl implements OcrTaskService {
                           JsonUtils jsonUtils,
                           IdempotencyStore idempotencyStore,
                           @Qualifier("ocrTaskExecutor") Executor taskExecutor,
-                          com.threadfit.glucopilot.ai.business.ocr.mq.OcrTaskJobs taskJobs) {
+                          com.threadfit.glucopilot.ai.business.ocr.mq.OcrTaskJobs taskJobs,
+                          GlucoseRecordService glucoseRecordService) {
         this.taskMapper = taskMapper;
         this.mediaFileService = mediaFileService;
         this.visionAnalyzer = visionAnalyzer;
@@ -63,6 +72,7 @@ public class OcrTaskServiceImpl implements OcrTaskService {
         this.idempotencyStore = idempotencyStore;
         this.taskExecutor = taskExecutor;
         this.taskJobs = taskJobs;
+        this.glucoseRecordService = glucoseRecordService;
     }
 
     @Override
@@ -72,10 +82,7 @@ public class OcrTaskServiceImpl implements OcrTaskService {
             throw new BizException(ErrorCode.BIZ_REJECTED, "本期仅支持血糖仪读数识别");
         }
 
-        MediaFile media = mediaFileService.findOwnedMedia(request.getMediaId(), userId, MediaBizType.GLUCOSE);
-        if (media == null) {
-            throw new BizException(ErrorCode.NOT_FOUND, "血糖图片不存在或不可用");
-        }
+        MediaFile media = findGlucosePhoto(request.getMediaId(), userId);
 
         String idempotencyKey = RequestContext.getIdempotencyKey();
         String snapshotKey = StringUtils.hasText(idempotencyKey)
@@ -126,6 +133,37 @@ public class OcrTaskServiceImpl implements OcrTaskService {
             throw new BizException(ErrorCode.NOT_FOUND, "OCR 任务不存在或不属于当前用户");
         }
         return toView(task);
+    }
+
+    @Override
+    public GlucoseDtos.UpsertResult apply(Long id, ApplyRequest request, Long userId) {
+        OcrTask task = taskMapper.selectOne(new LambdaQueryWrapper<OcrTask>()
+                .eq(OcrTask::getId, id)
+                .eq(OcrTask::getUserId, userId)
+                .last("LIMIT 1"));
+        if (task == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "OCR 任务不存在或不属于当前用户");
+        }
+        if (!Integer.valueOf(TaskStatus.SUCCEEDED.getCode()).equals(task.getTaskStatus())) {
+            // 没识别完/识别失败时没有可信数值，不能让客户端拿一个"空结果"落库
+            throw new BizException(ErrorCode.BIZ_REJECTED, "识别尚未完成或已失败，暂时无法入库");
+        }
+        GlucoseResult result = StringUtils.hasText(task.getOcrResultJson())
+                ? jsonUtils.fromJson(task.getOcrResultJson(), GlucoseResult.class)
+                : null;
+        if (result == null || result.getSuggestedValue() == null) {
+            throw new BizException(ErrorCode.BIZ_REJECTED, "识别结果里没有可用数值，请手动输入");
+        }
+
+        GlucoseDtos.UpsertRequest upsert = new GlucoseDtos.UpsertRequest();
+        upsert.setRecordDate(request.getRecordDate() == null ? LocalDate.now() : request.getRecordDate());
+        upsert.setNodeCode(request.getNodeCode());
+        upsert.setGlucoseValue(result.getSuggestedValue());
+        // 来源与媒体由服务端补齐：客户端无从得知（也不应伪造）这两列
+        upsert.setSourceType(CodeEnum.GlucoseSourceType.OCR.getCode());
+        upsert.setMediaId(task.getMediaId());
+        upsert.setRemark(StringUtils.hasText(request.getRemark()) ? request.getRemark() : DEFAULT_APPLY_REMARK);
+        return glucoseRecordService.upsertByNode(userId, upsert);
     }
 
     /** 账号注销：物理删除识别任务记录（含识别出的血糖读数，属敏感健康数据）。 */
@@ -245,5 +283,27 @@ public class OcrTaskServiceImpl implements OcrTaskService {
             return value;
         }
         return value.substring(0, maxLength);
+    }
+
+    /**
+     * 取本轮的血糖仪照片，并把「不是你的/不存在」与「类型不对」分开报。
+     *
+     * <p>把餐食照、头像当血糖照传上来时，回「血糖图片不存在或不可用」会让用户以为是自己没上传成功；
+     * 实际要做的是回到血糖录入入口重新拍照。
+     *
+     * @param mediaId 请求里的媒体 id
+     * @param userId  当前用户
+     * @return 可用的血糖仪照片
+     * @throws BizException 404 不存在/非本人；400 是本人的文件但不是血糖照
+     */
+    private MediaFile findGlucosePhoto(Long mediaId, Long userId) {
+        MediaFile media = mediaFileService.findOwnedMedia(mediaId, userId, MediaBizType.GLUCOSE);
+        if (media != null) {
+            return media;
+        }
+        if (mediaFileService.findOwnedMedia(mediaId, userId) != null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "这张图不是血糖仪照片，请到血糖录入入口重新拍照");
+        }
+        throw new BizException(ErrorCode.NOT_FOUND, "血糖图片不存在或不可用");
     }
 }

@@ -312,6 +312,7 @@ public class CommunityModerationQueue {
                                     ARTICLE,
                                     job.id(),
                                     job.revision(),
+                                    job.body(),
                                     verdict,
                                     model,
                                     promptVer,
@@ -357,7 +358,7 @@ public class CommunityModerationQueue {
                             if (changed != 1) {
                                 return false;
                             }
-                            insertHits(COMMENT, job.id(), null, verdict, model, promptVer, reason);
+                            insertHits(COMMENT, job.id(), null, job.body(), verdict, model, promptVer, reason);
                             publication.log(
                                     COMMENT, job.id(), null, "AI", null, verdict.verdict(), reason);
                             return true;
@@ -428,13 +429,16 @@ public class CommunityModerationQueue {
     /**
      * 写入命中明细（只追加；只存元数据，不存原文）。
      *
-     * <p>当前提示词不要求模型回吐原句，因此 {@code start_offset}/{@code snippet_hash} 留空； 解析器已支持 {@code evidence}
-     * 行，将来在提示词里放开即可自动补上偏移。
+     * <p>位置与哈希是<b>反查出来的</b>，不是模型给的：模型只回吐 {@code evidence}（命中原句，≤40 字），
+     * 这里拿它在正文里找位置，算出 1 基的 {@code start_offset}/{@code end_offset} 与 {@code snippet_hash}。
+     * 好处是不给模型增加输出负担，也不会让它编造偏移；找不到（模型改写了原句）时偏移留空、
+     * 只留哈希，复核时仍能判断"是不是同一句"。
      */
     void insertHits(
             String targetType,
             long targetId,
             Integer revision,
+            String body,
             ModerationVerdict verdict,
             String model,
             String promptVer,
@@ -456,10 +460,81 @@ public class CommunityModerationQueue {
                                     row.setReason(cut(reason, 500));
                                     row.setModelCode(cut(model, 128));
                                     row.setPromptVer(cut(promptVer, 32));
+                                    var span = locate(body, hit.excerpt());
+                                    if (span != null) {
+                                        row.setStartOffset(span.start());
+                                        row.setEndOffset(span.end());
+                                        row.setSnippetLen(span.end() - span.start());
+                                        row.setSnippetHash(sha256Hex(body.substring(span.start() - 1, span.end() - 1)));
+                                    } else if (hit.excerpt() != null && !hit.excerpt().isBlank()) {
+                                        // 定位失败也要留「是不是同一句」的指纹：只存哈希与长度，不存原文
+                                        String raw = hit.excerpt().strip();
+                                        row.setSnippetLen(raw.length());
+                                        row.setSnippetHash(sha256Hex(raw));
+                                    }
                                     return row;
                                 })
                         .toList();
         mapper.insertHits(batch);
+    }
+
+    /**
+     * 在正文里定位模型回吐的命中原句，返回 1 基的 {@code [start, end)}（end 不含）。
+     *
+     * <p>模型经常多带/少带一两个字符（去掉标点、把"。"换成"、"），所以逐级退让：
+     * 整句 → 去掉首尾标点 → 前 20/12 字。都找不到返回 {@code null}，宁可偏移留空也不猜。
+     */
+    static Span locate(String body, String excerpt) {
+        if (body == null || body.isEmpty() || excerpt == null) {
+            return null;
+        }
+        String needle = excerpt.strip();
+        if (needle.isEmpty()) {
+            return null;
+        }
+        int idx = body.indexOf(needle);
+        if (idx >= 0) {
+            return new Span(idx + 1, idx + 1 + needle.length());
+        }
+        String trimmed = needle.replaceAll("^[\\s\\p{Punct}，。！？；：、“”‘’（）《》…—]+", "")
+                .replaceAll("[\\s\\p{Punct}，。！？；：、“”‘’（）《》…—]+$", "");
+        if (!trimmed.isEmpty() && !trimmed.equals(needle)) {
+            idx = body.indexOf(trimmed);
+            if (idx >= 0) {
+                return new Span(idx + 1, idx + 1 + trimmed.length());
+            }
+        }
+        for (int len : new int[] {20, 12}) {
+            if (trimmed.length() >= len) {
+                idx = body.indexOf(trimmed.substring(0, len));
+                if (idx >= 0) {
+                    return new Span(idx + 1, idx + 1 + len);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 1 基半开区间。 */
+    record Span(int start, int end) {}
+
+    /** 片段 sha256（十六进制小写），与 {@code community_moderation_hit.snippet_hash CHAR(64)} 对齐。 */
+    static String sha256Hex(String value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var sb = new StringBuilder(64);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            // SHA-256 是 JDK 必带算法；真缺了也不该让审核落库失败
+            return null;
+        }
     }
 
     /** 按列宽截断；null 安全（DB 列多为 NOT NULL DEFAULT ''）。 */

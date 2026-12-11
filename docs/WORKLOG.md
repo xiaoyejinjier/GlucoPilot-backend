@@ -1,5 +1,10 @@
 ﻿# 拆仓工作记录
 
+## 2026-12-11 修复导出单测缺体征表导致 CI 红
+
+- CI `DataExportServiceTest` 失败：生成 PDF 已查询 `health_vital_record`，H2 隔离库未建表。测试 setup 补齐该表精简 DDL，并断言空导出含「暂无体征记录」。
+- 本地复跑 `DataExportServiceTest`/`ExportPdfTest`/`VitalManualServiceTest`/`MigrationFilesTest` 通过后重推 `main`。
+
 ## 2026-12-11 体征手填写入与导出 PDF 体征表
 
 - 新增 `POST /api/v1/vitals`：登录用户手填 BP/HR/SPO2/WEIGHT/SLEEP，`provider=MANUAL`、`deviceId` 空，校验必填与合理区间；`clientRequestId` 或 `X-Idempotency-Key` 幂等；写入后走既有主源选举，不写同步快照。汇览中手动记录 `deviceName` 为「手动录入」。

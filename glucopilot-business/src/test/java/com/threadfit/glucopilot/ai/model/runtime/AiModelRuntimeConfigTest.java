@@ -419,6 +419,11 @@ class AiModelRuntimeConfigTest {
                 "401 Unauthorized: Invalid API key provided")));
         assertEquals("MODEL_NOT_FOUND", ChatModelFactory.classify(new RuntimeException(
                 "com.openai.errors.NotFoundException: 404: Model not exist.")));
+        assertEquals("BAD_REQUEST", ChatModelFactory.classify(new RuntimeException(
+                "400 Bad Request: <400> InternalError.Algo.InvalidParameter: "
+                        + "The image length and width do not meet the model restrictions.")));
+        assertEquals("BAD_REQUEST", ChatModelFactory.classify(new RuntimeException(
+                "OpenAISystemException: {\"error\":{\"message\":\"InvalidParameter: dimensions\"}}")));
         assertEquals("RATE_LIMIT", ChatModelFactory.classify(new RuntimeException("429 Too Many Requests")));
         assertEquals("TIMEOUT", ChatModelFactory.classify(new RuntimeException("request timed out")));
         assertEquals("NETWORK", ChatModelFactory.classify(new RuntimeException(

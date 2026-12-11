@@ -140,12 +140,26 @@ public class ChatModelFactory {
     }
 
     /**
-     * 视觉探针：1×1 透明 PNG。用真实图片而不是伪造的字节，这样厂商侧的解码/尺寸校验也一并被验证到；
-     * prompt 刻意要求"一个词"，避免测试本身产生可观的输出费用。
+     * 视觉探针图片（64×64 纯红 PNG 的 base64，246 字节）。
+     *
+     * <p>单独抽成常量是为了让 {@code ChatModelFactoryVisionProbeTest} 能直接校验「尺寸够大」——
+     * 这个坑踩过一次（1×1 被 qwen3-vl-plus 判为 InvalidParameter），不该再靠肉眼守。
+     */
+    static final String VISION_PROBE_PNG_BASE64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAACLSURBVHhe7dAhAQBADIDABVv/FN9l76kA4gySebtnNgw2DWCwaQCDTQMYbBrAYNMABpsGMNg0gMGmAQw2DWCwaQCDTQMYbBrAYNMABpsGMNg0gMGmAQw2DWCwaQCDTQMYbBrAYNMABpsGMNg0gMGmAQw2DWCwaQCDTQMYbBrAYNMABpsGMNg0gMHmA/vYMizup3eMAAAAAElFTkSuQmCC";
+
+    /**
+     * 视觉探针：64×64 纯红 PNG。用真实图片而不是伪造的字节，这样厂商侧的解码/尺寸校验
+     * 也一并被验证到；prompt 刻意要求"一个词"，避免测试本身产生可观的输出费用。
+     *
+     * <p><b>为什么不是 1×1</b>：早期这里用的是 1×1 透明 PNG，阿里云百炼的 qwen3-vl-plus 直接回
+     * {@code 400 InternalError.Algo.InvalidParameter: The image length and width do not meet the
+     * model restrictions. [height:1 or width:1 must be larger than 10]}——探针本身触发了厂商的
+     * 尺寸下限，于是"配置正确"的模型被报成不可用，管理员拿着这个 400 无从下手。
+     * 探针图片必须落在各家模型都能接受的尺寸区间内：太小被拒、太大浪费上传带宽。
      */
     private static Prompt visionProbe() {
-        byte[] png = Base64.getDecoder().decode(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        byte[] png = Base64.getDecoder().decode(VISION_PROBE_PNG_BASE64);
         UserMessage message = UserMessage.builder()
                 .text("这张图是什么颜色？只回答一个词。")
                 .media(List.of(new Media(MimeTypeUtils.IMAGE_PNG, new ByteArrayResource(png))))
@@ -168,6 +182,14 @@ public class ChatModelFactory {
         if (all.contains("404") || all.contains("notfound") || all.contains("model not exist")
                 || all.contains("model_not_found") || all.contains("does not exist")) {
             return "MODEL_NOT_FOUND";
+        }
+        // 400 单独一类：厂商明确说「你发的东西不合规」（参数缺失、图片尺寸超限、模型不支持该模态），
+        // 与「模型不存在」是两件事——前者要改入参/能力标记，后者要改模型名。
+        // 事故来源：视觉探针用 1×1 PNG，qwen3-vl-plus 回 400 InvalidParameter（见 visionProbe 注释）。
+        if (all.contains("invalidparameter") || all.contains("invalid_parameter")
+                || all.contains("invalid parameter") || all.contains("400 bad request")
+                || all.contains("<400>") || all.contains(": 400")) {
+            return "BAD_REQUEST";
         }
         if (all.contains("429") || all.contains("rate limit") || all.contains("ratelimit")
                 || all.contains("quota")) {
@@ -224,6 +246,8 @@ public class ChatModelFactory {
                 case "OK" -> "连通正常";
                 case "AUTH" -> "凭据无效：请检查密钥（或它属于别的账号/工作空间）";
                 case "MODEL_NOT_FOUND" -> "模型名不存在：请核对本账号已开通的模型名";
+                case "BAD_REQUEST" -> "请求被厂商拒绝（参数不合规 / 图片尺寸超限 / 该模型不支持这种模态）："
+                        + "看原始消息里的字段名，核对能力标记与图片规格";
                 case "RATE_LIMIT" -> "被限流或额度不足：稍后重试或检查配额";
                 case "TIMEOUT" -> "请求超时：检查 baseUrl 是否可达、或调大超时";
                 case "NETWORK" -> "网络不可达：检查 baseUrl 与出网策略";

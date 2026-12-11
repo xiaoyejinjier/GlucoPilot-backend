@@ -233,7 +233,7 @@ public final class AdminAiModelDtos {
     @Builder
     public static class TestResult {
         private boolean ok;
-        /** OK / AUTH / MODEL_NOT_FOUND / RATE_LIMIT / TIMEOUT / NETWORK / UNKNOWN。 */
+        /** OK / AUTH / MODEL_NOT_FOUND / BAD_REQUEST / RATE_LIMIT / TIMEOUT / NETWORK / UNKNOWN。 */
         private String category;
         /** 给管理员看的一句话建议（"该改哪个字段"）。 */
         private String advice;

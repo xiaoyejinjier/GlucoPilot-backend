@@ -4,6 +4,7 @@ import com.threadfit.glucopilot.ai.business.moderation.dto.ModerationRequest;
 import com.threadfit.glucopilot.ai.business.moderation.dto.ModerationResult;
 import com.threadfit.glucopilot.ai.business.moderation.dto.ModerationVerdict;
 import com.threadfit.glucopilot.ai.business.moderation.service.ContentModerationService;
+import com.threadfit.glucopilot.community.article.support.ArticleBodyText;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +51,6 @@ public class CommunityModerationJudge {
     public static ModerationRequest request(CommunityModerationQueue.Job job) {
         return job.isComment()
                 ? ModerationRequest.comment(job.body())
-                : ModerationRequest.article(job.title(), job.tags(), job.body());
+                : ModerationRequest.article(job.title(), job.tags(), ArticleBodyText.text(job.body()));
     }
 }

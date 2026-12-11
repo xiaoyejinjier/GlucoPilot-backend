@@ -56,7 +56,7 @@ public class AdminWorkReminderService {
                     "WITHDRAWAL_REVIEW",
                     "待审核提现",
                     "ARTICLE_REVIEW",
-                    "待终审文章",
+                    "待处理文章审核",
                     "GLUCOSE_PENDING",
                     "新异常血糖待处理");
 

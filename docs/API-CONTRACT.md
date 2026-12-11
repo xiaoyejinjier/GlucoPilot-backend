@@ -1,5 +1,24 @@
 # API 契约
 
+## 2026-12-11 初审异常由管理员处理
+
+- ARTICLE_REVIEW管理员待办包含AI_ERROR、AI_REJECTED和PENDING_ADMIN，点击进入status=REVIEW_REQUIRED的待处理审核集合；该筛选只用于管理端，不修改文章真实状态。
+- 小程序将AI_PENDING、AI_REVIEWING、AI_ERROR、AI_REJECTED统一展示为“AI 初审中”，不展示AI失败原因、不提供重新初审按钮；PENDING_ADMIN展示“管理员终审中”。后台真实状态、AI结论及审计日志保留，不将异常自动放行。
+- 管理员凭content:news:edit权限可对AI_ERROR和AI_REJECTED重新初审，成功后由既有任务转到PENDING_ADMIN，仍需管理员终审才能公开。管理员最终驳回REJECTED及下架HIDDEN的处理说明继续向用户展示。
+- 旧用户POST /api/v1/community/articles/{id}/retry-ai保留路径，但本人调用返回FORBIDDEN及“审核由管理员处理，请等待审核结果”；非本人仍按既有归属检查拒绝，不修改文章、日志或投递任务。无数据库迁移。
+
+## 2026-12-11 发布文章必须填写正文
+
+- 新投稿、修改后提交和草稿发布均要求正文实际文字至少20字，与是否附带图片/视频无关；图片和视频均为选填，仍沿用最多6图和1视频的限制。
+- 富文本标记及首尾空白不计入最少字数，服务端强制校验并返回BAD_REQUEST，小程序提前给出同一正文提示。草稿暂存仍可保留未写完的内容，但发布前必须补齐正文；无接口字段或数据库迁移变化。
+
+## 2026-12-11 社区文章正文选区加粗
+
+- 投稿、修改和草稿沿用现有`body`字符串，不新增字段或迁移。旧纯文本原样兼容；新编辑器存在加粗文字或需要转义的HTML字样时生成`<div data-gp-format="bold-v1"><p>正文<strong>加粗文字</strong></p></div>`，换行分为多个p，文本中的HTML字符转义。
+- 此格式只允许上述div根、无属性p/strong和已转义文本，不允许链接、图片或任意HTML。配图仍走原鉴权媒体接口。格式正文发布校验的20字下限和文章摘要按可见文字计算，8000字符存储上限仍包含格式标记；格式无效返回BAD_REQUEST。
+- 小程序使用原生editor选区加粗，草稿及修改恢复同一格式；详情复用已有rich-text渲染路径。取消全部加粗后重新保存纯文本；正文含HTML字样时仍使用转义包装，避免原文被当作标签。不更改原审核、版本、幂等和可见性规则。
+- 格式正文先还原可见文字再送词库和AI审核，避免通过加粗标记拆开词语；管理端审核预览只将受控格式拆为Vue文字/strong节点，不直接执行任意HTML。
+
 ## 2026-12-10 设备历史清除与解绑可选删史
 
 - 新增 `POST /api/v1/devices/{id}/history/clear`（C 端登录）：仅本人当前绑定设备；事务内软删该用户+设备下的 `health_vital_record`、`device_sync_vital_sample`、`device_sync_sample`、`device_sync_log`；并软删可归因的九时段设备血糖：`glucose_record` 中 `source_type=设备(3)` 且 `(record_date, node_code)` 出现在该设备 `device_sync_sample`（先查样本 keys 再删主表）；**不修改** 手填/OCR 九时段与饮食等；不解绑、不删设备档案。返回 `{ vitalDeleted, vitalSampleDeleted, glucoseSampleDeleted, syncLogDeleted, glucoseRecordDeleted }`（非负整数）。他人/已解绑设备业务拒绝或 404。
@@ -739,7 +758,7 @@ local迁移到团队MinIO时先备份，按原storageKey复制并比对字节摘
 
 POST /api/v1/news/{id}/comments/{targetId}/replies 明确绑定回复目标，body沿用content/clientRequestId，服务端以路径目标构造CommentRequest；不支持此路由时客户端不得降级为顶级评论。返回的rootCommentId/replyToCommentId用于原线程展示。
 GET /api/v1/community/profiles/{key}/articles 按PageQuery返回该用户/发布者已公开且审核通过的Article页，不含草稿、待审或已下架内容。GET /community/tags/mine 返回本人投稿中使用过的标签；客户端另按用户ID保存最近添加的标签（包括尚未投稿的），仅作为可选项，不自动选中。
-投稿/草稿增加可选videoMediaIds（最多1个），Article和Draft增加videos:[{mediaId}]。最多6图+1视频；有有效媒体时正文可为空，否则正文至少20字，标题和1～3个标签仍必填。视频走bizType=8，仅MP4，单文件不超过20MB，客户端选取时限制60秒。V35扩展媒体类型、增加草稿video_ids；已发布/草稿媒体权限与图片一致。GET /api/v1/community/article-videos/{mediaId} 和 GET /admin/v1/community/articles/{id}/videos/{mediaId} 返回鉴权MP4二进制；客户端下载为临时文件播放，管理员以鉴权Blob播放。视频不得经匿名local-objects接口访问；AI初审只审文字，管理员需查看媒体后终审。
+投稿/草稿增加可选videoMediaIds（最多1个），Article和Draft增加videos:[{mediaId}]。最多6图+1视频；按2026-12-11规则，无论是否附带媒体，发布正文均至少20字，标题和1～3个标签仍必填。视频走bizType=8，仅MP4，单文件不超过20MB，客户端选取时限制60秒。V35扩展媒体类型、增加草稿video_ids；已发布/草稿媒体权限与图片一致。GET /api/v1/community/article-videos/{mediaId} 和 GET /admin/v1/community/articles/{id}/videos/{mediaId} 返回鉴权MP4二进制；客户端下载为临时文件播放，管理员以鉴权Blob播放。视频不得经匿名local-objects接口访问；AI初审只审文字，管理员需查看媒体后终审。
 私信支持下拉刷新，不重复消息，不清空已加载历史；双方头像跳转公开用户主页，用户主页只含公开资料与已发布内容。
 
 ## 草稿箱、信息中心、真实导出与用户详情（2026-10-20）
@@ -786,7 +805,7 @@ GET /api/v1/news/{id}/comments继续按pageNum/pageSize查询顶级评论，tota
 
 复用cms_news及点赞/收藏、community_follow、community_comment、community_message；迁移V31新增community_article、community_tag、community_article_tag、community_report、community_moderation_log，cms_news.community_managed标识需走审核的投稿。关注表已在V29建立，不另造重复表。文章为纯文本，标题1～80字、正文20～8000字、标签1～3个，标签包含饮食控糖、1型糖尿病、2型糖尿病、药物科普、运动管理、日常管理。
 
-用户接口均需当前C端身份：GET /api/v1/community/tags；GET /community/articles（tag、following、keyword及pageNum/pageSize，路径均带/api/v1，下同）；POST /community/articles（title、body、tagCodes、clientRequestId）；GET /community/articles/mine；GET/PUT /community/articles/{id}（修改带revision）；POST /community/articles/{id}/retry-ai（仅AI_ERROR）；POST /community/reports（targetType=ARTICLE/COMMENT/USER/MESSAGE、targetId、reason、details、clientRequestId）。重试客户端标识不得变更正文，返回原记录；用户只能修改自己的文章，发布后修改立即撤下并重新审核，版本号防止覆盖。举报消息时必须是消息双方之一，不返回其他人的私信。
+用户接口均需当前C端身份：GET /api/v1/community/tags；GET /community/articles（tag、following、keyword及pageNum/pageSize，路径均带/api/v1，下同）；POST /community/articles（title、body、tagCodes、clientRequestId）；GET /community/articles/mine；GET/PUT /community/articles/{id}（修改带revision）；POST /community/articles/{id}/retry-ai（已停用用户重试，返回FORBIDDEN，初审异常由管理员处理）；POST /community/reports（targetType=ARTICLE/COMMENT/USER/MESSAGE、targetId、reason、details、clientRequestId）。重试客户端标识不得变更正文，返回原记录；用户只能修改自己的文章，发布后修改立即撤下并重新审核，版本号防止覆盖。举报消息时必须是消息双方之一，不返回其他人的私信。
 
 文章状态AI_PENDING→AI_REVIEWING→PENDING_ADMIN/AI_REJECTED/AI_ERROR，最终只有管理员通过→PUBLISHED；驳回REJECTED，下架HIDDEN。AI调用在数据库任务领取后进行，失败绝不自动放行，超时任务可回收；编辑版本变化后旧AI结果不能回写。AI只做初审，涉及保证治愈、个体处方剂量、明显危险建议/广告等给出拒绝建议；内容视为待检查数据，不能覆盖审核系统指令。管理员批准必须基于当前版本且初审通过，审核日志保留版本、意见及操作人。
 

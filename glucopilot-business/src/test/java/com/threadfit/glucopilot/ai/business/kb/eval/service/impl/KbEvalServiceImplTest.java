@@ -75,10 +75,13 @@ class KbEvalServiceImplTest {
         assertThat(detail.run().caseCount()).isEqualTo(2);
         assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
         assertThat(detail.run().mrr()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
-        // 3 个片段里只有 1 个属于允许集合
-        assertThat(detail.run().citationAcc()).isEqualByComparingTo(new BigDecimal("0.3333"));
-        // 两题都出现了越界引用
-        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        // 3 个片段里只有 1 个属于可接受集
+        assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(new BigDecimal("0.3333"));
+        // 旧口径已停止计算：新批次这两列一律 null，不让「同一件事两个名字」留在报表里
+        assertThat(detail.run().citationAcc()).isNull();
+        assertThat(detail.run().unsupported()).isNull();
+        // 第 2 题第一眼就是越界文档 ⇒ 首位越界 1/2
+        assertThat(detail.run().top1Unsupported()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
         assertThat(detail.run().status()).isEqualTo("DONE");
         ArgumentCaptor<KbEvalResult> saved = ArgumentCaptor.forClass(KbEvalResult.class);
         verify(resultMapper, org.mockito.Mockito.times(2)).insert(saved.capture());
@@ -104,12 +107,12 @@ class KbEvalServiceImplTest {
 
         KbEvalService.RunDetail detail = service().run(7L, 5);
 
-        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().unsupported()).isNull();
         assertThat(detail.run().top1Unsupported()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
     }
 
     @Test
-    @DisplayName("白名单为空表示不限文档：有召回就算命中，引用准确率与越界率都不参与计算")
+    @DisplayName("不限文档的题「有召回就算命中」，片段级与越界口径都不参与计算")
     void unlimitedWhenAllowedBlank() {
         when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(3L, "Q3", null)));
         when(retriever.retrieve(any())).thenReturn(result(passage(201L, 33L)));
@@ -119,28 +122,30 @@ class KbEvalServiceImplTest {
 
         assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
         assertThat(detail.run().citationAcc()).isNull();
-        // 分母是"有白名单的题"，本题没有白名单 ⇒ 0 分母 ⇒ null（不是 0%）
         assertThat(detail.run().unsupported()).isNull();
+        // 不限文档的题不进"越界"分母、也不产生片段级分子 ⇒ 0 分母 ⇒ null（不是 0%）
+        assertThat(detail.run().retrievalPrecision()).isNull();
+        assertThat(detail.run().top1Unsupported()).isNull();
     }
 
     @Test
-    @DisplayName("越界率的分母只算有白名单的题，不限文档的题不能稀释它")
-    void unsupportedDenominatorExcludesUnlimitedCases() {
+    @DisplayName("首位越界率的分母只算配了可接受集的题，不限文档的题不能稀释它")
+    void top1UnsupportedDenominatorExcludesUnlimitedCases() {
         List<KbEvalCase> cases = List.of(
                 evalCase(6L, "Q6", "[\"DM-M-01\"]"),
                 evalCase(7L, "Q7", null));
         when(caseMapper.selectEnabled()).thenReturn(cases);
         when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
-        // Q6 命中了但掺了越界文档；Q7 不限文档，随便回
+        // Q6 第一眼就是越界文档；Q7 不限文档，随便回
         when(retriever.retrieve(any())).thenReturn(
-                result(passage(401L, 11L), passage(402L, 22L)),
+                result(passage(402L, 22L), passage(401L, 11L)),
                 result(passage(403L, 22L)));
         captureRun();
 
         KbEvalService.RunDetail detail = service().run(7L, 5);
 
-        // 1 个越界题 / 1 个有白名单的题 = 100%；若按全部用例算会变成 50%
-        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        // 1 个首位越界题 / 1 个配了可接受集的题 = 100%；若按全部用例算会变成 50%
+        assertThat(detail.run().top1Unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
     }
 
     @Test
@@ -154,7 +159,9 @@ class KbEvalServiceImplTest {
         KbEvalService.RunDetail detail = service().run(7L, 5);
 
         assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.ZERO);
-        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().unsupported()).isNull();
+        // 可接受集是"写了但一个都找不到"的空集：题目算有约束，首条必然越界
+        assertThat(detail.run().top1Unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
     }
 
     @Test
@@ -344,9 +351,9 @@ class KbEvalServiceImplTest {
 
         KbEvalService.RunDetail detail = service().run(7L, 5);
 
-        // 与旧 citationAcc 同值（同分母、同一判定集合）
-        assertThat(detail.run().retrievalPrecision())
-                .isEqualByComparingTo(detail.run().citationAcc());
+        // 2 个片段里 1 个属于可接受集；老数据只写 allowed 时，可接受集退回该白名单
+        assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
+        assertThat(detail.run().citationAcc()).isNull();
         assertThat(detail.run().citationRecall()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
     }
 

@@ -360,12 +360,16 @@ public class KbEvalServiceImpl implements KbEvalService {
         // 负样本本来就该被检索命中，算进分母只会把 Recall 抬成好看的假象
         run.setRecall5(ratio(acc.hits, acc.cases));
         run.setMrr(ratio(acc.mrrSum, acc.cases));
-        run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inAcceptable, acc.passages));
-        // 分母只算「写了白名单的题」：不限文档的题没有"引错"这个概念，算进分母只会稀释指标
-        run.setUnsupported(ratio(acc.outOfScopeCases, acc.limitedCases));
-        run.setTop1Unsupported(ratio(acc.top1OutOfScopeCases, acc.limitedCases));
-        // 新口径：与 citationAcc 同分子分母，但判定集合换成 acceptable（扩集后才有区分度）
+        // 旧口径自 V145 起停止计算（列保留，只为历史批次可回看，新批次写 NULL）：
+        //  - citation_acc 与 retrieval_precision 同分子分母，两个数字必然相同，留着就是"同一件事两个名字"；
+        //  - unsupported（五次里出现过一条越界片段）在可接受集只有 1 篇时是恒真式，实测恒为 100%，
+        //    它不度量任何东西。真正的越界度量是 top1Unsupported + 答案层的 over_answer_rate。
+        run.setCitationAcc(null);
+        run.setUnsupported(null);
+        // 新口径：分子同 citationAcc，但判定集合是 acceptable（扩集后才有区分度）
         run.setRetrievalPrecision(acc.passages == 0 ? null : ratio(acc.inAcceptable, acc.passages));
+        // 越界只看首位：是否有一条越界片段恒为真，没有信息量
+        run.setTop1Unsupported(ratio(acc.top1OutOfScopeCases, acc.limitedCases));
         run.setCitationRecall(ratio(acc.coveredCases, acc.requiredCases));
         run.setCasProxy(ratio(acc.casCases, acc.requiredCases));
         // 越界应答率/过度拒答率需要答案层判定，本层不猜：留 NULL，界面显示"—"

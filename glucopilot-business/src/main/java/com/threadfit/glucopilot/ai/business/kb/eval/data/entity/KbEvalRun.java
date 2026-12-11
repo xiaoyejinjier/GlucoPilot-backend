@@ -22,7 +22,9 @@ import java.time.LocalDateTime;
      * <p>一次评测运行：用例数、块数、四个指标、状态与起止时间。</p>
      * <p>四个指标的分母口径不同：{@code recall5} 按题算、{@code citation_acc} 按片段算、
      * {@code unsupported} 按"有越界片段的题 / 有白名单的题"算、{@code mrr} 按名次算。
-     * 看指标时必须同时看"该配置的上限"（同文档 ≤2 块 / topK），否则会把结构上限当成质量问题。</p>
+     * 看指标时必须同时看"该配置的上限"（同文档 ≤2 块 / topK），否则会把结构上限当成质量问题——
+     * 例如 topK=5 且白名单只有 1 篇时，{@code citation_acc} 最高只能到 2/5、{@code unsupported} 必然 100%，
+     * 所以它旁边还有一列只看第一名的 {@code top1_unsupported}。</p>
      */
 public class KbEvalRun {
 
@@ -78,6 +80,14 @@ public class KbEvalRun {
 
     /** 无依据引用率：出现越界文档引用的用例占比。 */
     private BigDecimal unsupported;
+
+    /**
+     * 首位越界率：返回的第一条片段不在白名单内的题占比（只统计有白名单的题）。
+     *
+     * <p>与 {@link #unsupported} 的区别是"只看第一名"。旧口径在 topK=5 + 每文档 ≤2 条的配置下
+     * 恒为 100%（5 条里最多 2 条能来自白名单），量不出好坏；这一列才回答"排在最前面的那条引对了吗"。</p>
+     */
+    private BigDecimal top1Unsupported;
 
     /** RUNNING / DONE / FAILED。 */
     private String status;

@@ -122,9 +122,9 @@ public class KbEvalServiceImpl implements KbEvalService {
             run.setStatus("DONE");
             run.setFinishedAt(LocalDateTime.now());
             runMapper.updateById(run);
-            log.info("知识库评测完成 runCode={} 用例={} recall@" + limit + "={} mrr={} 引用准确率={} 越界用例={}",
+            log.info("知识库评测完成 runCode={} 用例={} recall@" + limit + "={} mrr={} 引用准确率={} 首位越界率={} 含越界片段题数={}",
                     run.getRunCode(), cases.size(), percent(run.getRecall5()), run.getMrr(),
-                    percent(run.getCitationAcc()), acc.outOfScopeCases);
+                    percent(run.getCitationAcc()), percent(run.getTop1Unsupported()), acc.outOfScopeCases);
             return detail(run.getId());
         } catch (RuntimeException e) {
             // 失败也要留下痕迹：留一个永远 RUNNING 的批次比报错更难排查
@@ -190,6 +190,7 @@ public class KbEvalServiceImpl implements KbEvalService {
             List<KbPassage> passages = result.passages();
             Integer hitRank = null;
             boolean outOfScope = false;
+            boolean top1OutOfScope = false;
             for (int i = 0; i < passages.size(); i++) {
                 KbPassage passage = passages.get(i);
                 boolean inScope = unlimited || allowed.contains(passage.docId());
@@ -202,8 +203,15 @@ public class KbEvalServiceImpl implements KbEvalService {
                         acc.inScopePassages++;
                     } else {
                         outOfScope = true;
+                        if (i == 0) {
+                            // 只记"第一名就是错的文档"：这是用户实际第一眼看到的证据
+                            top1OutOfScope = true;
+                        }
                     }
                 }
+            }
+            if (top1OutOfScope) {
+                acc.top1OutOfScopeCases++;
             }
             if (hitRank != null) {
                 acc.hits++;
@@ -283,6 +291,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inScopePassages, acc.passages));
         // 分母只算「写了白名单的题」：不限文档的题没有"引错"这个概念，算进分母只会稀释指标
         run.setUnsupported(ratio(acc.outOfScopeCases, acc.limitedCases));
+        run.setTop1Unsupported(ratio(acc.top1OutOfScopeCases, acc.limitedCases));
     }
 
     private static BigDecimal ratio(double numerator, int denominator) {
@@ -325,7 +334,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(),
                 run.getRerankEnabled(), run.getRerankCandidates(), run.getCaseCount(),
                 run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
-                run.getStatus(), run.getStartedAt(), run.getFinishedAt());
+                run.getTop1Unsupported(), run.getStatus(), run.getStartedAt(), run.getFinishedAt());
     }
 
     private static String percent(BigDecimal value) {
@@ -348,5 +357,8 @@ public class KbEvalServiceImpl implements KbEvalService {
         private int limitedCases;
 
         private int outOfScopeCases;
+
+        /** 第一名就落在白名单外的题数：首位越界率的分子。 */
+        private int top1OutOfScopeCases;
     }
 }

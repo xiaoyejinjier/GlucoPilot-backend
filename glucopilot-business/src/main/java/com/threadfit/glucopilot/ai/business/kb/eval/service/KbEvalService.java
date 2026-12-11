@@ -15,8 +15,12 @@ import java.util.List;
  *   <li>{@code recall5}：前 5 名里有没有相关块（命中率，最关心）。</li>
  *   <li>{@code mrr}：相关块排得靠不靠前（名次质量）。</li>
  *   <li>{@code citationAcc}：返回的片段里有多少比例属于"该引用的文档"（引对没引对）。</li>
- *   <li>{@code unsupported}：写了白名单的题里，有多少比例出现了白名单外的引用（最大的风险信号）。
- *       分母是<b>有白名单的题</b>，不限文档的题不参与——对它们"引错"没有定义。</li>
+ *   <li>{@code unsupported}：写了白名单的题里，有多少比例出现了白名单外的引用（"出现过"就算）。
+ *       分母是<b>有白名单的题</b>，不限文档的题不参与——对它们"引错"没有定义。
+ *       <b>注意结构性上限</b>：topK=5 且白名单只有 1 篇、同文档上限 2 条时，5 个片段里最多 2 个
+ *       能来自白名单，所以这一列恒为 100%，不能当作"检索质量差"。</li>
+ *   <li>{@code top1Unsupported}：只看返回的第一条在不在白名单内（首位越界率）。
+ *       同样是"有白名单的题"作分母，但它不受上面的结构性上限影响，是"引错"的真信号。</li>
  * </ul>
  */
 public interface KbEvalService {
@@ -31,6 +35,7 @@ public interface KbEvalService {
     record RunView(Long id, String runCode, String embedModel, Integer topK, Integer rerankEnabled,
                    Integer rerankCandidates, Integer caseCount, Integer chunkCount,
                    BigDecimal recall5, BigDecimal mrr, BigDecimal citationAcc, BigDecimal unsupported,
+                   BigDecimal top1Unsupported,
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }
 

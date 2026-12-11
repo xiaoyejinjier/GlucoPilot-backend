@@ -88,6 +88,27 @@ class KbEvalServiceImplTest {
     }
 
     @Test
+    @DisplayName("首位越界率只看第一名：第一名引对但后面掺了越界文档时，它与含越界片段率必须分开")
+    void top1UnsupportedOnlyLooksAtFirstPassage() {
+        List<KbEvalCase> cases = List.of(
+                evalCase(10L, "Q10", "[\"DM-M-01\"]"),
+                evalCase(11L, "Q11", "[\"DM-M-02\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01"), doc(12L, "DM-M-02")));
+        // Q10：第一名在白名单内，第 2 条越界 → 含越界片段率为真、首位越界为假
+        // Q11：第一名就是白名单外 → 两者都为真
+        when(retriever.retrieve(any())).thenReturn(
+                result(passage(501L, 11L), passage(502L, 99L)),
+                result(passage(503L, 99L), passage(504L, 12L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().unsupported()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().top1Unsupported()).isEqualByComparingTo(BigDecimal.valueOf(0.5000));
+    }
+
+    @Test
     @DisplayName("白名单为空表示不限文档：有召回就算命中，引用准确率与越界率都不参与计算")
     void unlimitedWhenAllowedBlank() {
         when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase(3L, "Q3", null)));

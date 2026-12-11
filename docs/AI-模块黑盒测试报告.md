@@ -217,13 +217,13 @@
 
 ### P1′｜（已修）对话提示词未约束出处格式
 
-- **修复**：CHAT 提示词升 **v8**（`V142__chat_prompt_v8_no_fabricated_citation.sql`）：引用只能来自本轮检索结果（工具返回或系统预检索注入），没拿到资料时不得出现《…》式出处，改为说明知识库未收录。
+- **修复**：CHAT 提示词升 **v8**（`V143__chat_prompt_v8_no_fabricated_citation.sql`）：引用只能来自本轮检索结果（工具返回或系统预检索注入），没拿到资料时不得出现《…》式出处，改为说明知识库未收录。
 - **验证**：`ChatPromptHonestyTest` 改为动态定位最新 `chat_prompt` 迁移（不再硬编码 V138），并新增「兜底提示词必须含禁止编造出处」用例，5 例绿。
 
 ### P2｜（已修）审核证据缺位置信息
 
 - **原现象**：`community_moderation_hit.start_offset/end_offset/snippet_hash` 全 NULL。
-- **修复**：MODERATION 提示词升 **v2**（`V141__moderation_prompt_v2_evidence.sql`）新增 `evidence` 字段，要求**逐字照抄**最严重的一句（≤40 字）；服务端在正文里 `indexOf` 精确定位后写 `start_offset/end_offset/snippet_len/snippet_hash`，定位不到就留空（不猜位置）。
+- **修复**：MODERATION 提示词升 **v2**（`V142__moderation_prompt_v2_evidence.sql`）新增 `evidence` 字段，要求**逐字照抄**最严重的一句（≤40 字）；服务端在正文里 `indexOf` 精确定位后写 `start_offset/end_offset/snippet_len/snippet_hash`，定位不到就留空（不猜位置）。
 - **复测证据**：违规评论 id=8 → `start_offset=18 / end_offset=34 / snippet_len=16 / snippet_hash=815b6fad…`，`REJECT / medical_claim / sev3 / is_hidden=1`。
 - **测试**：`ModerationEvidenceLocateTest` 6 例。
 
@@ -292,8 +292,8 @@
 | # | 问题 | 改动 | 复测证据 |
 | --- | --- | --- | --- |
 | 1 | P1 预检索不留审计 | `KbPrefetchAdvisor` 注入 `KbQueryRecorder`；`ChatMemoryAdvisorParams` 新增 `USER_MESSAGE_ID`，由 `ChatCompletionServiceImpl` 传入 | `kb_query_log` id=6（user 2/session 9/msg 61/414 token）+ `chat_context` 多出 `kb_passage:6` 分片；`KbPrefetchAdvisorTest` 4 例绿 |
-| 2 | P1′ 出处格式无约束 | CHAT 提示词 v8（`V142`） | 回答按资料分节、引用两篇真实文档；`ChatPromptHonestyTest` 5 例绿 |
-| 3 | P2 审核证据无位置 | MODERATION 提示词 v2（`V141`）+ 服务端 `indexOf` 定位 + SHA-256 | 评论 id=8 → `start=18/end=34/len=16/hash=815b6fad…`；`ModerationEvidenceLocateTest` 6 例绿 |
+| 2 | P1′ 出处格式无约束 | CHAT 提示词 v8（`V143`） | 回答按资料分节、引用两篇真实文档；`ChatPromptHonestyTest` 5 例绿 |
+| 3 | P2 审核证据无位置 | MODERATION 提示词 v2（`V142`）+ 服务端 `indexOf` 定位 + SHA-256 | 评论 id=8 → `start=18/end=34/len=16/hash=815b6fad…`；`ModerationEvidenceLocateTest` 6 例绿 |
 | 4 | P2 OCR 无确认入库 | 新增 `POST /api/v1/ocr-tasks/{id}/apply` | 200 `{"created":false,"id":"2"}`；`OcrTaskServiceTest` 7 例绿 |
 | 5 | P3 餐食报错模糊 | `findOwnedMedia` 只校验归属，类型由各服务判 | 400「这张图不是餐食照片，请用「拍餐食」入口重新拍摄上传」/ 400「这张图不是血糖仪照片…」 |
 | 6 | P3 OCR 报错同样模糊 | 同上 | 已随 #5 一起修 |

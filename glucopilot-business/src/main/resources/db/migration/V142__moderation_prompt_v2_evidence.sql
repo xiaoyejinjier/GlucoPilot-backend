@@ -51,7 +51,7 @@ evidence 的作用是让复核人员能定位到「哪一句话违规」，所�
 你只做初审，不能批准公开发布。
 ',
 '[]', NULL, 2, 1,
-'V141：输出增加 evidence 字段，让审核命中能定位到正文里的具体句子（复核可用、且不落原文）',
+'V142：输出增加 evidence 字段，让审核命中能定位到正文里的具体句子（复核可用、且不落原文）',
 1, 0
 WHERE NOT EXISTS (SELECT 1 FROM ai_prompt_template WHERE BINARY scene_code = 'MODERATION' AND version_no = 2 AND is_deleted = 0);
 

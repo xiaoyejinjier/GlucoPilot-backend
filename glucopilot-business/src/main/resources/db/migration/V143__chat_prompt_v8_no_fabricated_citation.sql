@@ -69,7 +69,7 @@ SELECT 'CHAT', '对话系统提示词（v8 禁止编造出处）',
 - 如果用户问题超出能力范围，直接说明能力边界，不要强行回答。
 ',
 '[]', NULL, 8, 1,
-'V142：新增规则 13——引用格式只能来自本轮 search_knowledge 结果，未检索时禁止出现《资料名》与「资料显示」',
+'V143：新增规则 13——引用格式只能来自本轮 search_knowledge 结果，未检索时禁止出现《资料名》与「资料显示」',
 1, 0
 WHERE NOT EXISTS (SELECT 1 FROM ai_prompt_template WHERE BINARY scene_code = 'CHAT' AND version_no = 8 AND is_deleted = 0);
 

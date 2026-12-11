@@ -350,8 +350,12 @@ public class AccountCancellationServiceImpl implements AccountCancellationServic
         cancellationMapper.insert(record);
 
         int newStatus = AccountStatus.CANCELLED_RECOVERABLE.getCode();
-        account.setAccountStatus(newStatus);
-        userAccountMapper.updateById(account);
+        // CAS 最终裁判：前置状态检查与插凭据之间没有原子性，并发双击可能同时走到这里。
+        // 命中 0 行 = 并发请求已抢先提交（或状态被并发修改），抛 409 令整体回滚，
+        // 凭据一并撤销，杜绝双 PENDING。与 casRecoverFromCancellation 对称。
+        if (userAccountMapper.casStartCancellation(userId) != 1) {
+            throw new BizException(ErrorCode.CONFLICT, "已有进行中的注销申请，请刷新后查看");
+        }
 
         // 强审计：与凭据插入/账号更新同事务，写失败则整体回滚（注销申请必须可举证）
         userCancelLogMapper.insertIgnore(

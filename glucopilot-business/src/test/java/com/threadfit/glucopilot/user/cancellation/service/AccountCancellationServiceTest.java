@@ -103,6 +103,7 @@ class AccountCancellationServiceTest {
         when(userAccountMapper.selectById(1L)).thenReturn(account);
         // findActive → 空；rejectIfRecentlyRecovered → 空
         when(cancellationMapper.selectList(any())).thenReturn(List.of());
+        when(userAccountMapper.casStartCancellation(1L)).thenReturn(1);
 
         LocalDateTime before = LocalDateTime.now().plusDays(6);
         service.submit(1L, submit(CancellationMode.ISOLATE_7D.getCode()));
@@ -125,9 +126,32 @@ class AccountCancellationServiceTest {
         // 钱包校验占位被调用
         verify(walletCheckService).check(1L);
 
-        // 提交即置可恢复态：登录仍可用（窗口内），但受门禁限制
-        assertEquals(AccountStatus.CANCELLED_RECOVERABLE.getCode(), account.getAccountStatus());
+        // 状态变更走 CAS（正常态 1 → 注销可恢复 4），不再盲写 updateById
+        verify(userAccountMapper).casStartCancellation(1L);
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
         verify(authService).revokeAllSessions(1L);
+    }
+
+    @Test
+    void submitFailsWhenCasMissesConcurrentSubmission() {
+        // 并发双击：两个请求都通过了 findActive 检查，CAS 是唯一裁判。
+        // 第二个请求命中 0 行 → 409，事务回滚，凭据与审计一并撤销。
+        UserAccount account = account(1L, AccountStatus.NORMAL.getCode());
+        account.setPhone("13812345678");
+        when(userAccountMapper.selectById(1L)).thenReturn(account);
+        when(cancellationMapper.selectList(any())).thenReturn(List.of());
+        when(userAccountMapper.casStartCancellation(1L)).thenReturn(0);
+
+        BizException error =
+                assertThrows(
+                        BizException.class,
+                        () -> service.submit(1L, submit(CancellationMode.ISOLATE_7D.getCode())));
+
+        assertEquals(ErrorCode.CONFLICT, error.getErrorCode());
+        // CAS 未命中即中断：会话撤销与强审计不执行（回滚语义由 @Transactional 保证）
+        verify(authService, never()).revokeAllSessions(any());
+        verify(userCancelLogMapper, never()).insertIgnore(any());
+        verify(userAccountMapper, never()).updateById(any(UserAccount.class));
     }
 
     @Test
@@ -137,6 +161,7 @@ class AccountCancellationServiceTest {
         account.setOpenid("wx-openid-1");
         when(userAccountMapper.selectById(1L)).thenReturn(account);
         when(cancellationMapper.selectList(any())).thenReturn(List.of());
+        when(userAccountMapper.casStartCancellation(1L)).thenReturn(1);
         SubmitRequest request = submit(CancellationMode.ISOLATE_7D.getCode());
         request.setVerifyType(CancellationVerifyChannel.WECHAT.getCode());
         request.setVerifyCode(null);

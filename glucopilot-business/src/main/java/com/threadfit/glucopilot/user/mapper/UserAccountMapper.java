@@ -31,4 +31,16 @@ public interface UserAccountMapper extends BaseMapper<UserAccount> {
     @Update("UPDATE user_account SET account_status = #{preStatus} "
             + "WHERE id = #{userId} AND account_status = 4 AND is_deleted = 0")
     int casRecoverFromCancellation(@Param("userId") Long userId, @Param("preStatus") int preStatus);
+
+    /**
+     * 用户端提交注销：账号侧乐观锁，仅当仍为正常态(1)时置为注销可恢复态(4)。
+     *
+     * <p>submit 的事务内"查状态→插凭据→改状态"并非原子：两个并发请求可能都通过
+     * 前置检查并同时插入 PENDING 凭据。此 CAS 是最终裁判——命中 0 行说明并发请求
+     * 已抢先提交或状态被并发修改，调用方抛 409 让事务回滚（凭据一并撤销），
+     * 杜绝双 PENDING 凭据。与 {@link #casRecoverFromCancellation} 对称。
+     */
+    @Update("UPDATE user_account SET account_status = 4 "
+            + "WHERE id = #{userId} AND account_status = 1 AND is_deleted = 0")
+    int casStartCancellation(@Param("userId") Long userId);
 }

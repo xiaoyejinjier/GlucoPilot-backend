@@ -118,6 +118,11 @@ public class ChatModelFactory {
      * 于是"配置正确"的视觉模型反而测不过。所以视觉走一张 1×1 PNG 的看图请求，文本走 {@code ping}。
      */
     public ConnectivityResult test(AiModelSpec spec, Duration timeout) {
+        // 向量模型只提供 /embeddings：用聊天探针打它必被判 400/404，配置正确也会显示"连通失败"，
+        // 连保存前的 verifyBeforeSave 都会被拦。分支与"视觉探针必须带图"同理——探针要跟着能力走。
+        if (spec.capability() != null && spec.capability().embedding()) {
+            return EmbeddingProbe.probe(spec, timeout);
+        }
         ChatModel model = build(spec);
         long start = System.nanoTime();
         try {

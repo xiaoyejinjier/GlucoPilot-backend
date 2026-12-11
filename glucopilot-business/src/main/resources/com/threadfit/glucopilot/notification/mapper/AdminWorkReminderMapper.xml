@@ -47,10 +47,10 @@
                     WHERE o.status='PENDING'
                 </when>
                 <when test="kind == 'ARTICLE_REVIEW'">
-                    SELECT a.news_id id, CONCAT(a.news_id, '|', a.revision, '|', a.updated_at) revision,
+                    SELECT a.news_id id, CONCAT(a.news_id, '|', a.revision, '|', a.state, '|', a.updated_at) revision,
                            a.updated_at latest_at
                     FROM community_article a JOIN cms_news n ON n.id=a.news_id
-                    WHERE a.state='PENDING_ADMIN' AND n.community_managed=1 AND n.is_deleted=0
+                    WHERE a.state IN ('AI_ERROR','AI_REJECTED','PENDING_ADMIN') AND n.community_managed=1 AND n.is_deleted=0
                 </when>
                 <when test="kind == 'GLUCOSE_PENDING'">
                     SELECT g.id, CONCAT(g.id, '|', g.glucose_value, '|', g.recorded_at) revision,

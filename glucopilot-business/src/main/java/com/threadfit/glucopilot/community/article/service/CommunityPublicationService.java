@@ -15,6 +15,7 @@ import com.threadfit.glucopilot.community.article.dto.PublicationDtos.Submit;
 import com.threadfit.glucopilot.community.article.dto.PublicationDtos.Tag;
 import com.threadfit.glucopilot.community.article.mapper.CommunityArticleQuery;
 import com.threadfit.glucopilot.community.article.mapper.CommunityPublicationMapper;
+import com.threadfit.glucopilot.community.article.support.ArticleBodyText;
 import com.threadfit.glucopilot.community.comment.dto.AdminCommentDtos.AdminComment;
 import com.threadfit.glucopilot.community.profile.dto.ProfileDtos;
 import com.threadfit.glucopilot.community.recommendation.dto.CommunityRecommendation;
@@ -112,13 +113,14 @@ public class CommunityPublicationService {
                 || request.title().trim().isEmpty()
                 || request.title().trim().length() > 80
                 || request.body() == null
-                || (request.body().trim().length() < 20
-                        && (request.imageMediaIds() == null || request.imageMediaIds().isEmpty())
-                        && (request.videoMediaIds() == null || request.videoMediaIds().isEmpty()))
                 || request.body().length() > 8000
                 || request.clientRequestId() == null
                 || !request.clientRequestId().matches("[A-Za-z0-9_-]{8,64}"))
             throw new BizException(ErrorCode.BAD_REQUEST, "标题、正文或请求标识不合法");
+        // 图片和视频是选填附件，不能替代正文；富文本按实际可见文字校验。
+        if (ArticleBodyText.text(request.body()).trim().length() < 20) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "正文至少20字，分享得详细一些吧");
+        }
         List<String> predefined = request.tagCodes() == null ? List.of() : request.tagCodes();
         List<String> custom = request.customTags() == null ? List.of() : request.customTags();
         if (predefined.size() > 3 || custom.size() > 3 || predefined.size() + custom.size() < 1)
@@ -331,7 +333,7 @@ public class CommunityPublicationService {
     }
 
     public static String summary(String body) {
-        String text = body.trim().replaceAll("\\s+", " ");
+        String text = ArticleBodyText.text(body).trim().replaceAll("\\s+", " ");
         return text.substring(0, Math.min(140, text.length()));
     }
 
@@ -506,7 +508,8 @@ public class CommunityPublicationService {
         if (status != null
                 && !status.isBlank()
                 && !STATES.contains(status)
-                && !"DRAFT".equals(status))
+                && !"DRAFT".equals(status)
+                && !"REVIEW_REQUIRED".equals(status))
             throw new BizException(ErrorCode.BAD_REQUEST, "文章状态不合法");
         if (source != null
                 && !source.isBlank()
@@ -708,19 +711,24 @@ public class CommunityPublicationService {
         return get(null, id, true);
     }
 
+    /** 初审异常及未通过由管理员重新派发；用户端仅展示进度，禁止自行重试。 */
     @Transactional
     public void retry(long actor, long id, boolean admin) {
         var row = lock(id);
-        if (!admin && !Objects.equals(number(row.get("author_user_id")), actor))
-            throw missing();
-        if (!"AI_ERROR".equals(row.get("state")))
+        if (!admin) {
+            if (!Objects.equals(number(row.get("author_user_id")), actor)) {
+                throw missing();
+            }
+            throw new BizException(ErrorCode.FORBIDDEN, "审核由管理员处理，请等待审核结果");
+        }
+        if (!Set.of("AI_ERROR", "AI_REJECTED").contains(row.get("state")))
             throw conflict();
         mapper.retryReview(id);
         log(
                 "ARTICLE",
                 id,
                 ((Number) row.get("revision")).intValue(),
-                admin ? "ADMIN" : "USER",
+                "ADMIN",
                 actor,
                 "RETRY_AI",
                 "");

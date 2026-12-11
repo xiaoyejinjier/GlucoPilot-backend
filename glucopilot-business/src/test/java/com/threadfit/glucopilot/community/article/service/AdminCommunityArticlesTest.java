@@ -1515,14 +1515,95 @@ class AdminCommunityArticlesTest {
     }
 
     @Test
-    void videoOnlyPostPersistsThroughDraftPublishAndEnforcesOwnershipAndIdempotency() {
+    void bodyIsRequiredEvenWithImagesOrVideoAndTextOnlyRemainsValid() {
+        image(70, 2, 7);
+        image(71, 2, 8);
+        jdbc.update("UPDATE media_file SET mime_type='video/mp4' WHERE id=71");
+        for (var media : List.of(List.<String>of(), List.of("70"), List.of("71"))) {
+            var images = media.contains("70") ? List.of("70") : List.<String>of();
+            var videos = media.contains("71") ? List.of("71") : List.<String>of();
+            for (String body :
+                    List.of(
+                            "",
+                            " \n ",
+                            "正文还没有二十字",
+                            "<div data-gp-format=\"bold-v1\"><p><strong>字</strong></p></div>")) {
+                var request =
+                        new Submit(
+                                "必须填写正文",
+                                body,
+                                List.of("daily"),
+                                List.of(),
+                                "body-required-01",
+                                1,
+                                images,
+                                videos);
+                var error =
+                        assertThrows(
+                                BizException.class,
+                                () -> tx().execute(s -> service.edit(2, 20, request)));
+                assertEquals("正文至少20字，分享得详细一些吧", error.getMessage());
+            }
+        }
+        var saved =
+                tx().execute(
+                                s ->
+                                        service.edit(
+                                                2,
+                                                20,
+                                                new Submit(
+                                                        "只有文字也能发布",
+                                                        "字".repeat(20),
+                                                        List.of("daily"),
+                                                        List.of(),
+                                                        "text-only-01",
+                                                        1)));
+        assertTrue(saved.images().isEmpty());
+        assertTrue(saved.videos().isEmpty());
+        assertEquals("字".repeat(20), saved.body());
+    }
+
+    @Test
+    void unfinishedMediaDraftCannotPublishUntilBodyIsCompleted() {
+        image(72, 2, 8);
+        jdbc.update("UPDATE media_file SET mime_type='video/mp4' WHERE id=72");
+        var payload =
+                new CommunityDraftDtos.Payload(
+                        "视频草稿",
+                        "",
+                        List.of("daily"),
+                        List.of(),
+                        List.of(),
+                        "empty-body-draft",
+                        null,
+                        21L,
+                        1,
+                        List.of("72"));
+        var draft = tx().execute(s -> drafts().create(2, payload));
+        assertThrows(
+                BizException.class,
+                () ->
+                        tx().execute(
+                                        s ->
+                                                drafts().publish(
+                                                                2,
+                                                                Long.parseLong(draft.id()),
+                                                                new CommunityDraftDtos.Publish(
+                                                                        1, "empty-body-publish"))));
+        assertEquals("", drafts().get(2, Long.parseLong(draft.id())).body());
+        assertEquals(1, drafts().get(2, Long.parseLong(draft.id())).revision());
+    }
+
+    @Test
+    void videoPostWithBodyPersistsThroughDraftPublishAndEnforcesOwnershipAndIdempotency() {
+        String body = "今天录制了自己的饮食与运动日常，希望和大家分享坚持记录的经验。";
         image(60, 2, 8);
         image(61, 3, 8);
         jdbc.update("UPDATE media_file SET mime_type='video/mp4' WHERE id IN (60,61)");
         var request =
                 new Submit(
                         "视频记录",
-                        "",
+                        body,
                         List.of("daily"),
                         List.of(),
                         "video-edit-001",
@@ -1544,7 +1625,7 @@ class AdminCommunityArticlesTest {
                                                         20,
                                                         new Submit(
                                                                 "视频记录",
-                                                                "",
+                                                                body,
                                                                 List.of("daily"),
                                                                 List.of(),
                                                                 "video-edit-002",
@@ -1554,7 +1635,7 @@ class AdminCommunityArticlesTest {
         var p =
                 new CommunityDraftDtos.Payload(
                         "视频草稿",
-                        "",
+                        body,
                         List.of("daily"),
                         List.of(),
                         List.of(),
@@ -1574,7 +1655,7 @@ class AdminCommunityArticlesTest {
                                                         new CommunityDraftDtos.Publish(
                                                                 1, "video-publish-01")));
         assertEquals("60", article.videos().getFirst().mediaId());
-        assertTrue(article.body().isEmpty());
+        assertEquals(body, article.body());
         assertEquals("AI_PENDING", article.state());
     }
 
@@ -1696,6 +1777,22 @@ class AdminCommunityArticlesTest {
     private TransactionTemplate tx() {
         return new TransactionTemplate(
                 new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+    }
+
+    @Test
+    void boldBodyPreservesFormattingButValidatesVisibleLengthAndStoresPlainSummary() {
+        String text = "今天认真记录自己的饮食和血糖情况，继续坚持健康管理。";
+        String body = "<div data-gp-format=\"bold-v1\"><p><strong>" + text + "</strong></p></div>";
+        var request = new Submit("带加粗的文章", body, List.of("diet"), List.of(), "bold-edit-01", 1);
+        var saved = tx().execute(s -> service.edit(2, 20, request));
+        assertEquals(body, saved.body());
+        assertEquals(text, jdbc.queryForObject("SELECT summary_text FROM cms_news WHERE id=20", String.class));
+        assertEquals(body, service.get(2L, 20, false).body());
+
+        String shortBody = "<div data-gp-format=\"bold-v1\"><p><strong>字</strong></p></div>";
+        assertThrows(BizException.class, () -> tx().execute(s -> service.edit(2, 20,
+                new Submit("不能靠标签凑字数", shortBody, List.of("diet"), List.of(), "bold-edit-02", saved.revision()))));
+        assertEquals(body, service.get(2L, 20, false).body());
     }
 
     @Test
@@ -2071,6 +2168,78 @@ class AdminCommunityArticlesTest {
     }
 
     @Test
+    void adminPendingFilterIncludesAiFailuresAndFinalReviewButNotPublishedOrAutomaticWork() {
+        for (String state : List.of("AI_ERROR", "AI_REJECTED", "PENDING_ADMIN")) {
+            jdbc.update("UPDATE community_article SET state=? WHERE news_id=20", state);
+            var result = list("REVIEW_REQUIRED", null, null);
+            assertEquals(1, result.getTotal());
+            assertEquals("20", result.getRecords().getFirst().id());
+            assertEquals(state, result.getRecords().getFirst().state());
+        }
+        for (String state :
+                List.of("AI_PENDING", "AI_REVIEWING", "PUBLISHED", "REJECTED", "HIDDEN")) {
+            jdbc.update("UPDATE community_article SET state=? WHERE news_id=20", state);
+            assertEquals(0, list("REVIEW_REQUIRED", null, null).getTotal());
+        }
+    }
+
+    @Test
+    void onlyAdminsCanRetryFailedAiAndSuccessfulRetryStillWaitsForFinalReview() {
+        var queue =
+                new CommunityModerationQueue(
+                        CommunityTestMappers.mapper(jdbc, CommunityModerationMapper.class),
+                        new DataSourceTransactionManager(
+                                Objects.requireNonNull(jdbc.getDataSource())),
+                        service);
+        for (String state : List.of("AI_ERROR", "AI_REJECTED")) {
+            jdbc.update(
+                    "UPDATE community_article SET state=?,ai_reason='后台诊断原因' WHERE news_id=20",
+                    state);
+            var denied =
+                    assertThrows(
+                            BizException.class,
+                            () ->
+                                    tx().execute(
+                                                    s -> {
+                                                        service.retry(2, 20, false);
+                                                        return null;
+                                                    }));
+            assertEquals("审核由管理员处理，请等待审核结果", denied.getMessage());
+            assertEquals(state, service.get(null, 20, true).state());
+            assertThrows(
+                    BizException.class,
+                    () ->
+                            tx().execute(
+                                            s -> {
+                                                service.retry(3, 20, false);
+                                                return null;
+                                            }));
+            tx().executeWithoutResult(s -> service.retry(7, 20, true));
+            assertEquals("AI_PENDING", service.get(null, 20, true).state());
+            var job = queue.claim();
+            assertNotNull(job);
+            assertTrue(queue.finish(job, ModerationVerdict.pass("通过初审"), "model", "moderation@v1"));
+            assertEquals("PENDING_ADMIN", service.get(null, 20, true).state());
+            assertEquals(
+                    0,
+                    jdbc.queryForObject(
+                            "SELECT publish_status FROM cms_news WHERE id=20", Integer.class));
+        }
+        assertEquals(
+                2,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM community_moderation_log WHERE target_id=20 AND"
+                            + " decision='RETRY_AI' AND actor_type='ADMIN'",
+                        Integer.class));
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM community_moderation_log WHERE target_id=20 AND"
+                            + " decision='RETRY_AI' AND actor_type='USER'",
+                        Integer.class));
+    }
+
+    @Test
     void interruptedModerationBecomesRetryableErrorInsteadOfAutomaticPass() {
         var queue =
                 new CommunityModerationQueue(
@@ -2083,7 +2252,7 @@ class AdminCommunityArticlesTest {
                 java.time.LocalDateTime.now().minusMinutes(10));
         assertNull(queue.claim());
         assertEquals("AI_ERROR", service.get(null, 20, true).state());
-        tx().executeWithoutResult(s -> service.retry(2, 20, false));
+        tx().executeWithoutResult(s -> service.retry(7, 20, true));
         assertNotNull(queue.claim());
     }
 }

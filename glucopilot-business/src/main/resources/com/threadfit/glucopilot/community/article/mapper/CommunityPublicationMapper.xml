@@ -121,9 +121,15 @@
         <if test='query.mine != null'>
               AND a.author_user_id = #{query.mine}
         </if>
-        <if test='query.state != null and query.state != ""'>
-              AND (CASE WHEN n.community_managed = 1 THEN COALESCE(a.state,'AI_PENDING') ELSE CASE n.publish_status WHEN 1 THEN 'PUBLISHED' WHEN 2 THEN 'HIDDEN' ELSE 'DRAFT' END END) = #{query.state}
-        </if>
+        <choose>
+            <!-- 管理员待办同时覆盖初审需人工处理及等待终审的投稿。 -->
+            <when test='query.adminSearch and query.state == "REVIEW_REQUIRED"'>
+                AND n.community_managed = 1 AND a.state IN ('AI_ERROR','AI_REJECTED','PENDING_ADMIN')
+            </when>
+            <when test='query.state != null and query.state != ""'>
+                AND (CASE WHEN n.community_managed = 1 THEN COALESCE(a.state,'AI_PENDING') ELSE CASE n.publish_status WHEN 1 THEN 'PUBLISHED' WHEN 2 THEN 'HIDDEN' ELSE 'DRAFT' END END) = #{query.state}
+            </when>
+        </choose>
         <if test='query.source != null and query.source != ""'>
               AND n.community_managed =
             <choose>

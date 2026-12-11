@@ -334,6 +334,54 @@ class AdminWorkReminderServiceTest {
     }
 
     @Test
+    void aiFailuresRemindAdminsAndFinalReviewBecomesUnreadAfterStateChange() {
+        jdbc.update("INSERT INTO cms_news VALUES(1,1,0),(2,1,1),(3,0,0)");
+        jdbc.update(
+                "INSERT INTO community_article"
+                    + " VALUES(1,'AI_ERROR',1,CURRENT_TIMESTAMP),(2,'AI_REJECTED',1,CURRENT_TIMESTAMP),(3,'AI_ERROR',1,CURRENT_TIMESTAMP)");
+        var permissions = Set.of("content:news:list");
+        var error =
+                service.summary(7L, permissions).items().stream()
+                        .filter(i -> i.type().equals("ARTICLE_REVIEW"))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(1, error.count());
+        assertEquals("待处理文章审核", error.title());
+        service.read(
+                7L,
+                permissions,
+                new AdminWorkReminderService.ReadRequest(Map.of(error.type(), error.revision())));
+        jdbc.update("UPDATE community_article SET state='AI_REJECTED' WHERE news_id=1");
+        var rejected =
+                service.summary(7L, permissions).items().stream()
+                        .filter(i -> i.type().equals("ARTICLE_REVIEW"))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(1, rejected.count());
+        service.read(
+                7L,
+                permissions,
+                new AdminWorkReminderService.ReadRequest(
+                        Map.of(rejected.type(), rejected.revision())));
+        jdbc.update("UPDATE community_article SET state='AI_PENDING' WHERE news_id=1");
+        assertTrue(
+                service.summary(7L, permissions).items().stream()
+                        .noneMatch(i -> i.type().equals("ARTICLE_REVIEW")));
+        jdbc.update("UPDATE community_article SET state='PENDING_ADMIN' WHERE news_id=1");
+        var pending =
+                service.summary(7L, permissions).items().stream()
+                        .filter(i -> i.type().equals("ARTICLE_REVIEW"))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(1, pending.count());
+        assertNotEquals(error.revision(), pending.revision());
+        jdbc.update("UPDATE community_article SET state='PUBLISHED' WHERE news_id=1");
+        assertTrue(
+                service.summary(7L, permissions).items().stream()
+                        .noneMatch(i -> i.type().equals("ARTICLE_REVIEW")));
+    }
+
+    @Test
     void articleFinalReviewAndGlucosePendingUseRealWorkflowStatesAndPermissions() {
         jdbc.update("INSERT INTO cms_news VALUES(1,1,0),(2,1,1),(3,1,0),(4,0,0)");
         jdbc.update(

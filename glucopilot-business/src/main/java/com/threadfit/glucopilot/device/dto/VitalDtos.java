@@ -102,4 +102,24 @@ public final class VitalDtos {
         private String value;
         private String unit;
     }
+
+    /** 本人手填体征；按 metricType 校验必填字段。 */
+    public record CreateRequest(
+            String metricType,
+            LocalDateTime recordedAt,
+            String clientRequestId,
+            BigDecimal systolic,
+            BigDecimal diastolic,
+            BigDecimal hrBpm,
+            BigDecimal spo2Pct,
+            BigDecimal weightKg,
+            BigDecimal bmi,
+            BigDecimal bodyFatPct,
+            Integer sleepTotalMin,
+            Integer sleepDeepMin,
+            Integer sleepRemMin,
+            Integer sleepLightMin,
+            Integer sleepAwakeMin
+    ) {
+    }
 }

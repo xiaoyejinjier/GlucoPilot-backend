@@ -149,6 +149,18 @@ ORDER BY record_date,node_code,id LIMIT 20001
     List<Map<String, Object>> selectMealRecords(
             @Param("user") long user, @Param("from") LocalDate from, @Param("to") LocalDate to);
 
+    @Select(
+            """
+            SELECT record_date,metric_type,systolic,diastolic,hr_bpm,spo2_pct,weight_kg,bmi,
+                   body_fat_pct,sleep_total_min,sleep_deep_min,sleep_rem_min,sleep_light_min,
+                   sleep_awake_min,provider,recorded_at
+            FROM health_vital_record WHERE user_id=#{user} AND is_deleted=0
+              AND record_date>=#{from} AND record_date<=#{to}
+            ORDER BY record_date,recorded_at,metric_type,id LIMIT 20001
+            """)
+    List<Map<String, Object>> selectVitalRecords(
+            @Param("user") long user, @Param("from") LocalDate from, @Param("to") LocalDate to);
+
     @Delete("DELETE FROM data_export_file WHERE task_id=#{id}")
     int deleteFile(@Param("id") long id);
 

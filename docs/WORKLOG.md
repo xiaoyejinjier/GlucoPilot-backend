@@ -1,5 +1,11 @@
 ﻿# 拆仓工作记录
 
+## 2026-12-11 体征手填写入与导出 PDF 体征表
+
+- 新增 `POST /api/v1/vitals`：登录用户手填 BP/HR/SPO2/WEIGHT/SLEEP，`provider=MANUAL`、`deviceId` 空，校验必填与合理区间；`clientRequestId` 或 `X-Idempotency-Key` 幂等；写入后走既有主源选举，不写同步快照。汇览中手动记录 `deviceName` 为「手动录入」。
+- 更新 `API-CONTRACT.md`；历史导出 PDF 增加体征表并收紧列宽，配套 Mapper/Service/单测。
+- 验证：`MigrationFilesTest`、`VitalManualServiceTest`、`ExportPdfTest` 通过；本地无新增 Flyway（最大仍为远端已有编号，无撞号）。需重建重启后端；小程序需配套前端。管理端设备管理未改。
+
 ## 2026-12-10 验证举报处理与文章下架联动
 
 - 确认现有HIDE_ARTICLE处理已在同一事务下架cms_news、同步社区投稿HIDDEN状态，并保存举报结论和操作日志，无需第二次文章操作；补充服务职责及方法注释、接口契约说明，不改动原有业务实现或数据库结构。

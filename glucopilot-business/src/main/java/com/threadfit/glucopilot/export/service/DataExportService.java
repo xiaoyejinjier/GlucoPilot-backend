@@ -158,13 +158,22 @@ public class DataExportService {
             long user = Long.parseLong(task.userId());
             var glucose = mapper.selectGlucoseRecords(user, task.startDate(), task.endDate());
             var meals = mapper.selectMealRecords(user, task.startDate(), task.endDate());
-            if (glucose.size() > 20000 || meals.size() > 20000) {
+            var vitals = mapper.selectVitalRecords(user, task.startDate(), task.endDate());
+            if (glucose.size() > 20000 || meals.size() > 20000 || vitals.size() > 20000) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "记录超过单次20000条，请缩小日期范围");
             }
-            byte[] bytes = ExportPdf.create(task, glucose, meals);
+            byte[] bytes = ExportPdf.create(task, glucose, meals, vitals);
             mapper.deleteFile(id);
             mapper.insertFile(id, bytes, glucose.size(), meals.size());
-            mapper.markDone(id, "血糖记录 " + glucose.size() + " 条，饮食记录 " + meals.size() + " 条");
+            mapper.markDone(
+                    id,
+                    "血糖记录 "
+                            + glucose.size()
+                            + " 条，饮食记录 "
+                            + meals.size()
+                            + " 条，体征记录 "
+                            + vitals.size()
+                            + " 条");
         } catch (Exception ex) {
             String message = ex instanceof BizException ? ex.getMessage() : "文件生成失败，请稍后重试";
             mapper.markFailed(id, message);

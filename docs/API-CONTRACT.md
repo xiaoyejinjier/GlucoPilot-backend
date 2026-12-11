@@ -85,8 +85,9 @@
 - **metricType 闭集**：`BP` / `HR` / `SPO2` / `WEIGHT` / `SLEEP`。
 - **主源规则**：同用户同 `record_date` 同 `metricType` 取「更新且字段完整」一条为 `isPrimary=true`；备源保留在按设备明细中。
 - **C 端只读**：
-  - `GET /api/v1/vitals/summary?date=yyyy-MM-dd&deviceId?`：记录页第 2 屏；`deviceId` 空=主源汇览，有值=该设备当日最新各指标。返回 `{ date, selectedDeviceId, devices, metrics }`；无数据 `metrics=[]`。
+  - `GET /api/v1/vitals/summary?date=yyyy-MM-dd&deviceId?`：记录页第 2 屏；`deviceId` 空=主源汇览，有值=该设备当日最新各指标。返回 `{ date, selectedDeviceId, devices, metrics }`；无数据 `metrics=[]`。手填记录 `provider=MANUAL`、`deviceId` 空，汇览中 `deviceName` 为「手动录入」。
   - `GET /api/v1/vitals/day?date=yyyy-MM-dd&deviceCategory?&deviceId?`：统计页「设备类型」；**CGM/BGM 不进本接口**。返回含 `deviceOptions` / `overview` / `devices[].fields`。
+- **C 端手填写入**（2026-12-11）：`POST /api/v1/vitals`（登录）。Body：`{ metricType, recordedAt, clientRequestId?, systolic?, diastolic?, hrBpm?, spo2Pct?, weightKg?, bmi?, bodyFatPct?, sleepTotalMin?, sleepDeepMin?, sleepRemMin?, sleepLightMin?, sleepAwakeMin? }`。`metricType` 闭集同表；`recordedAt` 为本地业务时刻（`yyyy-MM-dd'T'HH:mm:ss`），不得晚于当前时刻超过 2 分钟、不得早于 366 天前。按指标校验必填字段与合理区间；`provider` 固定 `MANUAL`，`deviceId` 空；`externalId` 优先 `manual:{clientRequestId}`（同用户同指标幂等返回已有行），否则服务端生成。成功返回与 summary 单条同形的 `SummaryMetric`；写入后参与当日主源选举。可选 `X-Idempotency-Key` 与 `clientRequestId` 等价。不写 `device_sync_vital_sample`。
 - **cloud-pull 扩展**：`POST /api/v1/devices/cloud-pull` 在原有血糖拉取后追加华为多指标；响应只增 `vitalSampleCount` / `vitalCreatedCount`（无数据为 0）。
 - **管理端只读**：`GET /admin/v1/devices/{id}/sync-logs/{logId}/vital-samples` → `{ syncedAt, sampleCount, points:[...] }`；旧流水无快照时 `points=[]`。
 
@@ -753,7 +754,7 @@ V34 community_notification持久化真实互动：LIKE/COLLECT/COMMENT/FOLLOW，
 
 GET /api/v1/community/information/summary返回{messages,likes,collections,comments,follows,total,latestMessageId,latestSenderId,latestNotificationId}，仅当前用户未读。GET /community/notifications?kind=LIKE|COLLECT|COMMENT|FOLLOW&pageNum=&pageSize=返回本人提醒页，含id/kind/actor公开资料/newsId/newsTitle/commentId/content/createdAt/read；PUT /community/notifications/read {kind,throughId}只标记本人该类别且ID<=已加载范围。信息入口包含私信、点赞、收藏、评论、新关注我的；记录页提醒与回复仅显示非零的提醒项，无内容时隐藏入口。前台5秒轮询，后台停止，不申请微信订阅推送。
 
-真实导出复用data_export_task及data_export_file（2026-10-23更新为PDF）。POST /api/v1/data-export-tasks {startDate,endDate,clientRequestId}创建本人任务，范围最多366天且不包含未来日期，幂等ID相同参数返回原任务；GET /data-export-tasks返回本人历史。GET /admin/v1/exports按状态/用户关键词分页；POST /exports/{id}/generate生成真实未删除血糖/饮食记录（每类最多20000条，超出明确失败，不截断）；完成文件为固定快照，重复生成已完成任务不改文件。POST /api/v1/data-export-tasks/{id}/generate仅本人；GET两端对应/{id}/file下载，C端限定本人、后台需export:task:manage，成功为application/pdf、附件名.pdf、no-store及nosniff，错误为ApiResponse。新任务PDF二进制写入data_export_file，并在管理端同一任务列表显示用户、日期、状态、条数及完成时间；不需要新建重复的后台任务。历史XLSX快照按原存储内容转换成PDF下载，不重新查询当前记录、不覆盖原快照。中文字体内嵌、表格跨页重复表头，空数据明确显示无记录，未展示/未生成的统计不虚构。任务日期读取兼容LocalDateTime/Timestamp和LocalDate/Date；失败可重试、保留错误状态，不提供公开文件URL。
+真实导出复用data_export_task及data_export_file（2026-10-23更新为PDF）。POST /api/v1/data-export-tasks {startDate,endDate,clientRequestId}创建本人任务，范围最多366天且不包含未来日期，幂等ID相同参数返回原任务；GET /data-export-tasks返回本人历史。GET /admin/v1/exports按状态/用户关键词分页；POST /exports/{id}/generate生成真实未删除血糖/饮食/体征记录（每类最多20000条，超出明确失败，不截断）；体征含血压（收缩/舒张同一读数）、心率、血氧、体重和睡眠，不写入厂商外部ID；历史XLSX快照转换不补体征。完成文件为固定快照，重复生成已完成任务不改文件。POST /api/v1/data-export-tasks/{id}/generate仅本人；GET两端对应/{id}/file下载，C端限定本人、后台需export:task:manage，成功为application/pdf、附件名.pdf、no-store及nosniff，错误为ApiResponse。新任务PDF二进制写入data_export_file，并在管理端同一任务列表显示用户、日期、状态、条数及完成时间；不需要新建重复的后台任务。历史XLSX快照按原存储内容转换成PDF下载，不重新查询当前记录、不覆盖原快照。中文字体内嵌、表格跨页重复表头，空数据明确显示无记录，未展示/未生成的统计不虚构。任务日期读取兼容LocalDateTime/Timestamp和LocalDate/Date；失败可重试、保留错误状态，不提供公开文件URL。
 
 GET /admin/v1/users及GET /admin/v1/users/{id}需user:manage，增加真实phone（可空），保留phoneMasked；详情返回用户公开/账号字段、状态、注册/活跃时间、真实记录数量和达标率，不返回密码/openid/session凭据。手机号未绑定时如实显示未绑定，不伪造微信手机号；健康档案仍走独立health:archive:view权限。
 

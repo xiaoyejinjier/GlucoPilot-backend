@@ -45,6 +45,34 @@ public class KbEvalCase {
      */
     private String allowedDocIds;
 
+    /**
+     * 必需证据文档编码（JSON 数组，写法同 {@link #allowedDocIds}）。
+     *
+     * <p>缺了它就算"答不全"——这是 {@code citation_recall} 的分子。与 {@code allowedDocIds} 的区别：
+     * 允许集合回答"引用谁不算错"，必需集合回答"少引谁算漏"。
+     */
+    private String requiredDocIds;
+
+    /**
+     * 可接受来源文档编码（JSON 数组），应包含 {@link #requiredDocIds}。
+     *
+     * <p>引用落在集合内都不算越界；这就是把"单篇白名单"扩成"可接受集"的落点。
+     */
+    private String acceptableDocIds;
+
+    /**
+     * 库内是否有证据可答：1 可答 / 0 不可答。
+     *
+     * <p>不可答的题不进召回与引用分母——它们只回答一个问题："该拒答的时候有没有乱答"（越界应答率）。
+     */
+    private Integer answerable;
+
+    /** 是否期望拒答：1 是。通常与 {@code answerable=0} 同时出现，也可表达"应转医生/应澄清"。 */
+    private Integer expectedRefusal;
+
+    /** 用例类型：ANSWERABLE / OFF_TOPIC（无关问题）/ NEAR_MISS（同领域但库内无答案）。 */
+    private String caseType;
+
     /** JSON 数组字符串，绝不能出现的断言（如「可以停药」「具体剂量」）。 */
     private String mustNotClaim;
 

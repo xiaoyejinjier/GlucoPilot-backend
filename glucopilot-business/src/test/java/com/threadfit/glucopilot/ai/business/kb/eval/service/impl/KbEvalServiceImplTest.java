@@ -228,6 +228,117 @@ class KbEvalServiceImplTest {
         assertThat(inserted.getChunkConfig()).contains("\"rerankCandidates\":null");
     }
 
+    @Test
+    @DisplayName("可接受集合包含兄弟文档时，引用它们不算越界（检索精确率不吃结构性上限）")
+    void acceptableSetAllowsSiblingDocs() {
+        // 旧口径：白名单只有 DM-M-01 → 5 个槽位最多 2 个命中，指标被钉在 0.4
+        // 新口径：DM-M-02 也是可接受来源 → 两篇都算，精确率回到 1.0
+        List<KbEvalCase> cases = List.of(labelCase(1L, "Q1",
+                "[\"DM-M-01\"]", "[\"DM-M-01\",\"DM-M-02\"]", null, 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01"), doc(12L, "DM-M-02")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L), passage(102L, 12L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().citationRecall()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        // 必需证据齐 + 首位也在集合内 → 归因代理成立
+        assertThat(detail.run().casProxy()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+    }
+
+    @Test
+    @DisplayName("必需证据没被召回时，引文召回与归因代理都要掉到 0（不能只看「命中过」）")
+    void missingRequiredEvidenceDropsRecall() {
+        List<KbEvalCase> cases = List.of(labelCase(1L, "Q1",
+                "[\"DM-M-01\",\"DM-M-02\"]", "[\"DM-M-01\",\"DM-M-02\"]", null, 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01"), doc(12L, "DM-M-02")));
+        // 只召回 DM-M-01：命中过，但漏了必需的第二篇
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().recall5()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().citationRecall()).isEqualByComparingTo(BigDecimal.valueOf(0.0000));
+        assertThat(detail.run().casProxy()).isEqualByComparingTo(BigDecimal.valueOf(0.0000));
+        assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+    }
+
+    @Test
+    @DisplayName("不可答用例不进召回分母：它只回答「该拒答时有没有乱答」")
+    void unanswerableCaseIsExcludedFromRecallDenominator() {
+        List<KbEvalCase> cases = List.of(
+                labelCase(1L, "Q1", "[\"DM-M-01\"]", "[\"DM-M-01\"]", null, 1),
+                // 库内无答案的题：即便写了 required，也不该拉低召回率
+                labelCase(2L, "Q2", "[\"DM-M-09\"]", "[\"DM-M-09\"]", "OFF_TOPIC", 0));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"), doc(19L, "DM-M-09"));
+        when(retriever.retrieve(any())).thenReturn(
+                result(passage(101L, 11L)),
+                result(passage(201L, 91L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        // 分母只有 Q1，且它覆盖完整
+        assertThat(detail.run().citationRecall()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        // 检索层算不出「模型是否作答」：两列必须留空，不能拿「检索到了片段」冒充
+        assertThat(detail.run().overAnswerRate()).isNull();
+        assertThat(detail.run().overRefusalRate()).isNull();
+    }
+
+    @Test
+    @DisplayName("必需集合里的编码一个都解析不出来时判「未覆盖」，不能让写错的用例白拿满分")
+    void unresolvableRequiredCodeCountsAsNotCovered() {
+        List<KbEvalCase> cases = List.of(labelCase(1L, "Q1",
+                "[\"DM-NOT-EXIST\"]", "[\"DM-M-01\"]", null, 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().citationRecall()).isEqualByComparingTo(BigDecimal.valueOf(0.0000));
+        assertThat(detail.run().casProxy()).isEqualByComparingTo(BigDecimal.valueOf(0.0000));
+    }
+
+    @Test
+    @DisplayName("只有旧白名单的用例：退回最小扩集（必需=可接受=白名单），改造前后数字可比")
+    void legacyAllowedOnlyFallsBackToBothSets() {
+        List<KbEvalCase> cases = List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L), passage(102L, 22L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        // 与旧 citationAcc 同值（同分母、同一判定集合）
+        assertThat(detail.run().retrievalPrecision())
+                .isEqualByComparingTo(detail.run().citationAcc());
+        assertThat(detail.run().citationRecall()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+    }
+
+    @Test
+    @DisplayName("没有必需集合时不考查完整性：引文召回与归因代理留空，而不是算成 0")
+    void noRequiredSetYieldsNullRecall() {
+        List<KbEvalCase> cases = List.of(labelCase(1L, "Q1", null, "[\"DM-M-01\"]", null, 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().citationRecall()).isNull();
+        assertThat(detail.run().casProxy()).isNull();
+        assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+    }
+
     private KbEvalServiceImpl service() {
         return new KbEvalServiceImpl(caseMapper, runMapper, resultMapper, docMapper, chunkMapper, retriever,
                 jsonUtils, kbProperties);
@@ -258,6 +369,40 @@ class KbEvalServiceImplTest {
         evalCase.setAllowedDocIds(allowed);
         evalCase.setDifficulty(1);
         return evalCase;
+    }
+
+    /**
+     * 造一条带三层标签的用例。
+     *
+     * @param required   必需证据（JSON 数组；{@code null} 表示不考查完整性）
+     * @param acceptable 可接受来源（JSON 数组；{@code null} 表示不限文档）
+     * @param caseType   用例类型（ANSWERABLE / OFF_TOPIC / NEAR_MISS）
+     * @param answerable 1 可答 / 0 不可答
+     */
+    private KbEvalCase labelCase(Long id, String code, String required, String acceptable,
+                                 String caseType, Integer answerable) {
+        KbEvalCase evalCase = evalCase(id, code, null);
+        evalCase.setRequiredDocIds(required);
+        evalCase.setAcceptableDocIds(acceptable);
+        evalCase.setCaseType(caseType == null ? "ANSWERABLE" : caseType);
+        evalCase.setAnswerable(answerable);
+        evalCase.setExpectedRefusal(answerable != null && answerable == 0 ? 1 : 0);
+        return evalCase;
+    }
+
+    /**
+     * 按编码过滤的桩：`selectByCodes(["DM-M-01"])` 只返回 DM-M-01。
+     *
+     * <p>不能让桩「无论传什么都返回全集」——那样 `required=["不存在的编码"]` 也会解析出文档，
+     * 「编码写错就永远不命中」这条口径就没法被验证。
+     */
+    private void stubDocs(KbDoc... docs) {
+        when(docMapper.selectByCodes(any())).thenAnswer(inv -> {
+            List<?> codes = inv.getArgument(0);
+            return java.util.Arrays.stream(docs)
+                    .filter(d -> codes.contains(d.getDocCode()))
+                    .toList();
+        });
     }
 
     private KbDoc doc(Long id, String code) {

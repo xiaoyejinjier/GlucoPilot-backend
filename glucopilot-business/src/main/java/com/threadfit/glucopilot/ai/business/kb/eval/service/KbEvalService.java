@@ -36,6 +36,8 @@ public interface KbEvalService {
                    Integer rerankCandidates, Integer caseCount, Integer chunkCount,
                    BigDecimal recall5, BigDecimal mrr, BigDecimal citationAcc, BigDecimal unsupported,
                    BigDecimal top1Unsupported,
+                   BigDecimal retrievalPrecision, BigDecimal citationRecall, BigDecimal casProxy,
+                   BigDecimal overAnswerRate, BigDecimal overRefusalRate,
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }
 

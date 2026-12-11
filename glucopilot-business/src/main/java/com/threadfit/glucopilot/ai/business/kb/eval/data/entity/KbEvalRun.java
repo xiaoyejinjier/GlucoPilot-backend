@@ -89,6 +89,21 @@ public class KbEvalRun {
      */
     private BigDecimal top1Unsupported;
 
+    /** 检索精确率：返回片段中落在「可接受集合」内的比例（与旧 {@code citationAcc} 同分母）。 */
+    private BigDecimal retrievalPrecision;
+
+    /** 引用召回率：可答用例中「必需证据被 topK 覆盖」的占比。 */
+    private BigDecimal citationRecall;
+
+    /** 正确归因率（代理口径）：必需证据齐且每个必需文档都被引用；逐句判定见后续批次。 */
+    private BigDecimal casProxy;
+
+    /** 越界应答率：不可答用例中仍给出实质答案的占比（真正的"越界率"）。 */
+    private BigDecimal overAnswerRate;
+
+    /** 过度拒答率：可答用例中拒答/无引用的占比。 */
+    private BigDecimal overRefusalRate;
+
     /** RUNNING / DONE / FAILED。 */
     private String status;
 

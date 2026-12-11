@@ -46,12 +46,26 @@ import static com.threadfit.glucopilot.common.api.ErrorCode.NOT_FOUND;
  *
  * <p><b>为什么允许集合为空时不算 citationAcc/unsupported</b>：没有白名单就没有"引错"这个概念，
  * 硬算会把"不限文档"的用例算成 100%，把整体指标稀释成好看的数字。
+ *
+ * <p><b>三层标签（V145 起）</b>：{@code required}（必需证据，缺了算答不全）、
+ * {@code acceptable}（可接受来源，引用其内不算越界）、{@code answerable}（库内是否有证据可答）。
+ * 旧实现只有"单篇白名单 + 落在名单外即越界"，在 topK=5、每文档上限 2 条时指标被结构性钉死在
+ * 2/5≈0.40（引用准确率）与 1.0（越界率），不再有区分度；拆分后：
+ * <ul>
+ *   <li>{@code retrieval_precision}：落在可接受集内的片段比例（与旧 citation_acc 同分母，可直接对比）</li>
+ *   <li>{@code citation_recall}：可答用例中必需证据被 topK 覆盖的比例</li>
+ *   <li>{@code cas_proxy}：必需证据齐 <b>且</b> 首位片段也在可接受集内（正确归因的代理口径）</li>
+ * </ul>
+ *
+ * <p><b>越界应答率 / 过度拒答率本层算不出来</b>：本执行器只跑检索、不跑生成，"模型有没有作答"
+ * 与"该不该拒答"必须看答案层。这两列先留 {@code NULL}（界面上显示"—"），等答案层的判定器接上再填，
+ * 绝不用"检索返回了片段"冒充"模型作答"——那是两回事，冒充只会再造一个 100% 的假指标。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
     /**
-     * <p>评测执行器：跑用例、算四个指标、落库。</p>
+     * <p>评测执行器：跑用例、算指标、落库。</p>
      * <p>只评<strong>检索层</strong>——不调生成模型，因此不受"模型今天说得好不好"干扰，
      * 指标可回归、可比对。答案层的正确性（有没有乱说、该不该说不知道）是另一件事，
      * 需要裁判模型，属于后续任务。</p>
@@ -122,9 +136,11 @@ public class KbEvalServiceImpl implements KbEvalService {
             run.setStatus("DONE");
             run.setFinishedAt(LocalDateTime.now());
             runMapper.updateById(run);
-            log.info("知识库评测完成 runCode={} 用例={} recall@" + limit + "={} mrr={} 引用准确率={} 首位越界率={} 含越界片段题数={}",
+            log.info("知识库评测完成 runCode={} 用例={} recall@" + limit + "={} mrr={}"
+                            + " 检索精确率={} 引文召回={} 归因代理={} 首位越界率={} 含越界片段题数={}",
                     run.getRunCode(), cases.size(), percent(run.getRecall5()), run.getMrr(),
-                    percent(run.getCitationAcc()), percent(run.getTop1Unsupported()), acc.outOfScopeCases);
+                    percent(run.getRetrievalPrecision()), percent(run.getCitationRecall()),
+                    percent(run.getCasProxy()), percent(run.getTop1Unsupported()), acc.outOfScopeCases);
             return detail(run.getId());
         } catch (RuntimeException e) {
             // 失败也要留下痕迹：留一个永远 RUNNING 的批次比报错更难排查
@@ -179,12 +195,7 @@ public class KbEvalServiceImpl implements KbEvalService {
     private Accumulator evaluate(KbEvalRun run, List<KbEvalCase> cases, int limit) {
         Accumulator acc = new Accumulator();
         for (KbEvalCase evalCase : cases) {
-            Set<Long> allowed = resolveAllowed(evalCase.getAllowedDocIds());
-            // null = 不限文档；空集 = 白名单写了但一个都没匹配到（此时任何片段都不算命中）
-            boolean unlimited = allowed == null;
-            if (!unlimited) {
-                acc.limitedCases++;
-            }
+            CaseLabels labels = resolveLabels(evalCase);
             KbRetrieveResult result = retriever.retrieve(
                     KbRetrieveQuery.of(evalCase.getQuestion(), evalCase.getCategory(), limit));
             List<KbPassage> passages = result.passages();
@@ -193,14 +204,14 @@ public class KbEvalServiceImpl implements KbEvalService {
             boolean top1OutOfScope = false;
             for (int i = 0; i < passages.size(); i++) {
                 KbPassage passage = passages.get(i);
-                boolean inScope = unlimited || allowed.contains(passage.docId());
+                boolean inScope = labels.acceptable == null || labels.acceptable.contains(passage.docId());
                 if (inScope && hitRank == null) {
                     hitRank = i + 1;
                 }
-                if (!unlimited) {
+                if (labels.acceptable != null) {
                     acc.passages++;
                     if (inScope) {
-                        acc.inScopePassages++;
+                        acc.inAcceptable++;
                     } else {
                         outOfScope = true;
                         if (i == 0) {
@@ -220,6 +231,22 @@ public class KbEvalServiceImpl implements KbEvalService {
             if (outOfScope) {
                 acc.outOfScopeCases++;
             }
+            if (labels.acceptable != null) {
+                acc.limitedCases++;
+            }
+            // 必需证据覆盖：只在"可答 + 有必需集合"时计分母；没有必需集合说明这条用例不考查完整性
+            if (labels.answerable && labels.required != null) {
+                acc.requiredCases++;
+                boolean covered = isCovered(labels.required, passages);
+                if (covered) {
+                    acc.coveredCases++;
+                }
+                boolean top1InAcceptable = !passages.isEmpty()
+                        && (labels.acceptable == null || labels.acceptable.contains(passages.get(0).docId()));
+                if (covered && top1InAcceptable) {
+                    acc.casCases++;
+                }
+            }
             KbEvalResult row = new KbEvalResult();
             row.setRunId(run.getId());
             row.setCaseId(evalCase.getId());
@@ -227,7 +254,7 @@ public class KbEvalServiceImpl implements KbEvalService {
             row.setHitRank(hitRank);
             row.setTopIds(jsonUtils.toJson(passages.stream().map(KbPassage::chunkId).toList()));
             row.setJudgedBy("HUMAN");
-            row.setNote(unlimited ? "不限文档：只看是否召回" : null);
+            row.setNote(labels.acceptable == null ? "不限文档：只看是否召回" : null);
             resultMapper.insert(row);
             acc.cases++;
         }
@@ -235,15 +262,50 @@ public class KbEvalServiceImpl implements KbEvalService {
     }
 
     /**
-     * 解析白名单：`["DM-MET-003"]` 与 `[15, 16]` 都接受。
+     * 必需证据是否被当前召回覆盖。
      *
-     * <p>返回 {@code null} 表示"不限文档"（字段为空或不是合法 JSON）；返回空集表示
-     * "白名单写了，但里面的编码在库里一个都找不到"——这两种情况必须区分开：
-     * 把写错的编码当成"不限"，会让这条用例永远命中，把命中率虚抬上去。
+     * <p>空集（写了编码但一个都没解析出来）判"未覆盖"——与"白名单写错就永远不命中"的既有口径一致，
+     * 否则写错编码的用例会自动满分。
+     */
+    private static boolean isCovered(Set<Long> required, List<KbPassage> passages) {
+        if (required.isEmpty()) {
+            return false;
+        }
+        Set<Long> retrieved = new HashSet<>();
+        for (KbPassage passage : passages) {
+            retrieved.add(passage.docId());
+        }
+        return retrieved.containsAll(required);
+    }
+
+    /**
+     * 解析一条用例的三层标签。
+     *
+     * <p>兼容老数据：V145 之前只有 {@code allowed_doc_ids}，此时把它同时当作必需集与可接受集
+     * （最小扩集），保证改造前后的数字可比。
+     */
+    private CaseLabels resolveLabels(KbEvalCase evalCase) {
+        Set<Long> required = resolveSet(evalCase.getRequiredDocIds(), "required_doc_ids");
+        Set<Long> acceptable = resolveSet(evalCase.getAcceptableDocIds(), "acceptable_doc_ids");
+        if (required == null && acceptable == null) {
+            Set<Long> legacy = resolveSet(evalCase.getAllowedDocIds(), "allowed_doc_ids");
+            required = legacy;
+            acceptable = legacy;
+        }
+        boolean answerable = evalCase.getAnswerable() == null || evalCase.getAnswerable() == 1;
+        return new CaseLabels(required, acceptable, answerable);
+    }
+
+    /**
+     * 解析一个标签集合：`["DM-MET-003"]` 与 `[15, 16]` 都接受。
+     *
+     * <p>返回 {@code null} 表示"没写"（字段为空或不是合法 JSON）；返回空集表示
+     * "写了，但里面的编码在库里一个都找不到"——这两种情况必须区分开：
+     * 把写错的编码当成"没写"，会让这条用例永远命中，把命中率虚抬上去。
      *
      * <p>找不到的编码只 WARN 不报错：那一轮的数字会明显掉下来，比接口直接失败更容易被发现。
      */
-    private Set<Long> resolveAllowed(String raw) {
+    private Set<Long> resolveSet(String raw, String field) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
@@ -251,11 +313,11 @@ public class KbEvalServiceImpl implements KbEvalService {
         try {
             tokens = jsonUtils.fromJson(raw, String[].class);
         } catch (RuntimeException e) {
-            log.warn("评测用例的 allowed_doc_ids 不是合法 JSON 数组，按不限文档处理：{}", raw);
+            log.warn("评测用例的 {} 不是合法 JSON 数组，按未配置处理：{}", field, raw);
             return null;
         }
         if (tokens == null || tokens.length == 0) {
-            // 显式写 [] 与不写一样，都表示"不限文档"（与 V111 的列注释一致）
+            // 显式写 [] 与不写一样，都表示"未配置"（与 V111 的列注释一致）
             return null;
         }
         Set<Long> ids = new HashSet<>();
@@ -279,7 +341,7 @@ public class KbEvalServiceImpl implements KbEvalService {
             }
             List<String> missing = codes.stream().filter(code -> !resolved.contains(code)).toList();
             if (!missing.isEmpty()) {
-                log.warn("评测用例的 allowed_doc_ids 有编码在库里找不到（这些文档永远不会被判命中）：{}", missing);
+                log.warn("评测用例的 {} 有编码在库里找不到（这些文档永远不会被判命中）：{}", field, missing);
             }
         }
         return ids;
@@ -288,10 +350,17 @@ public class KbEvalServiceImpl implements KbEvalService {
     private void fill(KbEvalRun run, Accumulator acc, int caseCount) {
         run.setRecall5(ratio(acc.hits, caseCount));
         run.setMrr(ratio(acc.mrrSum, caseCount));
-        run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inScopePassages, acc.passages));
+        run.setCitationAcc(acc.passages == 0 ? null : ratio(acc.inAcceptable, acc.passages));
         // 分母只算「写了白名单的题」：不限文档的题没有"引错"这个概念，算进分母只会稀释指标
         run.setUnsupported(ratio(acc.outOfScopeCases, acc.limitedCases));
         run.setTop1Unsupported(ratio(acc.top1OutOfScopeCases, acc.limitedCases));
+        // 新口径：与 citationAcc 同分子分母，但判定集合换成 acceptable（扩集后才有区分度）
+        run.setRetrievalPrecision(acc.passages == 0 ? null : ratio(acc.inAcceptable, acc.passages));
+        run.setCitationRecall(ratio(acc.coveredCases, acc.requiredCases));
+        run.setCasProxy(ratio(acc.casCases, acc.requiredCases));
+        // 越界应答率/过度拒答率需要答案层判定，本层不猜：留 NULL，界面显示"—"
+        run.setOverAnswerRate(null);
+        run.setOverRefusalRate(null);
     }
 
     private static BigDecimal ratio(double numerator, int denominator) {
@@ -334,11 +403,23 @@ public class KbEvalServiceImpl implements KbEvalService {
         return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(),
                 run.getRerankEnabled(), run.getRerankCandidates(), run.getCaseCount(),
                 run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
-                run.getTop1Unsupported(), run.getStatus(), run.getStartedAt(), run.getFinishedAt());
+                run.getTop1Unsupported(), run.getRetrievalPrecision(), run.getCitationRecall(), run.getCasProxy(),
+                run.getOverAnswerRate(), run.getOverRefusalRate(),
+                run.getStatus(), run.getStartedAt(), run.getFinishedAt());
     }
 
     private static String percent(BigDecimal value) {
         return value == null ? "n/a" : value.multiply(HUNDRED).setScale(1, RoundingMode.HALF_UP) + "%";
+    }
+
+    /**
+     * 一条用例的三层标签。
+     *
+     * @param required   必需证据文档 id；{@code null} 表示不考查完整性
+     * @param acceptable 可接受来源文档 id；{@code null} 表示不限文档
+     * @param answerable 库内是否有证据可答
+     */
+    private record CaseLabels(Set<Long> required, Set<Long> acceptable, boolean answerable) {
     }
 
     private static final class Accumulator {
@@ -351,14 +432,24 @@ public class KbEvalServiceImpl implements KbEvalService {
 
         private int passages;
 
-        private int inScopePassages;
+        /** 落在可接受集内的片段数（retrievalPrecision 的分子，与旧 citationAcc 同源）。 */
+        private int inAcceptable;
 
-        /** 写了白名单的题数：越界率的分母（不限文档的题不参与，"引错"对它们没有定义）。 */
+        /** 写了可接受集合的题数：越界率的分母（不限文档的题不参与，"引错"对它们没有定义）。 */
         private int limitedCases;
 
         private int outOfScopeCases;
 
-        /** 第一名就落在白名单外的题数：首位越界率的分子。 */
+        /** 第一名就落在可接受集外的题数：首位越界率的分子。 */
         private int top1OutOfScopeCases;
+
+        /** 可答且配置了必需集合的题数：citationRecall / casProxy 的分母。 */
+        private int requiredCases;
+
+        /** 必需证据被全覆盖的题数。 */
+        private int coveredCases;
+
+        /** 必需证据齐且首位也在可接受集内的题数（归因代理）。 */
+        private int casCases;
     }
 }

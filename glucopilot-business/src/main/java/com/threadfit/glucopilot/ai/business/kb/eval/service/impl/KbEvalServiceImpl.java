@@ -4,9 +4,11 @@ import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDoc;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCase;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCaseSet;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalResult;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseSetMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalAnswerer;
@@ -28,6 +30,9 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -35,9 +40,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static com.threadfit.glucopilot.common.api.ErrorCode.BAD_REQUEST;
+import static com.threadfit.glucopilot.common.api.ErrorCode.CONFLICT;
 import static com.threadfit.glucopilot.common.api.ErrorCode.NOT_FOUND;
 
 /**
@@ -89,6 +97,8 @@ public class KbEvalServiceImpl implements KbEvalService {
 
     private final KbEvalCaseMapper caseMapper;
 
+    private final KbEvalCaseSetMapper caseSetMapper;
+
     private final KbEvalRunMapper runMapper;
 
     private final KbEvalResultMapper resultMapper;
@@ -138,6 +148,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         if (cases.isEmpty()) {
             throw new BizException(BAD_REQUEST, "还没有启用的评测用例，先在 kb_eval_case 里补几条再跑");
         }
+        int caseSetVersion = enforceCaseSetVersion(cases);
         KbEvalRun run = new KbEvalRun();
         run.setRunCode(LocalDateTime.now().format(RUN_CODE) + "-k" + limit
                 + (answerMode ? "-a" : ""));
@@ -152,6 +163,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         run.setRerankEnabled(rerank ? 1 : 0);
         run.setRerankCandidates(rerankCandidates);
         run.setCaseCount(cases.size());
+        run.setCaseSetVersion(caseSetVersion);
         run.setChunkCount(chunkMapper.countReadyAll());
         run.setAnswerMode(answerMode ? 1 : 0);
         run.setStatus("RUNNING");
@@ -493,7 +505,7 @@ public class KbEvalServiceImpl implements KbEvalService {
     private static RunView toView(KbEvalRun run) {
         return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(),
                 run.getRerankEnabled(), run.getRerankCandidates(), run.getCaseCount(),
-                run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
+                run.getCaseSetVersion(), run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
                 run.getTop1Unsupported(), run.getRetrievalPrecision(), run.getCitationRecall(), run.getCasProxy(),
                 run.getOverAnswerRate(), run.getOverRefusalRate(),
                 run.getAnswerMode(),
@@ -564,5 +576,155 @@ public class KbEvalServiceImpl implements KbEvalService {
 
         /** 负样本里正确拒答（REFUSED_OK）的题数。 */
         private int negativePass;
+    }
+
+    /**
+     * 用例集版本闸门：比对当前启用用例集的整集指纹与最新登记版本，不一致就拒绝跑批。
+     *
+     * <p>为什么是「拒绝」而不是「自动登记」：自动登记会让改题这件事彻底无声——
+     * 分数掉了，谁也说不清是模型退步还是题变简单了。宁可多一次点击，也不要两轮假对比。
+     *
+     * <p>空表自举：库里还一条版本都没有时，把当前状态登记成 v1 再跑。
+     * 没有这一步，新环境第一次跑批必然被自己的闸门拦住，等于逼所有人先手动调一次接口。
+     *
+     * @param cases 当前启用的用例（已被调用方确认非空）
+     * @return 本轮要写进 {@code kb_eval_run.case_set_version} 的版本号
+     */
+    private int enforceCaseSetVersion(List<KbEvalCase> cases) {
+        String current = caseSetFingerprint(cases);
+        KbEvalCaseSet latest = caseSetMapper.selectLatest();
+        if (latest == null) {
+            log.info("评测用例集还没有版本记录，自动登记 v1（{} 条，指纹 {}）", cases.size(), shortHash(current));
+            return registerCaseSet(null, "初始化：首次跑批自动登记", cases, current).version();
+        }
+        if (!Objects.equals(current, latest.getContentHash())) {
+            throw new BizException(CONFLICT, "用例集自 v" + latest.getVersion() + " 之后已变更（当前指纹 "
+                    + shortHash(current) + "，v" + latest.getVersion() + " 是 " + shortHash(latest.getContentHash())
+                    + "）：改题或改标签必须登记新版本再跑，否则两轮数字不可比");
+        }
+        return latest.getVersion();
+    }
+
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param limit 返回条数上限
+     */
+    public List<CaseSetView> caseSets(int limit) {
+        int max = Math.max(1, Math.min(limit, MAX_RUNS));
+        return caseSetMapper.selectRecent(max).stream().map(KbEvalServiceImpl::toView).toList();
+    }
+
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param operatorId 当前操作人（RuoYi `user_id`）
+     * @param note 变更说明
+     */
+    public CaseSetView registerCaseSet(Long operatorId, String note) {
+        List<KbEvalCase> cases = caseMapper.selectEnabled();
+        if (cases.isEmpty()) {
+            throw new BizException(BAD_REQUEST, "还没有启用的评测用例，无法登记版本");
+        }
+        String current = caseSetFingerprint(cases);
+        KbEvalCaseSet latest = caseSetMapper.selectLatest();
+        if (latest != null && Objects.equals(current, latest.getContentHash())) {
+            // 指纹没变就是没变更：再插一条只会让时间线上多一个空版本
+            return toView(latest);
+        }
+        return registerCaseSet(operatorId, note, cases, current);
+    }
+
+    /**
+     * 真正写版本 + 回写每道题的版本号与单题指纹。
+     *
+     * @param operatorId 操作人；自动自举时为 {@code null}
+     * @param note       变更说明，空则用默认文案
+     * @param cases      当前启用用例
+     * @param hash       整集指纹
+     * @return 新登记的版本
+     */
+    private CaseSetView registerCaseSet(Long operatorId, String note, List<KbEvalCase> cases, String hash) {
+        KbEvalCaseSet latest = caseSetMapper.selectLatest();
+        KbEvalCaseSet entity = new KbEvalCaseSet();
+        entity.setVersion(latest == null ? 1 : latest.getVersion() + 1);
+        entity.setContentHash(hash);
+        entity.setCaseCount(cases.size());
+        entity.setNote(note == null || note.isBlank() ? "未填写变更说明" : note.trim());
+        entity.setCreatedBy(operatorId);
+        entity.setCreatedAt(LocalDateTime.now());
+        caseSetMapper.insert(entity);
+        for (KbEvalCase evalCase : cases) {
+            KbEvalCase patch = new KbEvalCase();
+            patch.setId(evalCase.getId());
+            patch.setCaseSetVersion(entity.getVersion());
+            patch.setContentHash(sha256(caseFingerprint(evalCase)));
+            caseMapper.updateById(patch);
+        }
+        log.info("评测用例集登记新版本 v{}（{} 条，指纹 {}）：{}", entity.getVersion(), cases.size(),
+                shortHash(hash), entity.getNote());
+        return toView(entity);
+    }
+
+    /**
+     * 整集指纹：每道题一行的单题指纹排序后整体 SHA-256。
+     *
+     * <p>排序是为了让「用例顺序变了」不被当成变更——顺序不影响指标，不该逼人 bump 版本。
+     *
+     * @param cases 用例列表
+     * @return 十六进制指纹
+     */
+    static String caseSetFingerprint(List<KbEvalCase> cases) {
+        String joined = cases.stream()
+                .map(KbEvalServiceImpl::caseFingerprint)
+                .sorted()
+                .collect(Collectors.joining("\n"));
+        return sha256(joined);
+    }
+
+    /**
+     * 单题指纹：参与评测判定的字段全部计入（题面、三层标签、类型、禁止断言）。
+     *
+     * <p>刻意<b>不</b>计入 {@code remark}/{@code expected_points}/{@code is_enabled}：
+     * 前两者是给人看的注释，后者是开关，改它们不影响历史片段的可比性。
+     *
+     * @param evalCase 用例
+     * @return 参与哈希的规范化行
+     */
+    static String caseFingerprint(KbEvalCase evalCase) {
+        return nullSafe(evalCase.getCaseCode()) + "|" + nullSafe(evalCase.getQuestion()) + "|"
+                + nullSafe(evalCase.getCategory()) + "|" + nullSafe(evalCase.getDifficulty()) + "|"
+                + nullSafe(evalCase.getAnswerable()) + "|" + nullSafe(evalCase.getCaseType()) + "|"
+                + nullSafe(evalCase.getRequiredDocIds()) + "|" + nullSafe(evalCase.getAcceptableDocIds()) + "|"
+                + nullSafe(evalCase.getAllowedDocIds()) + "|" + nullSafe(evalCase.getMustNotClaim());
+    }
+
+    private static KbEvalService.CaseSetView toView(KbEvalCaseSet entity) {
+        return new KbEvalService.CaseSetView(entity.getVersion(), entity.getContentHash(),
+                entity.getCaseCount() == null ? 0 : entity.getCaseCount(),
+                entity.getNote(), entity.getCreatedAt());
+    }
+
+    private static String sha256(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            // JDK 必然提供 SHA-256；真缺了就是运行环境坏了，不该静默降级成"永远相等"
+            throw new IllegalStateException("当前 JVM 不支持 SHA-256", e);
+        }
+    }
+
+    private static String shortHash(String hash) {
+        return hash == null || hash.length() <= 8 ? String.valueOf(hash) : hash.substring(0, 8);
+    }
+
+    private static String nullSafe(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 }

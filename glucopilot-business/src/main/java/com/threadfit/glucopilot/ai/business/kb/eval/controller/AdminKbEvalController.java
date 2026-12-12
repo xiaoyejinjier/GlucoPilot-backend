@@ -95,4 +95,43 @@ public class AdminKbEvalController {
     public ApiResponse<?> detail(@PathVariable Long runId) {
         return ApiResponse.ok(evalService.detail(runId));
     }
+
+    @Operation(summary = "最近登记的用例集版本")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    @GetMapping("/case-sets")
+    /**
+     * 查看用例集的版本时间线（最新在前）。
+     *
+     * <p>页面上要能回答「这一轮跑的是哪一版题库」，否则改题与能力变化分不开。</p>
+     *
+     * @param limit 返回条数上限（默认 20）
+     * @return 版本列表
+     */
+    public ApiResponse<?> caseSets(@RequestParam(defaultValue = "20") int limit) {
+        return ApiResponse.ok(evalService.caseSets(limit));
+    }
+
+    @Operation(summary = "把当前用例集登记成新版本")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    @PostMapping("/case-sets")
+    /**
+     * 登记一个新版本：改过题面 / 白名单 / {@code must_not_claim} 之后必须调一次，否则跑批会被闸门拒绝。
+     *
+     * <p>幂等：指纹与最新版本一致时直接返回已有版本，不产生空版本。</p>
+     *
+     * @param body 变更说明（可缺省）
+     * @return 登记后的版本
+     */
+    public ApiResponse<?> registerCaseSet(@RequestBody(required = false) CaseSetNoteRequest body) {
+        String note = body == null ? null : body.note();
+        return ApiResponse.ok(evalService.registerCaseSet(SecurityUtils.getUserId(), note));
+    }
+
+    /**
+     * 登记版本的请求体。
+     *
+     * @param note 变更说明（改了什么、为什么改）
+     */
+    public record CaseSetNoteRequest(String note) {
+    }
 }

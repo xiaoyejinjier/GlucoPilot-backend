@@ -33,6 +33,17 @@ public class KbEvalCase {
 
     private String question;
 
+    /**
+     * 用例集版本（{@code kb_eval_case_set.version}）：这条用例最后一次被登记进哪个版本。
+     *
+     * <p>改题、改白名单、改 must_not_claim 都必须 bump 版本（{@code POST /case-sets} 登记），
+     * 否则两轮之间「分数变了」分不清是模型变了还是题变了。
+     */
+    private Integer caseSetVersion;
+
+    /** 单题内容指纹（SHA-256 十六进制）：只用于解释「这一题和登记时哪里不一样」，闸门比对的是整集指纹。 */
+    private String contentHash;
+
     /** JSON 数组字符串，记录"应该提到哪些要点"，供人工复核。 */
     private String expectedPoints;
 

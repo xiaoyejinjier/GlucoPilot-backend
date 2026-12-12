@@ -18,7 +18,7 @@ import java.util.List;
 public interface KbEvalRunMapper extends BaseMapper<KbEvalRun> {
 
     @Select("SELECT id, run_code, embed_model, chunk_config, top_k, rerank_enabled, rerank_candidates,"
-            + " chunk_count, case_count, recall5, mrr,"
+            + " chunk_count, case_count, case_set_version, recall5, mrr,"
             + " citation_acc, unsupported, top1_unsupported, status, started_at, finished_at, created_by,"
             + " retrieval_precision, citation_recall, cas_proxy, over_answer_rate, over_refusal_rate,"
             + " answer_mode"

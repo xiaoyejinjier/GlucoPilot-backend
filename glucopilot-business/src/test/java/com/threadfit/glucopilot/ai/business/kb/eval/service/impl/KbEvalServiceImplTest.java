@@ -4,9 +4,11 @@ import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDoc;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCase;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCaseSet;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalResult;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseSetMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalAnswerer;
@@ -46,6 +48,8 @@ import static org.mockito.Mockito.when;
 class KbEvalServiceImplTest {
 
     private final KbEvalCaseMapper caseMapper = mock(KbEvalCaseMapper.class);
+
+    private final KbEvalCaseSetMapper caseSetMapper = mock(KbEvalCaseSetMapper.class);
 
     private final KbEvalRunMapper runMapper = mock(KbEvalRunMapper.class);
 
@@ -473,8 +477,8 @@ class KbEvalServiceImplTest {
      * @return 服务实例
      */
     private KbEvalServiceImpl service() {
-        return new KbEvalServiceImpl(caseMapper, runMapper, resultMapper, docMapper, chunkMapper, retriever,
-                jsonUtils, kbProperties, answerer, judge);
+        return new KbEvalServiceImpl(caseMapper, caseSetMapper, runMapper, resultMapper, docMapper, chunkMapper,
+                retriever, jsonUtils, kbProperties, answerer, judge);
     }
 
     /**
@@ -572,5 +576,86 @@ class KbEvalServiceImplTest {
 
     private KbRetrieveResult result(KbPassage... passages) {
         return new KbRetrieveResult(List.of(passages), 1, 1, false, List.of(), 0.9, 5L, null, 0);
+    }
+
+    @Test
+    @DisplayName("题库改过却没登记新版本时，跑批应当被拒绝而不是悄悄跑出不可比的数字")
+    void runRefusesWhenCaseSetChangedWithoutBump() {
+        List<KbEvalCase> cases = List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        KbEvalCaseSet latest = caseSet(3, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        when(caseSetMapper.selectLatest()).thenReturn(latest);
+        captureRun();
+
+        assertThatThrownBy(() -> service().run(7L, 5))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("已变更")
+                .hasMessageContaining("v3");
+    }
+
+    @Test
+    @DisplayName("库里还没有任何版本时，第一次跑批自动登记 v1 并把版本写进批次")
+    void runBootstrapsCaseSetVersionWhenNoVersionRegistered() {
+        List<KbEvalCase> cases = List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        when(caseSetMapper.selectLatest()).thenReturn(null);
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().caseSetVersion()).isEqualTo(1);
+        ArgumentCaptor<KbEvalCaseSet> captor = ArgumentCaptor.forClass(KbEvalCaseSet.class);
+        verify(caseSetMapper).insert(captor.capture());
+        assertThat(captor.getValue().getVersion()).isEqualTo(1);
+        assertThat(captor.getValue().getCaseCount()).isEqualTo(1);
+        // 每道题都要被盖上版本与单题指纹，否则「这一题哪一版改的」追不回来
+        ArgumentCaptor<KbEvalCase> patch = ArgumentCaptor.forClass(KbEvalCase.class);
+        verify(caseMapper).updateById(patch.capture());
+        assertThat(patch.getValue().getCaseSetVersion()).isEqualTo(1);
+        assertThat(patch.getValue().getContentHash()).hasSize(64);
+    }
+
+    @Test
+    @DisplayName("登记新版本应当版本号 +1，并把每道题盖上新版本与单题指纹")
+    void registerCaseSetBumpsVersionAndStampsCases() {
+        List<KbEvalCase> cases = List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]"),
+                evalCase(2L, "Q2", "[\"DM-M-02\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        when(caseSetMapper.selectLatest()).thenReturn(caseSet(2, "deadbeef"));
+
+        KbEvalService.CaseSetView view = service().registerCaseSet(9L, "  ");
+
+        assertThat(view.version()).isEqualTo(3);
+        assertThat(view.caseCount()).isEqualTo(2);
+        assertThat(view.note()).isEqualTo("未填写变更说明");
+        assertThat(view.contentHash()).hasSize(64);
+        ArgumentCaptor<KbEvalCaseSet> captor = ArgumentCaptor.forClass(KbEvalCaseSet.class);
+        verify(caseSetMapper).insert(captor.capture());
+        assertThat(captor.getValue().getCreatedBy()).isEqualTo(9L);
+        verify(caseMapper, org.mockito.Mockito.times(2)).updateById(any(KbEvalCase.class));
+    }
+
+    @Test
+    @DisplayName("指纹没变时再登记应当返回已有版本，不产生空版本")
+    void registerCaseSetSkipsWhenFingerprintUnchanged() {
+        List<KbEvalCase> cases = List.of(evalCase(1L, "Q1", "[\"DM-M-01\"]"));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        String hash = KbEvalServiceImpl.caseSetFingerprint(cases);
+        when(caseSetMapper.selectLatest()).thenReturn(caseSet(7, hash));
+
+        KbEvalService.CaseSetView view = service().registerCaseSet(9L, "改了点注释");
+
+        assertThat(view.version()).isEqualTo(7);
+        verify(caseSetMapper, org.mockito.Mockito.never()).insert(any(KbEvalCaseSet.class));
+    }
+
+    private static KbEvalCaseSet caseSet(int version, String hash) {
+        KbEvalCaseSet entity = new KbEvalCaseSet();
+        entity.setVersion(version);
+        entity.setContentHash(hash);
+        entity.setCaseCount(1);
+        return entity;
     }
 }

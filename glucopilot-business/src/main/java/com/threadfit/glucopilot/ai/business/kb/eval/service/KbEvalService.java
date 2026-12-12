@@ -33,7 +33,8 @@ public interface KbEvalService {
      * 页面应显示"—"而不是"关"——把未知当成"关"会污染开关对比的结论。</p>
      */
     record RunView(Long id, String runCode, String embedModel, Integer topK, Integer rerankEnabled,
-                   Integer rerankCandidates, Integer caseCount, Integer chunkCount,
+                   Integer rerankCandidates, Integer caseCount, Integer caseSetVersion,
+                   Integer chunkCount,
                    BigDecimal recall5, BigDecimal mrr, BigDecimal citationAcc, BigDecimal unsupported,
                    BigDecimal top1Unsupported,
                    BigDecimal retrievalPrecision, BigDecimal citationRecall, BigDecimal casProxy,
@@ -63,6 +64,18 @@ public interface KbEvalService {
     }
 
     /**
+     * 用例集版本（管理端展示用）。
+     *
+     * @param version     版本号，从 1 开始
+     * @param contentHash 整集指纹（SHA-256）：跑批时比对的就是它
+     * @param caseCount   登记时的条数
+     * @param note        变更说明
+     */
+    record CaseSetView(int version, String contentHash, int caseCount, String note,
+                       LocalDateTime createdAt) {
+    }
+
+    /**
      * 跑一轮评测。
      *
      * @param topK 检索条数，夹到 [1, 5]——RRF 与重排的收益在 5 以内最明显，再多只是噪声
@@ -81,4 +94,24 @@ public interface KbEvalService {
     List<RunView> recent(int limit);
 
     RunDetail detail(Long runId);
+
+    /**
+     * 最近登记的用例集版本（最新在前）。
+     *
+     * @param limit 返回条数上限
+     * @return 版本列表
+     */
+    List<CaseSetView> caseSets(int limit);
+
+    /**
+     * 把当前启用的用例集登记成一个新版本。
+     *
+     * <p>什么时候必须调：改题面、改白名单、改 {@code must_not_claim}、增删用例之后。
+     * 不登记就跑去会被闸门拦下——这是有意的：让「数字变了」永远能归因到「题库变了」或「能力变了」其中之一。
+     *
+     * @param operatorId 操作人（RuoYi {@code user_id}）
+     * @param note       变更说明；空则用默认文案
+     * @return 登记后的版本；若当前指纹与最新版本一致，直接返回最新版本（不产生空版本）
+     */
+    CaseSetView registerCaseSet(Long operatorId, String note);
 }

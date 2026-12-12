@@ -69,6 +69,13 @@ public class KbEvalRun {
 
     private Integer caseCount;
 
+    /**
+     * 本轮跑的是哪个用例集版本（{@code kb_eval_case_set.version}）。
+     *
+     * <p>有了它，「v3 比 v2 掉 3 个点」才可能是同一口径的对比；没有它，改过题的两轮只能当两件不同的事。
+     */
+    private Integer caseSetVersion;
+
     /** 命中率（Recall@5）：有相关块进前 5 的用例占比。 */
     private BigDecimal recall5;
 

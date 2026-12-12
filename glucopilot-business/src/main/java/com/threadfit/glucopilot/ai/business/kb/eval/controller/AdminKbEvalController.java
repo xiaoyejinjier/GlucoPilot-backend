@@ -57,13 +57,18 @@ public class AdminKbEvalController {
      *
      * @param topK query 参数形式的返回条数（可缺省）
      * @param body  请求体形式的返回条数（可缺省；非空时优先）
+     * @param mode 作答模式：{@code retrieval}（默认，只测检索）或 {@code answer}（逐例生成答案并判定）。
+     *             回答模式一轮约 3 倍上游调用（作答 1 次 + 判定 2 次），必须显式选择，不默认开启。
      * @return 本次运行的指标与逐题结果
      */
     public ApiResponse<?> run(@RequestParam(required = false) Integer topK,
+                              @RequestParam(required = false) String mode,
                               @RequestBody(required = false) KbEvalRunRequest body) {
         Integer fromBody = body == null ? null : body.topK();
         int limit = fromBody != null ? fromBody : topK != null ? topK : DEFAULT_TOP_K;
-        return ApiResponse.ok(evalService.run(SecurityUtils.getUserId(), limit));
+        String fromBodyMode = body == null ? null : body.mode();
+        String effectiveMode = fromBodyMode != null ? fromBodyMode : mode;
+        return ApiResponse.ok(evalService.run(SecurityUtils.getUserId(), limit, effectiveMode));
     }
 
     @Operation(summary = "最近的评测批次")

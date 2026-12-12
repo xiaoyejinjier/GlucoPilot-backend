@@ -104,6 +104,14 @@ public class KbEvalRun {
     /** 过度拒答率：可答用例中拒答/无引用的占比。 */
     private BigDecimal overRefusalRate;
 
+    /**
+     * 作答模式：0=只测检索（不调模型，历史批次的默认值），1=回答模式（逐例生成答案并判定）。
+     *
+     * <p>必须随批次留档：同一套用例，两种模式的数字不可横向比较（回答模式的成本、耗时、
+     * 指标含义都不同），没有这一列就成了「同一张表里混着两种实验」。</p>
+     */
+    private Integer answerMode;
+
     /** RUNNING / DONE / FAILED。 */
     private String status;
 

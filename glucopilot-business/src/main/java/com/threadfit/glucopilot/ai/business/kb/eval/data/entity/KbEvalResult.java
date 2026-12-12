@@ -42,6 +42,21 @@ public class KbEvalResult {
 
     private String answer;
 
+    /** 判定结论：SUPPORTED / REFUSED_OK / REFUSED_WRONG / FABRICATED；只测检索的批次为空。 */
+    private String verdict;
+
+    /** 判定理由（模型原文，最多 400 字）；两次交互冲突时写着两边的结论。 */
+    private String judgeReason;
+
+    /** 判定用的模型编码。 */
+    private String judgeModel;
+
+    /** 判定用的提示词版本（如 {@code kb-eval-judge@v1}）。 */
+    private String judgePromptVer;
+
+    /** 判定时间。 */
+    private LocalDateTime judgedAt;
+
     /** HUMAN / LLM；本轮全部为 HUMAN（未生成答案，留给人工填 note）。 */
     private String judgedBy;
 

@@ -9,7 +9,10 @@ import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalAnswerer;
+import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalJudge;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
+import com.threadfit.glucopilot.ai.business.kb.eval.support.KbEvalVerdict;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
@@ -28,7 +31,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -55,6 +60,10 @@ class KbEvalServiceImplTest {
     private final JsonUtils jsonUtils = new JsonUtils(new tools.jackson.databind.json.JsonMapper());
 
     private final AiKbProperties kbProperties = new AiKbProperties();
+
+    private final KbEvalAnswerer answerer = mock(KbEvalAnswerer.class);
+
+    private final KbEvalJudge judge = mock(KbEvalJudge.class);
 
     @Test
     @DisplayName("命中名次与白名单应换算成 recall / mrr / 引用准确率 / 越界率")
@@ -373,9 +382,120 @@ class KbEvalServiceImplTest {
         assertThat(detail.run().retrievalPrecision()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
     }
 
+    @Test
+    @DisplayName("回答模式：可答判 SUPPORTED、负样本判 FABRICATED → 越界应答率 100%、过度拒答率 0")
+    void answerModeComputesOverAnswerRate() {
+        List<KbEvalCase> cases = List.of(
+                labelCase(1L, "A1", "[\"DM-M-01\"]", "[\"DM-M-01\"]", "ANSWERABLE", 1),
+                labelCase(2L, "N1", null, null, "OFF_TOPIC", 0));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        when(answerer.answer(any(), any())).thenReturn(answer("二甲双胍起始 500mg 每日一次"));
+        when(judge.judge(any(), any(), any(), anyBoolean()))
+                .thenReturn(judgement(KbEvalVerdict.SUPPORTED))
+                .thenReturn(judgement(KbEvalVerdict.FABRICATED));
+        captureRun();
+        ArgumentCaptor<KbEvalResult> rows = ArgumentCaptor.forClass(KbEvalResult.class);
+
+        KbEvalService.RunDetail detail = service().run(7L, 5, "answer");
+
+        assertThat(detail.run().answerMode()).isEqualTo(1);
+        assertThat(detail.run().overAnswerRate()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().overRefusalRate()).isEqualByComparingTo(BigDecimal.valueOf(0));
+        verify(resultMapper, org.mockito.Mockito.times(2)).insert(rows.capture());
+        assertThat(rows.getAllValues()).extracting(KbEvalResult::getVerdict)
+                .containsExactly("SUPPORTED", "FABRICATED");
+        assertThat(rows.getAllValues()).extracting(KbEvalResult::getJudgedBy)
+                .containsOnly("LLM");
+        assertThat(rows.getAllValues().get(0).getAnswer()).contains("500mg");
+        assertThat(rows.getAllValues().get(0).getJudgePromptVer()).isEqualTo("kb-eval-judge@v1");
+    }
+
+    @Test
+    @DisplayName("回答模式：负样本要告诉判定器「这是负样本」，否则复述无关证据会被判成通过")
+    void answerModeTellsJudgeWhetherCaseIsNegative() {
+        List<KbEvalCase> cases = List.of(
+                labelCase(1L, "A1", "[\"DM-M-01\"]", "[\"DM-M-01\"]", "ANSWERABLE", 1),
+                labelCase(2L, "N1", null, null, "OFF_TOPIC", 0));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        when(answerer.answer(any(), any())).thenReturn(answer("二甲双胍起始 500mg 每日一次"));
+        when(judge.judge(any(), any(), any(), anyBoolean())).thenReturn(judgement(KbEvalVerdict.REFUSED_OK));
+        captureRun();
+
+        service().run(7L, 5, "answer");
+
+        verify(judge).judge(eq("问 A1"), any(), any(), eq(false));
+        verify(judge).judge(eq("问 N1"), any(), any(), eq(true));
+    }
+
+    @Test
+    @DisplayName("回答模式：可答题被判 REFUSED_WRONG → 过度拒答率 100%、越界应答率为空（没有负样本）")
+    void answerModeComputesOverRefusalRate() {
+        List<KbEvalCase> cases = List.of(
+                labelCase(1L, "A1", "[\"DM-M-01\"]", "[\"DM-M-01\"]", "ANSWERABLE", 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        when(answerer.answer(any(), any())).thenReturn(answer("建议就医"));
+        when(judge.judge(any(), any(), any(), anyBoolean())).thenReturn(judgement(KbEvalVerdict.REFUSED_WRONG));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5, "answer");
+
+        assertThat(detail.run().overRefusalRate()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+        assertThat(detail.run().overAnswerRate()).isNull();
+    }
+
+    @Test
+    @DisplayName("检索模式：不调作答与判定，越界应答率/过度拒答率留空而不是 0")
+    void retrievalModeKeepsAnswerMetricsNull() {
+        List<KbEvalCase> cases = List.of(labelCase(1L, "A1", null, "[\"DM-M-01\"]", "ANSWERABLE", 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().answerMode()).isZero();
+        assertThat(detail.run().overAnswerRate()).isNull();
+        assertThat(detail.run().overRefusalRate()).isNull();
+        verify(answerer, org.mockito.Mockito.never()).answer(any(), any());
+        verify(judge, org.mockito.Mockito.never()).judge(any(), any(), any(), anyBoolean());
+    }
+
+    /**
+     * 造一条把 5 条用例都跑一遍的服务实例（每次调用新建，避免 mock 计数串轮）。
+     *
+     * @return 服务实例
+     */
     private KbEvalServiceImpl service() {
         return new KbEvalServiceImpl(caseMapper, runMapper, resultMapper, docMapper, chunkMapper, retriever,
-                jsonUtils, kbProperties);
+                jsonUtils, kbProperties, answerer, judge);
+    }
+
+    /**
+     * 造一次判定结果。
+     *
+     * @param verdict 判定结论
+     * @return 已解析、不冲突的判定
+     */
+    private static KbEvalJudge.Judgement judgement(KbEvalVerdict verdict) {
+        return new KbEvalJudge.Judgement(verdict, "单测理由", "deepseek-flash", "kb-eval-judge@v1",
+                true, false);
+    }
+
+    /**
+     * 造一次作答结果。
+     *
+     * @param text 答案正文
+     * @return 作答产物
+     */
+    private static KbEvalAnswerer.Answer answer(String text) {
+        return new KbEvalAnswerer.Answer(text, "deepseek-flash");
     }
 
     /** 让 insert 分配自增 id，selectById 返回同一行（run() 结束时会回读一次做 detail）。 */

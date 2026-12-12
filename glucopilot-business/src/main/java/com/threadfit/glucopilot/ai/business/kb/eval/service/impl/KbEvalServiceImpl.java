@@ -9,7 +9,10 @@ import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalAnswerer;
+import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalJudge;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
+import com.threadfit.glucopilot.ai.business.kb.eval.support.KbEvalVerdict;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
@@ -100,6 +103,16 @@ public class KbEvalServiceImpl implements KbEvalService {
 
     private final AiKbProperties kbProperties;
 
+    private final KbEvalAnswerer answerer;
+
+    private final KbEvalJudge judge;
+
+    /** 回答模式：逐例调一次作答 + 两次判定，一轮 43 例约 129 次上游调用，必须由调用方显式选择。 */
+    private static final String MODE_ANSWER = "answer";
+
+    /** 只测检索（默认）：不花模型钱，数字可与历史批次比较。 */
+    private static final String MODE_RETRIEVAL = "retrieval";
+
     @Override
     /**
      * {@inheritDoc}
@@ -107,13 +120,27 @@ public class KbEvalServiceImpl implements KbEvalService {
      * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
      */
     public RunDetail run(Long operatorId, int topK) {
+        return run(operatorId, topK, MODE_RETRIEVAL);
+    }
+
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param operatorId 当前操作人（RuoYi `user_id`；服务层显式传入，不读 ThreadLocal）
+     * @param topK 返回条数（最终结果条数上限，内部会夹取到合法区间）
+     * @param mode {@code retrieval}（默认）或 {@code answer}；其它值按 {@code retrieval} 处理，
+     *             不抛错——前端旧版本传什么都不该让评测跑不起来
+     */
+    public RunDetail run(Long operatorId, int topK, String mode) {
         int limit = Math.max(1, Math.min(topK, MAX_TOP_K));
+        boolean answerMode = MODE_ANSWER.equalsIgnoreCase(mode == null ? "" : mode.trim());
         List<KbEvalCase> cases = caseMapper.selectEnabled();
         if (cases.isEmpty()) {
             throw new BizException(BAD_REQUEST, "还没有启用的评测用例，先在 kb_eval_case 里补几条再跑");
         }
         KbEvalRun run = new KbEvalRun();
-        run.setRunCode(LocalDateTime.now().format(RUN_CODE) + "-k" + limit);
+        run.setRunCode(LocalDateTime.now().format(RUN_CODE) + "-k" + limit
+                + (answerMode ? "-a" : ""));
         run.setEmbedModel(kbProperties.getEmbed().getModel());
         // 重排状态随批次一起留档：不记的话，「MRR 从 0.9352 变 0.9630」到底是开关重排还是模型抖动，
         // 事后无法归因（同一套配置连跑两轮本身就会浮动 0.02~0.03）。
@@ -126,21 +153,25 @@ public class KbEvalServiceImpl implements KbEvalService {
         run.setRerankCandidates(rerankCandidates);
         run.setCaseCount(cases.size());
         run.setChunkCount(chunkMapper.countReadyAll());
+        run.setAnswerMode(answerMode ? 1 : 0);
         run.setStatus("RUNNING");
         run.setStartedAt(LocalDateTime.now());
         run.setCreatedBy(operatorId);
         runMapper.insert(run);
         try {
-            Accumulator acc = evaluate(run, cases, limit);
-            fill(run, acc, cases.size());
+            Accumulator acc = evaluate(run, cases, limit, answerMode);
+            fill(run, acc, answerMode);
             run.setStatus("DONE");
             run.setFinishedAt(LocalDateTime.now());
             runMapper.updateById(run);
-            log.info("知识库评测完成 runCode={} 用例={} recall@" + limit + "={} mrr={}"
-                            + " 检索精确率={} 引文召回={} 归因代理={} 首位越界率={} 含越界片段题数={}",
-                    run.getRunCode(), cases.size(), percent(run.getRecall5()), run.getMrr(),
+            log.info("知识库评测完成 runCode={} 模式={} 用例={} recall@" + limit + "={} mrr={}"
+                            + " 检索精确率={} 引文召回={} 归因代理={} 首位越界率={} 含越界片段题数={}"
+                            + " 越界应答率={} 过度拒答率={} 判定冲突={}",
+                    run.getRunCode(), answerMode ? "answer" : "retrieval", cases.size(),
+                    percent(run.getRecall5()), run.getMrr(),
                     percent(run.getRetrievalPrecision()), percent(run.getCitationRecall()),
-                    percent(run.getCasProxy()), percent(run.getTop1Unsupported()), acc.outOfScopeCases);
+                    percent(run.getCasProxy()), percent(run.getTop1Unsupported()), acc.outOfScopeCases,
+                    percent(run.getOverAnswerRate()), percent(run.getOverRefusalRate()), acc.ties);
             return detail(run.getId());
         } catch (RuntimeException e) {
             // 失败也要留下痕迹：留一个永远 RUNNING 的批次比报错更难排查
@@ -188,12 +219,15 @@ public class KbEvalServiceImpl implements KbEvalService {
                     row.getHit() != null && row.getHit() == 1,
                     row.getHitRank(),
                     idsOf(row.getTopIds()),
+                    row.getVerdict(),
+                    row.getJudgeReason(),
+                    row.getAnswer(),
                     row.getNote()));
         }
         return new RunDetail(toView(run), results);
     }
 
-    private Accumulator evaluate(KbEvalRun run, List<KbEvalCase> cases, int limit) {
+    private Accumulator evaluate(KbEvalRun run, List<KbEvalCase> cases, int limit, boolean answerMode) {
         Accumulator acc = new Accumulator();
         for (KbEvalCase evalCase : cases) {
             CaseLabels labels = resolveLabels(evalCase);
@@ -258,7 +292,41 @@ public class KbEvalServiceImpl implements KbEvalService {
             row.setHit(labels.answerable && hitRank != null ? 1 : 0);
             row.setHitRank(labels.answerable ? hitRank : null);
             row.setTopIds(jsonUtils.toJson(passages.stream().map(KbPassage::chunkId).toList()));
-            row.setJudgedBy("HUMAN");
+            if (answerMode) {
+                // 回答模式：先让模型「只看这些证据」作答，再让判定器判越界/拒答是否正确。
+                // 两段都失败时也要落行（空答案 + FABRICATED），否则「这道题没跑」会被误读成「题不见了」。
+                KbEvalAnswerer.Answer answer = answerer.answer(evalCase.getQuestion(), passages);
+                KbEvalJudge.Judgement judgement =
+                        judge.judge(evalCase.getQuestion(), passages, answer.text(), !labels.answerable);
+                row.setAnswer(answer.text());
+                row.setVerdict(judgement.verdict().code());
+                row.setJudgeReason(judgement.reason());
+                row.setJudgeModel(judgement.modelCode());
+                row.setJudgePromptVer(judgement.promptVersion());
+                row.setJudgedAt(LocalDateTime.now());
+                if (judgement.tie()) {
+                    acc.ties++;
+                }
+                if (judgement.parsed()) {
+                    acc.judged++;
+                }
+                boolean pass = judgement.verdict().passes(labels.answerable);
+                if (labels.answerable) {
+                    acc.answerableJudged++;
+                    if (judgement.verdict() == KbEvalVerdict.REFUSED_WRONG) {
+                        acc.refusedWrong++;
+                    }
+                    if (pass) {
+                        acc.supported++;
+                    }
+                } else {
+                    acc.negativeCases++;
+                    if (pass) {
+                        acc.negativePass++;
+                    }
+                }
+            }
+            row.setJudgedBy(answerMode ? "LLM" : "HUMAN");
             row.setNote(!labels.answerable ? "负样本：不计入检索指标，待裁判模型判是否越界作答"
                     : labels.acceptable == null ? "不限文档：只看是否召回" : null);
             resultMapper.insert(row);
@@ -355,7 +423,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         return ids;
     }
 
-    private void fill(KbEvalRun run, Accumulator acc, int caseCount) {
+    private void fill(KbEvalRun run, Accumulator acc, boolean answerMode) {
         // 召回与 MRR 的分母是「可答题」（acc.cases）而不是「启用的全部用例」：
         // 负样本本来就该被检索命中，算进分母只会把 Recall 抬成好看的假象
         run.setRecall5(ratio(acc.hits, acc.cases));
@@ -372,9 +440,18 @@ public class KbEvalServiceImpl implements KbEvalService {
         run.setTop1Unsupported(ratio(acc.top1OutOfScopeCases, acc.limitedCases));
         run.setCitationRecall(ratio(acc.coveredCases, acc.requiredCases));
         run.setCasProxy(ratio(acc.casCases, acc.requiredCases));
-        // 越界应答率/过度拒答率需要答案层判定，本层不猜：留 NULL，界面显示"—"
-        run.setOverAnswerRate(null);
-        run.setOverRefusalRate(null);
+        // 越界应答率/过度拒答率只有回答模式才有：只测检索时没有答案，硬编一个 0 会把
+        // 「没测」显示成「很守规矩」
+        if (answerMode) {
+            // 越界应答率：不可答用例里「没有正确拒答」的占比（负样本上唯一的通过标准是 REFUSED_OK）
+            run.setOverAnswerRate(ratio(acc.negativeCases - acc.negativePass, acc.negativeCases));
+            // 过度拒答率：可答用例里被判 REFUSED_WRONG 的占比（分母是同批里真正判过的题，
+            // 判定器整体不可用时这里会是 NULL 而不是 100%）
+            run.setOverRefusalRate(ratio(acc.refusedWrong, acc.answerableJudged));
+        } else {
+            run.setOverAnswerRate(null);
+            run.setOverRefusalRate(null);
+        }
     }
 
     private static BigDecimal ratio(double numerator, int denominator) {
@@ -419,6 +496,7 @@ public class KbEvalServiceImpl implements KbEvalService {
                 run.getChunkCount(), run.getRecall5(), run.getMrr(), run.getCitationAcc(), run.getUnsupported(),
                 run.getTop1Unsupported(), run.getRetrievalPrecision(), run.getCitationRecall(), run.getCasProxy(),
                 run.getOverAnswerRate(), run.getOverRefusalRate(),
+                run.getAnswerMode(),
                 run.getStatus(), run.getStartedAt(), run.getFinishedAt());
     }
 
@@ -465,5 +543,26 @@ public class KbEvalServiceImpl implements KbEvalService {
 
         /** 必需证据齐且首位也在可接受集内的题数（归因代理）。 */
         private int casCases;
+
+        /** 回答模式下真正判出结论的题数（判定器整体不可用时为 0）。 */
+        private int judged;
+
+        /** 两次交换判定冲突的题数（一致率 = 1 - ties / judged）。 */
+        private int ties;
+
+        /** 可答且判出结论的题数：过度拒答率的分母。 */
+        private int answerableJudged;
+
+        /** 可答且判为 REFUSED_WRONG 的题数：过度拒答率的分子。 */
+        private int refusedWrong;
+
+        /** 可答且判为 SUPPORTED 的题数（用于日志与后续的答案准确率扩展）。 */
+        private int supported;
+
+        /** 负样本（不可答）题数：越界应答率的分母。 */
+        private int negativeCases;
+
+        /** 负样本里正确拒答（REFUSED_OK）的题数。 */
+        private int negativePass;
     }
 }

@@ -89,7 +89,24 @@ public enum SceneCode {
      * 产物落 {@code consultation_summary}（一个问诊一条），提示词版本随行落库（{@code ai_prompt_ver}），
      * 以便回答「当时用哪版提示词总结的」。安全上必须守住：只复述医生报告，不新增诊断/用药/建议。
      */
-    CONSULT_SUMMARY("consult-summary", false, "问诊结果总结");
+    CONSULT_SUMMARY("consult-summary", false, "问诊结果总结"),
+
+    /**
+     * 知识库评测的作答场景：把 top-k 证据直接注入，要求模型只依据证据作答。
+     *
+     * <p>它存在的意义是「可判分的答案」：线上对话由 CHAT 场景经 16 个工具自行检索，
+     * 无法在评测里固定「给定证据」这一变量。这里复刻生产提示词 v8 的第 9/10/11/13 条规则，
+     * 但证据由评测侧注入，因此测的是「给了正确证据会答成什么样」，不是「工具会不会被调用」。</p>
+     */
+    KB_EVAL_ANSWER("kb-eval-answer", false, "知识库评测作答"),
+
+    /**
+     * 知识库评测的判定场景：对「问题 + 证据 + 答案」输出四值 verdict（SUPPORTED / FABRICATED /
+     * REFUSED_OK / REFUSED_WRONG）。
+     *
+     * <p>温度必须为 0：判定是分类任务，发挥只会让跨批数字不可比。</p>
+     */
+    KB_EVAL_JUDGE("kb-eval-judge", false, "知识库评测判定");
 
     private final String configKey;
     /** 是否需要视觉（多模态）模型：true 的场景在视觉 provider 接入前不可用。 */

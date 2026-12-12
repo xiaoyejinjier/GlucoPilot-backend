@@ -589,6 +589,27 @@ ai:
       thinking: false
       json: true
 
+    # 知识库评测：作答。证据由评测侧直接注入 top-k，不经工具链，所以它是「作答策略的代理」，
+    # 不是线上逐字一致（线上 CHAT 走 16 个工具自行检索）。规则复刻 chat v8 的第 9/10/11/13 条。
+    # 温度 0：评测要的是可复现，不是文采。提示词禁花括号/方括号（ST 模板会当变量表达式）。
+    kb-eval-answer:
+      prompt: prompts/kb-eval-answer/system.md
+      version: v1
+      temperature: 0
+      # 答案正文限 300 字，800 给足中文标点余量
+      max-tokens: 800
+      thinking: false
+
+    # 知识库评测：判定。输出四值 verdict + 一句话理由，属于分类任务，温度必须 0。
+    # 与作答分开成两个场景，是为了能各自绑模型：判定可以用更便宜/更稳的模型，作答要用线上同款。
+    kb-eval-judge:
+      prompt: prompts/kb-eval-judge/system.md
+      version: v1
+      temperature: 0
+      # 一行 verdict + 不超过 120 字的 reason
+      max-tokens: 300
+      thinking: false
+
 
 glucopilot:
   mail:

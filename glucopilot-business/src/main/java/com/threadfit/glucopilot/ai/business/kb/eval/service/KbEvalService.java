@@ -38,17 +38,22 @@ public interface KbEvalService {
                    BigDecimal top1Unsupported,
                    BigDecimal retrievalPrecision, BigDecimal citationRecall, BigDecimal casProxy,
                    BigDecimal overAnswerRate, BigDecimal overRefusalRate,
+                   Integer answerMode,
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }
 
     /**
      * 单个用例的结果（详情页用）。
      *
-     * @param note 这一题的备注：负样本会写「不计入检索指标，待裁判模型判是否越界作答」，
-     *             不限文档的老用例会写「只看是否召回」，正常题为空
+     * @param verdict     判定结论；只测检索的批次为 {@code null}
+     * @param judgeReason 判定理由（模型原文，≤400 字）
+     * @param answer      生成的答案（回答模式才有；只测检索时为 {@code null}）
+     * @param note        这一题的备注：负样本会写「不计入检索指标，待裁判模型判是否越界作答」，
+     *                    不限文档的老用例会写「只看是否召回」，正常题为空
      */
     record CaseResultView(String caseCode, String question, String category, Integer difficulty,
-                          boolean hit, Integer hitRank, List<Long> topIds, String note) {
+                          boolean hit, Integer hitRank, List<Long> topIds,
+                          String verdict, String judgeReason, String answer, String note) {
     }
 
     /**
@@ -63,6 +68,15 @@ public interface KbEvalService {
      * @param topK 检索条数，夹到 [1, 5]——RRF 与重排的收益在 5 以内最明显，再多只是噪声
      */
     RunDetail run(Long operatorId, int topK);
+
+    /**
+     * 跑一轮评测（带作答模式）。
+     *
+     * @param topK 检索条数，夹到 [1, 5]
+     * @param mode {@code retrieval}=只测检索（默认）；{@code answer}=逐例生成答案并判定，
+     *             才会产出「越界应答率 / 过度拒答率」
+     */
+    RunDetail run(Long operatorId, int topK, String mode);
 
     List<RunView> recent(int limit);
 

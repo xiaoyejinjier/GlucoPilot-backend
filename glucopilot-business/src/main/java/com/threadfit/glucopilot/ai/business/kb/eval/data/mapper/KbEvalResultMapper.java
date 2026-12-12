@@ -17,7 +17,9 @@ import java.util.List;
      */
 public interface KbEvalResultMapper extends BaseMapper<KbEvalResult> {
 
-    @Select("SELECT id, run_id, case_id, hit, hit_rank, top_ids, answer, judged_by, score, note, gmt_create"
+    @Select("SELECT id, run_id, case_id, hit, hit_rank, top_ids, answer,"
+            + " verdict, judge_reason, judge_model, judge_prompt_ver, judged_at,"
+            + " judged_by, score, note, gmt_create"
             + " FROM kb_eval_result WHERE run_id = #{runId} ORDER BY case_id")
     List<KbEvalResult> selectByRun(long runId);
 }

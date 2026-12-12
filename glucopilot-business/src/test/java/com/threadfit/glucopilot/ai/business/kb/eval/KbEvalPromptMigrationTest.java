@@ -91,16 +91,16 @@ class KbEvalPromptMigrationTest {
     @Test
     @DisplayName("播种迁移只启用自己这一版，其余版本停用")
     void migrationEnablesOnlyItsOwnVersion() throws IOException {
-        // 两个场景各自独立发版：作答固定在 V146 的 v1，判定在 V147 升到 v2。
+        // 两个场景各自独立发版：作答固定在 V146 的 v1，判定在 V150 升到 v3（V147 是 v2）。
         // 所以不能拿「最新那个评测迁移」一把梭，必须按场景找它自己的播种文件。
         assertThat(enablingMigration("KB_EVAL_ANSWER"))
                 .as("作答场景应启用自己的版本并停用其余")
                 .contains("version_no = 1")
                 .contains("version_no <> 1");
         assertThat(enablingMigration("KB_EVAL_JUDGE"))
-                .as("判定场景应启用 v2 并停用其余")
-                .contains("version_no = 2")
-                .contains("version_no <> 2");
+                .as("判定场景应启用 v3 并停用其余")
+                .contains("version_no = 3")
+                .contains("version_no <> 3");
     }
 
     @Test

@@ -16,6 +16,7 @@ import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalJudge;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
 import com.threadfit.glucopilot.ai.business.kb.eval.support.KbEvalVerdict;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
+import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveResult;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.service.KbRetriever;
 import com.threadfit.glucopilot.ai.config.properties.AiKbProperties;
@@ -454,6 +455,24 @@ class KbEvalServiceImplTest {
     }
 
     @Test
+    @DisplayName("过度拒答：可答题被判 REFUSED_OK（说库里没有）也算拒答，不能只认 REFUSED_WRONG")
+    void answerModeCountsRefusedOkOnAnswerableAsOverRefusal() {
+        List<KbEvalCase> cases = List.of(
+                labelCase(1L, "A1", "[\"DM-M-01\"]", "[\"DM-M-01\"]", "ANSWERABLE", 1));
+        when(caseMapper.selectEnabled()).thenReturn(cases);
+        stubDocs(doc(11L, "DM-M-01"));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        when(answerer.answer(any(), any())).thenReturn(answer("知识库中没有收录相关信息"));
+        when(judge.judge(any(), any(), any(), anyBoolean())).thenReturn(judgement(KbEvalVerdict.REFUSED_OK));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5, "answer");
+
+        // 实测触发：Q-U-09「忘记吃二甲双胍怎么补」被判 REFUSED_OK，旧口径下过度拒答率是 0
+        assertThat(detail.run().overRefusalRate()).isEqualByComparingTo(BigDecimal.valueOf(1.0000));
+    }
+
+    @Test
     @DisplayName("检索模式：不调作答与判定，越界应答率/过度拒答率留空而不是 0")
     void retrievalModeKeepsAnswerMetricsNull() {
         List<KbEvalCase> cases = List.of(labelCase(1L, "A1", null, "[\"DM-M-01\"]", "ANSWERABLE", 1));
@@ -516,6 +535,39 @@ class KbEvalServiceImplTest {
         when(caseMapper.selectBatchIds(any())).thenReturn(List.of());
     }
 
+    @Test
+    @DisplayName("用例标了 DOCTOR 就按医生侧检索：否则医生侧文档永远召不回，这批题会「全错」而不是「检索坏了」")
+    void doctorCaseRetrievesWithDoctorAudience() {
+        KbEvalCase doctorCase = evalCase(1L, "QD1", "[\"DM-D-01\"]");
+        doctorCase.setAudience("DOCTOR");
+        when(caseMapper.selectEnabled()).thenReturn(List.of(doctorCase));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-D-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        service().run(7L, 3);
+
+        ArgumentCaptor<KbRetrieveQuery> query = ArgumentCaptor.forClass(KbRetrieveQuery.class);
+        verify(retriever).retrieve(query.capture());
+        assertThat(query.getValue().audience()).isEqualTo(KbRetrieveQuery.Audience.DOCTOR);
+    }
+
+    @Test
+    @DisplayName("没标受众的用例一律按用户侧检索：写错方向只能是分数偏低，不能把医生文档捞给患者")
+    void blankAudienceFallsBackToUser() {
+        KbEvalCase plain = evalCase(1L, "QP1", "[\"DM-M-01\"]");
+        plain.setAudience(null);
+        when(caseMapper.selectEnabled()).thenReturn(List.of(plain));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)));
+        captureRun();
+
+        service().run(7L, 3);
+
+        ArgumentCaptor<KbRetrieveQuery> query = ArgumentCaptor.forClass(KbRetrieveQuery.class);
+        verify(retriever).retrieve(query.capture());
+        assertThat(query.getValue().audience()).isEqualTo(KbRetrieveQuery.Audience.USER);
+    }
     private KbEvalRun inserted;
 
     private KbEvalCase evalCase(Long id, String code, String allowed) {

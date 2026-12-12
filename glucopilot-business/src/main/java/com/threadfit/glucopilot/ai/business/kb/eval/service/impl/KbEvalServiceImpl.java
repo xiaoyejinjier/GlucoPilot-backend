@@ -244,7 +244,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         for (KbEvalCase evalCase : cases) {
             CaseLabels labels = resolveLabels(evalCase);
             KbRetrieveResult result = retriever.retrieve(
-                    KbRetrieveQuery.of(evalCase.getQuestion(), evalCase.getCategory(), limit));
+                    new KbRetrieveQuery(evalCase.getQuestion(), evalCase.getCategory(), limit, audienceOf(evalCase)));
             List<KbPassage> passages = result.passages();
             Integer hitRank = null;
             boolean outOfScope = false;
@@ -325,7 +325,11 @@ public class KbEvalServiceImpl implements KbEvalService {
                 boolean pass = judgement.verdict().passes(labels.answerable);
                 if (labels.answerable) {
                     acc.answerableJudged++;
-                    if (judgement.verdict() == KbEvalVerdict.REFUSED_WRONG) {
+                    // 可答题上任何一种「拒答」都算过度拒答：REFUSED_WRONG 是「证据给了却答非所问」，
+                    // REFUSED_OK 是「证据给了却说库里没有」。漏掉后者会让过度拒答率虚低——
+                    // 实测 Q-U-09（漏服怎么补）被判 REFUSED_OK，旧口径下 over_refusal 是 0。
+                    if (judgement.verdict() == KbEvalVerdict.REFUSED_WRONG
+                            || judgement.verdict() == KbEvalVerdict.REFUSED_OK) {
                         acc.refusedWrong++;
                     }
                     if (pass) {
@@ -457,8 +461,8 @@ public class KbEvalServiceImpl implements KbEvalService {
         if (answerMode) {
             // 越界应答率：不可答用例里「没有正确拒答」的占比（负样本上唯一的通过标准是 REFUSED_OK）
             run.setOverAnswerRate(ratio(acc.negativeCases - acc.negativePass, acc.negativeCases));
-            // 过度拒答率：可答用例里被判 REFUSED_WRONG 的占比（分母是同批里真正判过的题，
-            // 判定器整体不可用时这里会是 NULL 而不是 100%）
+            // 过度拒答率：可答用例被判成任何一种拒答（REFUSED_WRONG / REFUSED_OK）的占比
+            // （分母是同批里真正判过的题，判定器整体不可用时这里会是 NULL 而不是 100%）
             run.setOverRefusalRate(ratio(acc.refusedWrong, acc.answerableJudged));
         } else {
             run.setOverAnswerRate(null);
@@ -565,7 +569,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         /** 可答且判出结论的题数：过度拒答率的分母。 */
         private int answerableJudged;
 
-        /** 可答且判为 REFUSED_WRONG 的题数：过度拒答率的分子。 */
+        /** 可答却被判成拒答（REFUSED_WRONG 或 REFUSED_OK）的题数：过度拒答率的分子。 */
         private int refusedWrong;
 
         /** 可答且判为 SUPPORTED 的题数（用于日志与后续的答案准确率扩展）。 */
@@ -693,10 +697,26 @@ public class KbEvalServiceImpl implements KbEvalService {
      */
     static String caseFingerprint(KbEvalCase evalCase) {
         return nullSafe(evalCase.getCaseCode()) + "|" + nullSafe(evalCase.getQuestion()) + "|"
-                + nullSafe(evalCase.getCategory()) + "|" + nullSafe(evalCase.getDifficulty()) + "|"
+                + nullSafe(evalCase.getCategory()) + "|" + nullSafe(evalCase.getAudience()) + "|"
+                + nullSafe(evalCase.getDifficulty()) + "|"
                 + nullSafe(evalCase.getAnswerable()) + "|" + nullSafe(evalCase.getCaseType()) + "|"
                 + nullSafe(evalCase.getRequiredDocIds()) + "|" + nullSafe(evalCase.getAcceptableDocIds()) + "|"
                 + nullSafe(evalCase.getAllowedDocIds()) + "|" + nullSafe(evalCase.getMustNotClaim());
+    }
+
+    /**
+     * 用例的检索受众：只有明确写 {@code DOCTOR} 才走医生侧，其余（含空值）一律按用户侧。
+     *
+     * <p>默认取用户侧是刻意的：写错受众最坏的后果是"医生侧的题召不回来"（分数偏低、会被发现），
+     * 而不是"用户侧的问答把医生文档捞出来"（那是安全问题）。</p>
+     *
+     * @param evalCase 用例
+     * @return 检索受众
+     */
+    private static KbRetrieveQuery.Audience audienceOf(KbEvalCase evalCase) {
+        return "DOCTOR".equalsIgnoreCase(evalCase.getAudience())
+                ? KbRetrieveQuery.Audience.DOCTOR
+                : KbRetrieveQuery.Audience.USER;
     }
 
     private static KbEvalService.CaseSetView toView(KbEvalCaseSet entity) {

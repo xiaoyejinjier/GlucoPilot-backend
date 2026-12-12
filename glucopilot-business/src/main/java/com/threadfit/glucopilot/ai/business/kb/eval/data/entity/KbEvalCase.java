@@ -31,6 +31,15 @@ public class KbEvalCase {
     /** MEDICAL / PRODUCT。 */
     private String category;
 
+    /**
+     * 该题按哪个受众检索：{@code USER}（用户侧，只看 USER/BOTH 文档）或 {@code DOCTOR}（医生侧，只看 DOCTOR/BOTH）。
+     *
+     * <p>为什么必须逐题记：语料的受众就是检索的硬过滤条件。同一批题里既有面向患者的问答，
+     * 也有只在医生侧文档里有答案的题（剂量调整、筛查阈值）；统一按 USER 检索会让后者永远召不回，
+     * 表现为"这些题全错"，而不是"检索坏了"。规则见 {@code V149__kb_eval_case_audience.sql}。</p>
+     */
+    private String audience;
+
     private String question;
 
     /**

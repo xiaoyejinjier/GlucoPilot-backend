@@ -112,6 +112,26 @@ public class KbEvalRun {
     private BigDecimal overRefusalRate;
 
     /**
+     * 块级召回@topK：有块级标注的可答题里，topK 命中任一 grade≥1 块的占比。
+     *
+     * <p>这是"文档进了但关键段没进"的直接度量。分母只算<b>有标注</b>的题：
+     * 没标注的题不知道哪些块算对，混进分母只会稀释数字。
+     */
+    private BigDecimal chunkRecall5;
+
+    /** 块级 nDCG@topK 平均值（gain=2^grade−1，折扣 log2(i+2)）；分母同 {@link #labeledCases}。 */
+    private BigDecimal ndcg5;
+
+    /** 块级精确率：topK 里 grade≥1 块的平均占比。 */
+    private BigDecimal chunkPrecision;
+
+    /** 本轮有块级标注的可答题数（块级三指标的分母）。 */
+    private Integer labeledCases;
+
+    /** 本轮用到的块级标注集版本（取已标注用例的最大 {@code chunkLabelVersion}），用于解释两轮之间"标注改过没有"。 */
+    private Integer chunkLabelVersion;
+
+    /**
      * 作答模式：0=只测检索（不调模型，历史批次的默认值），1=回答模式（逐例生成答案并判定）。
      *
      * <p>必须随批次留档：同一套用例，两种模式的数字不可横向比较（回答模式的成本、耗时、

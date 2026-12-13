@@ -1,19 +1,26 @@
 package com.threadfit.glucopilot.ai.business.kb.eval.service.impl;
 
 import com.threadfit.glucopilot.ai.business.kb.data.entity.KbDoc;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbChunk;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbChunkMapper;
 import com.threadfit.glucopilot.ai.business.kb.data.mapper.KbDocMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCase;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCaseChunk;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCaseSet;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalResult;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseChunkMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseSetMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.po.KbEvalCategoryStat;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.po.KbEvalCorpusStat;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.po.KbEvalTypeStat;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalAnswerer;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalJudge;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalService;
+import com.threadfit.glucopilot.ai.business.kb.eval.support.KbEvalNdCg;
 import com.threadfit.glucopilot.ai.business.kb.eval.support.KbEvalVerdict;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbPassage;
 import com.threadfit.glucopilot.ai.business.kb.retrieve.dto.KbRetrieveQuery;
@@ -38,6 +45,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -95,6 +103,12 @@ public class KbEvalServiceImpl implements KbEvalService {
 
     private static final DateTimeFormatter RUN_CODE = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm");
 
+    /** 标注候选的正文预览长度：够判断"这块讲的是不是漏服处理"，又不至于刷屏。 */
+    private static final int PREVIEW_MAX_CHARS = 240;
+
+    /** 标注备注上限（与 {@code kb_eval_case_chunk.note} 列宽一致）。 */
+    private static final int NOTE_MAX_CHARS = 200;
+
     private final KbEvalCaseMapper caseMapper;
 
     private final KbEvalCaseSetMapper caseSetMapper;
@@ -106,6 +120,9 @@ public class KbEvalServiceImpl implements KbEvalService {
     private final KbDocMapper docMapper;
 
     private final KbChunkMapper chunkMapper;
+
+    /** 块级标注：一轮只读一次（按 caseIds 批量取），逐题在内存里比对 topK 的 chunkId。 */
+    private final KbEvalCaseChunkMapper chunkLabelMapper;
 
     private final KbRetriever retriever;
 
@@ -122,6 +139,18 @@ public class KbEvalServiceImpl implements KbEvalService {
 
     /** 只测检索（默认）：不花模型钱，数字可与历史批次比较。 */
     private static final String MODE_RETRIEVAL = "retrieval";
+
+    /** 每个类别的启用用例数下限：低于它，该类别的指标基本是噪声。 */
+    private static final int MIN_CASES_PER_CATEGORY = 20;
+
+    /** 每个类别的难题（难度 3）条数下限。 */
+    private static final int MIN_DIFFICULTY3_PER_CATEGORY = 3;
+
+    /** 每个类别负样本条数下限：没有负样本，「不越界」就无法被测出来。 */
+    private static final int MIN_NEGATIVES_PER_CATEGORY = 5;
+
+    /** 难题占比下限（百分数）：题数够但全是简单题，指标会虚高。 */
+    private static final BigDecimal MIN_DIFFICULTY3_RATIO = BigDecimal.valueOf(10);
 
     @Override
     /**
@@ -234,13 +263,18 @@ public class KbEvalServiceImpl implements KbEvalService {
                     row.getVerdict(),
                     row.getJudgeReason(),
                     row.getAnswer(),
-                    row.getNote()));
+                    row.getNote(),
+                    row.getChunkHit(),
+                    row.getChunkPrecision(),
+                    row.getNdcg5(),
+                    row.getChunkLabels()));
         }
         return new RunDetail(toView(run), results);
     }
 
     private Accumulator evaluate(KbEvalRun run, List<KbEvalCase> cases, int limit, boolean answerMode) {
         Accumulator acc = new Accumulator();
+        Map<Long, List<KbEvalCaseChunk>> labelsByCase = loadChunkLabels(cases);
         for (KbEvalCase evalCase : cases) {
             CaseLabels labels = resolveLabels(evalCase);
             KbRetrieveResult result = retriever.retrieve(
@@ -270,6 +304,22 @@ public class KbEvalServiceImpl implements KbEvalService {
             }
             if (top1OutOfScope) {
                 acc.top1OutOfScopeCases++;
+            }
+            // 块级指标：只对"可答 + 有块级标注"的题计分母。没标注的题不知道哪些块算对，
+            // 混进分母只会把 chunk_recall 稀释成一个没有意义的中间值
+            ChunkScore chunkScore = scoreChunks(labelsByCase.get(evalCase.getId()), passages, limit);
+            if (labels.answerable && chunkScore.labeled()) {
+                acc.labeledCases++;
+                acc.ndcgSum += chunkScore.ndcg();
+                if (chunkScore.hit()) {
+                    acc.chunkHits++;
+                }
+                if (chunkScore.precision() != null) {
+                    acc.chunkPrecisionSum += chunkScore.precision();
+                    acc.chunkPrecisionCases++;
+                }
+                acc.chunkLabelVersionMax = Math.max(acc.chunkLabelVersionMax,
+                        evalCase.getChunkLabelVersion() == null ? 0 : evalCase.getChunkLabelVersion());
             }
             // 负样本（answerable=0）不进任何检索类分母：它的判据是"该不该拒答"，
             // 不是"召回到了什么"——否则一个必被召回的题会永远算命中，把 Recall 抬成假象。
@@ -304,6 +354,11 @@ public class KbEvalServiceImpl implements KbEvalService {
             row.setHit(labels.answerable && hitRank != null ? 1 : 0);
             row.setHitRank(labels.answerable ? hitRank : null);
             row.setTopIds(jsonUtils.toJson(passages.stream().map(KbPassage::chunkId).toList()));
+            row.setChunkHit(chunkScore.labeled() ? (chunkScore.hit() ? 1 : 0) : null);
+            row.setChunkLabels(chunkScore.labeled() ? chunkScore.labelCount() : null);
+            row.setChunkPrecision(chunkScore.precision() == null ? null
+                    : BigDecimal.valueOf(chunkScore.precision()).setScale(3, RoundingMode.HALF_UP));
+            row.setNdcg5(chunkScore.labeled() ? BigDecimal.valueOf(chunkScore.ndcg()).setScale(4, RoundingMode.HALF_UP) : null);
             if (answerMode) {
                 // 回答模式：先让模型「只看这些证据」作答，再让判定器判越界/拒答是否正确。
                 // 两段都失败时也要落行（空答案 + FABRICATED），否则「这道题没跑」会被误读成「题不见了」。
@@ -439,8 +494,7 @@ public class KbEvalServiceImpl implements KbEvalService {
         return ids;
     }
 
-    private void fill(KbEvalRun run, Accumulator acc, boolean answerMode) {
-        // 召回与 MRR 的分母是「可答题」（acc.cases）而不是「启用的全部用例」：
+    private void fill(KbEvalRun run, Accumulator acc, boolean answerMode) {        // 召回与 MRR 的分母是「可答题」（acc.cases）而不是「启用的全部用例」：
         // 负样本本来就该被检索命中，算进分母只会把 Recall 抬成好看的假象
         run.setRecall5(ratio(acc.hits, acc.cases));
         run.setMrr(ratio(acc.mrrSum, acc.cases));
@@ -468,6 +522,13 @@ public class KbEvalServiceImpl implements KbEvalService {
             run.setOverAnswerRate(null);
             run.setOverRefusalRate(null);
         }
+        // 块级三指标：分母只算有标注的可答题。没有任何标注时写 NULL 而不是 0——
+        // "没标"和"标了全错"是两件事，混成一个 0 会让人以为检索崩了
+        run.setLabeledCases(acc.labeledCases);
+        run.setChunkRecall5(ratio(acc.chunkHits, acc.labeledCases));
+        run.setNdcg5(ratio(acc.ndcgSum, acc.labeledCases));
+        run.setChunkPrecision(ratio(acc.chunkPrecisionSum, acc.chunkPrecisionCases));
+        run.setChunkLabelVersion(acc.labeledCases == 0 ? null : acc.chunkLabelVersionMax);
     }
 
     private static BigDecimal ratio(double numerator, int denominator) {
@@ -506,6 +567,301 @@ public class KbEvalServiceImpl implements KbEvalService {
         }
     }
 
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param caseCode 用例编码
+     */
+    public ChunkLabelView chunkLabelView(String caseCode) {
+        KbEvalCase evalCase = requireCase(caseCode);
+        CaseLabels ranges = resolveLabels(evalCase);
+        Set<Long> candidateDocs = new HashSet<>();
+        if (ranges.required != null) {
+            candidateDocs.addAll(ranges.required);
+        }
+        if (ranges.acceptable != null) {
+            candidateDocs.addAll(ranges.acceptable);
+        }
+        // 现跑一次检索：界面上要能把"检索实际选中了哪几块"和"人标了哪几块"并排看，
+        // 只看标注根本判断不了"是标注错还是排序差"
+        KbRetrieveResult probe = retriever.retrieve(new KbRetrieveQuery(evalCase.getQuestion(),
+                evalCase.getCategory(), MAX_TOP_K, audienceOf(evalCase)));
+        List<KbPassage> passages = probe.passages();
+        List<Long> topIds = passages.stream().map(KbPassage::chunkId).toList();
+        if (candidateDocs.isEmpty()) {
+            // 不限文档的题：候选退回"这次召回到的文档"，否则要把全库两百多个块摊在界面上
+            passages.forEach(passage -> candidateDocs.add(passage.docId()));
+        }
+        Map<Long, String> docCodes = new HashMap<>();
+        if (!candidateDocs.isEmpty()) {
+            for (KbDoc doc : docMapper.selectBatchIds(candidateDocs)) {
+                docCodes.put(doc.getId(), doc.getDocCode());
+            }
+        }
+        Map<Long, KbEvalCaseChunk> labeled = new HashMap<>();
+        for (KbEvalCaseChunk label : chunkLabelMapper.selectByCaseId(evalCase.getId())) {
+            labeled.put(label.getChunkId(), label);
+        }
+        Set<Long> retrieved = new HashSet<>(topIds);
+        List<ChunkCandidateView> candidates = new ArrayList<>();
+        if (!candidateDocs.isEmpty()) {
+            for (KbChunk chunk : chunkMapper.selectReadyByDocIds(candidateDocs)) {
+                KbEvalCaseChunk label = labeled.get(chunk.getId());
+                candidates.add(new ChunkCandidateView(chunk.getId(), chunk.getDocId(),
+                        docCodes.get(chunk.getDocId()), chunk.getChunkIndex(), chunk.getHeadingPath(),
+                        preview(chunk.getContent()),
+                        label == null ? null : label.getGrade(),
+                        label == null ? null : label.getNote(),
+                        retrieved.contains(chunk.getId())));
+            }
+        }
+        return new ChunkLabelView(evalCase.getCaseCode(), evalCase.getQuestion(), evalCase.getAudience(),
+                evalCase.getExpectedPoints(), codesOf(ranges.required, docCodes), codesOf(ranges.acceptable, docCodes),
+                candidates, topIds, evalCase.getChunkLabelVersion() == null ? 0 : evalCase.getChunkLabelVersion());
+    }
+
+    @Override
+    /**
+     * {@inheritDoc}
+     * @param operatorId 操作人（RuoYi {@code user_id}）
+     * @param caseCode 用例编码
+     * @param labels 新的整题标注；{@code null}/空表示清空
+     */
+    public int saveChunkLabels(Long operatorId, String caseCode, List<ChunkLabelInput> labels) {
+        KbEvalCase evalCase = requireCase(caseCode);
+        CaseLabels ranges = resolveLabels(evalCase);
+        Set<Long> allowedDocs = new HashSet<>();
+        if (ranges.required != null) {
+            allowedDocs.addAll(ranges.required);
+        }
+        if (ranges.acceptable != null) {
+            allowedDocs.addAll(ranges.acceptable);
+        }
+        Map<Long, Integer> grades = new LinkedHashMap<>();
+        Map<Long, String> notes = new HashMap<>();
+        if (labels != null) {
+            for (ChunkLabelInput input : labels) {
+                if (input == null || input.chunkId() == null) {
+                    continue;
+                }
+                Integer grade = input.grade();
+                // 只允许 2/1 两档：0 不应该入表（没标就是没有行），保留 0 会让"清空"有两种写法
+                if (grade == null || grade < 1 || grade > 2) {
+                    throw new BizException(BAD_REQUEST, "标注档位只能是 2（必需）或 1（可替代）");
+                }
+                if (grades.put(input.chunkId(), grade) != null) {
+                    throw new BizException(BAD_REQUEST, "同一块被标了两次：" + input.chunkId());
+                }
+                notes.put(input.chunkId(), trimNote(input.note()));
+            }
+        }
+        Map<Long, KbChunk> chunks = new HashMap<>();
+        if (!grades.isEmpty()) {
+            for (KbChunk chunk : chunkMapper.selectBatchIds(grades.keySet())) {
+                chunks.put(chunk.getId(), chunk);
+            }
+            List<Long> missing = grades.keySet().stream().filter(id -> !chunks.containsKey(id)).toList();
+            if (!missing.isEmpty()) {
+                throw new BizException(BAD_REQUEST, "块不存在（可能已重新切块）：" + missing);
+            }
+            if (!allowedDocs.isEmpty()) {
+                for (KbChunk chunk : chunks.values()) {
+                    if (!allowedDocs.contains(chunk.getDocId())) {
+                        // 越界标注会让 chunk_recall 永远为 0（检索不可能召回"不该引用的文档"里的块）
+                        throw new BizException(BAD_REQUEST,
+                                "块 " + chunk.getId() + " 不属于这道题的必需/可接受文档");
+                    }
+                }
+            }
+        }
+        chunkLabelMapper.deleteByCaseId(evalCase.getId());
+        LocalDateTime now = LocalDateTime.now();
+        for (Map.Entry<Long, Integer> entry : grades.entrySet()) {
+            KbChunk chunk = chunks.get(entry.getKey());
+            KbEvalCaseChunk row = new KbEvalCaseChunk();
+            row.setCaseId(evalCase.getId());
+            row.setChunkId(chunk.getId());
+            row.setDocId(chunk.getDocId());
+            row.setDocVersion(chunk.getDocVersion());
+            row.setChunkIndex(chunk.getChunkIndex());
+            row.setGrade(entry.getValue());
+            row.setNote(notes.get(entry.getKey()));
+            row.setLabeledBy(operatorId);
+            row.setLabeledAt(now);
+            chunkLabelMapper.insert(row);
+        }
+        // 标注变了就 bump 版本：下一次跑批会被题库闸门拦下，逼着"登记一次"，两轮才有可比性
+        caseMapper.bumpChunkLabelVersion(evalCase.getId());
+        log.info("块级标注已保存 case={} 块数={} 操作人={}", caseCode, grades.size(), operatorId);
+        return grades.size();
+    }
+
+    @Override
+    public LabelProgressView labelProgress() {
+        List<KbEvalCase> cases = caseMapper.selectEnabled();
+        int answerable = 0;
+        for (KbEvalCase evalCase : cases) {
+            if (resolveLabels(evalCase).answerable) {
+                answerable++;
+            }
+        }
+        Map<String, Object> progress = chunkLabelMapper.selectProgress();
+        int labels = progress == null ? 0 : intOf(progress.get("labels"));
+        int labeledCases = progress == null ? 0 : intOf(progress.get("cases"));
+        return new LabelProgressView(answerable, labeledCases, labels, chunkLabelMapper.countStale());
+    }
+
+    @Override
+    public CoverageView coverage() {
+        List<CategoryCoverage> categories = new ArrayList<>();
+        List<String> gaps = new ArrayList<>();
+        int totalAll = 0;
+        int negativesAll = 0;
+        int[] difficultyAll = new int[4];
+        for (KbEvalCategoryStat row : caseMapper.selectCategoryStats()) {
+            String category = row.getCategory() == null ? "UNKNOWN" : row.getCategory();
+            int total = intOf(row.getTotal());
+            int difficult1 = intOf(row.getDifficult1());
+            int difficult2 = intOf(row.getDifficult2());
+            int difficult3 = intOf(row.getDifficult3());
+            int negatives = intOf(row.getNegatives());
+            List<String> categoryGaps = new ArrayList<>();
+            if (total < MIN_CASES_PER_CATEGORY) {
+                categoryGaps.add(category + " 只有 " + total + " 条用例，低于下限 " + MIN_CASES_PER_CATEGORY);
+            }
+            if (difficult3 < MIN_DIFFICULTY3_PER_CATEGORY) {
+                categoryGaps.add(category + " 的难题（难度 3）只有 " + difficult3 + " 条，低于下限 "
+                        + MIN_DIFFICULTY3_PER_CATEGORY);
+            } else if (percent(difficult3, total).compareTo(MIN_DIFFICULTY3_RATIO) < 0) {
+                // 条数够了但占比太低：说明这个类别的题整体偏简单，指标会显得很好看
+                categoryGaps.add(category + " 的难题占比 " + percent(difficult3, total).toPlainString()
+                        + "%，低于 " + MIN_DIFFICULTY3_RATIO.toPlainString() + "%");
+            }
+            if (negatives < MIN_NEGATIVES_PER_CATEGORY) {
+                categoryGaps.add(category + " 的负样本只有 " + negatives + " 条，低于下限 "
+                        + MIN_NEGATIVES_PER_CATEGORY);
+            }
+            categories.add(new CategoryCoverage(category, total, difficult1, difficult2, difficult3,
+                    negatives, categoryGaps.isEmpty(), categoryGaps));
+            gaps.addAll(categoryGaps);
+            totalAll += total;
+            negativesAll += negatives;
+            difficultyAll[1] += difficult1;
+            difficultyAll[2] += difficult2;
+            difficultyAll[3] += difficult3;
+        }
+        if (categories.isEmpty()) {
+            gaps.add("kb_eval_case 里没有启用的用例");
+        }
+
+        List<TypeCoverage> types = new ArrayList<>();
+        for (KbEvalTypeStat row : caseMapper.selectTypeStats()) {
+            types.add(new TypeCoverage(row.getCaseType(), intOf(row.getAnswerable()), intOf(row.getTotal())));
+        }
+
+        List<DifficultyCoverage> difficulty = new ArrayList<>();
+        for (int level = 1; level <= 3; level++) {
+            difficulty.add(new DifficultyCoverage(level, difficultyAll[level],
+                    percent(difficultyAll[level], totalAll).toPlainString() + "%"));
+        }
+
+        List<CorpusCoverage> corpus = new ArrayList<>();
+        for (KbEvalCorpusStat row : docMapper.selectCorpusStats()) {
+            corpus.add(new CorpusCoverage(row.getAudience(), row.getCategory(), intOf(row.getDocs()),
+                    intOf(row.getChunks())));
+        }
+
+        LabelProgressView progress = labelProgress();
+        return new CoverageView(categories, types, difficulty, corpus, totalAll - negativesAll, negativesAll,
+                progress.labeledCases(), gaps.isEmpty(), gaps);
+    }
+
+    /**
+     * 百分比，保留一位小数。
+     *
+     * @param numerator 分子
+     * @param total     分母；{@code <= 0} 时返回 0，避免除零
+     * @return 百分数（如 {@code 44.8}）
+     */
+    private static BigDecimal percent(int numerator, int total) {
+        if (total <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return BigDecimal.valueOf(numerator).multiply(HUNDRED)
+                .divide(BigDecimal.valueOf(total), 1, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 按编码取用例，不存在就抛 {@code NOT_FOUND}。
+     *
+     * @param caseCode 用例编码
+     * @return 用例
+     */
+    private KbEvalCase requireCase(String caseCode) {
+        KbEvalCase evalCase = caseCode == null ? null : caseMapper.selectByCode(caseCode.trim());
+        if (evalCase == null) {
+            throw new BizException(NOT_FOUND, "评测用例不存在：" + caseCode);
+        }
+        return evalCase;
+    }
+
+    /**
+     * 标注候选的正文预览：压掉换行与多余空白，截 240 字。
+     *
+     * <p>够判断"这一块讲的是不是漏服处理"，又不至于让界面一次吐出几千字。
+     *
+     * @param content 块正文
+     * @return 预览文本
+     */
+    private static String preview(String content) {
+        if (content == null) {
+            return "";
+        }
+        String flat = content.replaceAll("\\s+", " ").trim();
+        return flat.length() <= PREVIEW_MAX_CHARS ? flat : flat.substring(0, PREVIEW_MAX_CHARS) + "…";
+    }
+
+    /**
+     * 备注裁剪：留空就存 {@code null}，超长截到 200 字（与列宽一致）。
+     *
+     * @param note 原始备注
+     * @return 落库值
+     */
+    private static String trimNote(String note) {
+        if (note == null) {
+            return null;
+        }
+        String trimmed = note.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed.length() <= NOTE_MAX_CHARS ? trimmed : trimmed.substring(0, NOTE_MAX_CHARS);
+    }
+
+    /**
+     * 文档 ID 集合 → 文档编码列表（按编码排序，便于人读）。
+     *
+     * @param ids      文档 ID 集合；{@code null} 表示"没配置"
+     * @param docCodes id → 编码
+     * @return 编码列表；没配置返回空列表
+     */
+    private static List<String> codesOf(Set<Long> ids, Map<Long, String> docCodes) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return ids.stream().map(docCodes::get).filter(Objects::nonNull).sorted().toList();
+    }
+
+    /**
+     * 把 Mapper 返回的计数转 int（MySQL 的 COUNT 会以 Long 返回，H2 可能是 Integer）。
+     *
+     * @param value 计数原值
+     * @return int 值；无法识别返回 0
+     */
+    private static int intOf(Object value) {
+        return value instanceof Number number ? number.intValue() : 0;
+    }
+
     private static RunView toView(KbEvalRun run) {
         return new RunView(run.getId(), run.getRunCode(), run.getEmbedModel(), run.getTopK(),
                 run.getRerankEnabled(), run.getRerankCandidates(), run.getCaseCount(),
@@ -513,6 +869,8 @@ public class KbEvalServiceImpl implements KbEvalService {
                 run.getTop1Unsupported(), run.getRetrievalPrecision(), run.getCitationRecall(), run.getCasProxy(),
                 run.getOverAnswerRate(), run.getOverRefusalRate(),
                 run.getAnswerMode(),
+                run.getChunkRecall5(), run.getNdcg5(), run.getChunkPrecision(),
+                run.getLabeledCases(), run.getChunkLabelVersion(),
                 run.getStatus(), run.getStartedAt(), run.getFinishedAt());
     }
 
@@ -580,6 +938,92 @@ public class KbEvalServiceImpl implements KbEvalService {
 
         /** 负样本里正确拒答（REFUSED_OK）的题数。 */
         private int negativePass;
+
+        /** 有块级标注的可答题数：块级三指标的分母。 */
+        private int labeledCases;
+
+        /** 块级命中（topK 里至少一个 grade≥1 的块）的题数。 */
+        private int chunkHits;
+
+        /** 逐题 nDCG 之和（分母同 {@link #labeledCases}）。 */
+        private double ndcgSum;
+
+        /** 逐题块级精确率之和（只在召回了片段时累加）。 */
+        private double chunkPrecisionSum;
+
+        /** 参与精确率平均的题数（topK 为空时不计，避免把 0/0 当 0）。 */
+        private int chunkPrecisionCases;
+
+        /** 已标注用例的最大标注版本：写进批次，便于判断"标注改过没有"。 */
+        private int chunkLabelVersionMax;
+    }
+
+    /**
+     * 一道题的块级得分。
+     *
+     * @param labeled    是否有块级标注（没有则其余字段无意义）
+     * @param hit        前 topK 里是否有 grade≥1 的块
+     * @param ndcg       nDCG@k（见 {@code KbEvalNdCg}）
+     * @param precision  topK 里 grade≥1 的比例；召回为空时为 {@code null}
+     * @param labelCount 标注块数（写入结果行，便于在详情页区分"没标"与"标了没命中"）
+     */
+    private record ChunkScore(boolean labeled, boolean hit, double ndcg, Double precision, int labelCount) {
+
+        private static final ChunkScore NONE = new ChunkScore(false, false, 0, null, 0);
+    }
+
+    /**
+     * 计算一条用例的块级得分。
+     *
+     * @param labels   该题的标注；{@code null}/空表示没标
+     * @param passages 本轮召回的片段（按名次）
+     * @param limit    该轮 topK（nDCG 的截断位）
+     * @return 块级得分
+     */
+    private static ChunkScore scoreChunks(List<KbEvalCaseChunk> labels, List<KbPassage> passages, int limit) {
+        if (labels == null || labels.isEmpty()) {
+            return ChunkScore.NONE;
+        }
+        Map<Long, Integer> gradeByChunk = new HashMap<>();
+        for (KbEvalCaseChunk label : labels) {
+            int grade = label.getGrade() == null ? 0 : label.getGrade();
+            // 同一块被标两次时取高档：标注是"最少要求"，宽的那条更接近真实意图
+            gradeByChunk.merge(label.getChunkId(), grade, Math::max);
+        }
+        List<Integer> rankGrades = new ArrayList<>(passages.size());
+        int gradedHits = 0;
+        for (KbPassage passage : passages) {
+            Integer grade = gradeByChunk.get(passage.chunkId());
+            rankGrades.add(grade == null ? 0 : grade);
+            if (grade != null && grade > 0) {
+                gradedHits++;
+            }
+        }
+        double ndcg = KbEvalNdCg.ndcg(rankGrades, gradeByChunk.values(), limit);
+        Double precision = passages.isEmpty() ? null : (double) gradedHits / passages.size();
+        return new ChunkScore(true, gradedHits > 0, ndcg, precision, gradeByChunk.size());
+    }
+
+    /**
+     * 一次取回整批用例的块级标注（避免一题一次查询）。
+     *
+     * @param cases 本轮用例
+     * @return caseId → 标注列表；没有标注的用例不在 map 里
+     */
+    private Map<Long, List<KbEvalCaseChunk>> loadChunkLabels(List<KbEvalCase> cases) {
+        if (cases.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = cases.stream().map(KbEvalCase::getId).toList();
+        List<KbEvalCaseChunk> rows = chunkLabelMapper.selectByCaseIds(ids);
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, List<KbEvalCaseChunk>> byCase = new HashMap<>();
+        for (KbEvalCaseChunk row : rows) {
+            byCase.computeIfAbsent(row.getCaseId(), key -> new ArrayList<>()).add(row);
+        }
+        return byCase;
     }
 
     /**
@@ -701,7 +1145,8 @@ public class KbEvalServiceImpl implements KbEvalService {
                 + nullSafe(evalCase.getDifficulty()) + "|"
                 + nullSafe(evalCase.getAnswerable()) + "|" + nullSafe(evalCase.getCaseType()) + "|"
                 + nullSafe(evalCase.getRequiredDocIds()) + "|" + nullSafe(evalCase.getAcceptableDocIds()) + "|"
-                + nullSafe(evalCase.getAllowedDocIds()) + "|" + nullSafe(evalCase.getMustNotClaim());
+                + nullSafe(evalCase.getAllowedDocIds()) + "|" + nullSafe(evalCase.getMustNotClaim()) + "|"
+                + nullSafe(evalCase.getChunkLabelVersion());
     }
 
     /**

@@ -40,6 +40,8 @@ public interface KbEvalService {
                    BigDecimal retrievalPrecision, BigDecimal citationRecall, BigDecimal casProxy,
                    BigDecimal overAnswerRate, BigDecimal overRefusalRate,
                    Integer answerMode,
+                   BigDecimal chunkRecall5, BigDecimal ndcg5, BigDecimal chunkPrecision,
+                   Integer labeledCases, Integer chunkLabelVersion,
                    String status, LocalDateTime startedAt, LocalDateTime finishedAt) {
     }
 
@@ -54,7 +56,66 @@ public interface KbEvalService {
      */
     record CaseResultView(String caseCode, String question, String category, Integer difficulty,
                           boolean hit, Integer hitRank, List<Long> topIds,
-                          String verdict, String judgeReason, String answer, String note) {
+                          String verdict, String judgeReason, String answer, String note,
+                          Integer chunkHit, BigDecimal chunkPrecision, BigDecimal ndcg5,
+                          Integer chunkLabels) {
+    }
+
+    /**
+     * 一道题的块级标注视图：候选块 + 已标结果 + 本轮召回的前 topK。
+     *
+     * @param caseCode        用例编码
+     * @param question        题面
+     * @param audience        受众（USER / DOCTOR）
+     * @param expectedPoints  应该提到的要点（JSON 数组原文），标注时对照用
+     * @param requiredDocs    必需文档编码
+     * @param acceptableDocs  可接受文档编码
+     * @param candidates      候选块（必需 ∪ 可接受文档的 READY 块）：人工从这里面挑
+     * @param topIds          刚跑一次检索得到的前 topK 块 ID，界面上高亮"检索实际选中了哪些"
+     * @param labelVersion    当前标注版本
+     */
+    record ChunkLabelView(String caseCode, String question, String audience, String expectedPoints,
+                          List<String> requiredDocs, List<String> acceptableDocs,
+                          List<ChunkCandidateView> candidates, List<Long> topIds, int labelVersion) {
+    }
+
+    /**
+     * 候选块（标注工作台的候选项）。
+     *
+     * @param chunkId     块 ID
+     * @param docId       文档 ID
+     * @param docCode     文档编码，人工核对时比 ID 好认
+     * @param chunkIndex  块在文档内的序号
+     * @param headingPath 标题路径（块所属小节）
+     * @param preview     正文预览（≤240 字）
+     * @param grade       当前标注档位：2 必需 / 1 可替代 / null 未标注
+     * @param note        标注备注
+     * @param retrieved   这次检索是否召回到了它（界面上给"检索已选中"标记）
+     */
+    record ChunkCandidateView(Long chunkId, Long docId, String docCode, Integer chunkIndex,
+                              String headingPath, String preview, Integer grade, String note,
+                              boolean retrieved) {
+    }
+
+    /**
+     * 一条标注的写入入参。
+     *
+     * @param chunkId 块 ID（必须属于该题的必需/可接受文档）
+     * @param grade   2 必需 / 1 可替代；其他值拒绝
+     * @param note    备注（≤200 字）
+     */
+    record ChunkLabelInput(Long chunkId, Integer grade, String note) {
+    }
+
+    /**
+     * 标注进度。
+     *
+     * @param answerableCases 可答题总数（分母）
+     * @param labeledCases    已有块级标注的题数
+     * @param labels          标注行数
+     * @param staleLabels     过期标注数（块已不存在，会让该题块级指标永久为 0）
+     */
+    record LabelProgressView(int answerableCases, int labeledCases, int labels, int staleLabels) {
     }
 
     /**
@@ -74,6 +135,83 @@ public interface KbEvalService {
     record CaseSetView(int version, String contentHash, int caseCount, String note,
                        LocalDateTime createdAt) {
     }
+
+    /**
+     * 一个类别的覆盖情况。
+     *
+     * @param category   类别编码
+     * @param total      启用用例总数
+     * @param difficult1 难度 1 条数
+     * @param difficult2 难度 2 条数
+     * @param difficult3 难度 3 条数
+     * @param negatives  负样本条数
+     * @param ready      该类别是否达到门槛
+     * @param gaps       未达标项的可读说明（空列表表示达标）
+     */
+    record CategoryCoverage(String category, int total, int difficult1, int difficult2, int difficult3,
+                            int negatives, boolean ready, List<String> gaps) {
+    }
+
+    /**
+     * 一个题型的覆盖情况。
+     *
+     * @param caseType   题型编码
+     * @param answerable 1 = 可作答，0 = 负样本
+     * @param total      条数
+     */
+    record TypeCoverage(String caseType, int answerable, int total) {
+    }
+
+    /**
+     * 一个难度档的覆盖情况。
+     *
+     * @param level 难度（1~3）
+     * @param total 条数
+     * @param ratio 占全部用例的比例，形如 {@code "44.8%"}
+     */
+    record DifficultyCoverage(int level, int total, String ratio) {
+    }
+
+    /**
+     * 语料侧的一行：受众 × 类别的已发布文档数与块数。
+     *
+     * @param audience 受众
+     * @param category 类别
+     * @param docs     已发布文档数
+     * @param chunks   已发布文档的块数合计
+     */
+    record CorpusCoverage(String audience, String category, int docs, int chunks) {
+    }
+
+    /**
+     * 评测集覆盖矩阵：题库分布 × 语料规模 × 门槛判定。
+     *
+     * <p>「题够不够」不能只看总数：一个 200 题的评测集如果全是难度 1、没有负样本，
+     * 它测不出任何退化。这个结构把「类别 × 难度」「题型 × 可否作答」「语料规模」并排给出，
+     * 并用固定门槛算出 {@code gaps}——让「评测集还不够用」变成一句可执行的话。</p>
+     *
+     * @param categories      按类别的覆盖
+     * @param types           按题型的分布
+     * @param difficulty      按难度的分布
+     * @param corpus          语料侧（受众 × 类别）
+     * @param answerableCases 可作答用例数
+     * @param negativeCases   负样本数
+     * @param labeledCases    已有块级标注的题数
+     * @param ready           全部类别是否达标
+     * @param gaps            全局未达标项（含类别内的缺口摘要）
+     */
+    record CoverageView(List<CategoryCoverage> categories, List<TypeCoverage> types,
+                        List<DifficultyCoverage> difficulty, List<CorpusCoverage> corpus,
+                        int answerableCases, int negativeCases, int labeledCases,
+                        boolean ready, List<String> gaps) {
+    }
+
+    /**
+     * 计算评测集覆盖矩阵。
+     *
+     * @return 覆盖矩阵与门槛判定
+     */
+    CoverageView coverage();
 
     /**
      * 跑一轮评测。
@@ -114,4 +252,32 @@ public interface KbEvalService {
      * @return 登记后的版本；若当前指纹与最新版本一致，直接返回最新版本（不产生空版本）
      */
     CaseSetView registerCaseSet(Long operatorId, String note);
+
+    /**
+     * 取一道题的块级标注工作台数据。
+     *
+     * @param caseCode 用例编码
+     * @return 候选块 + 当前标注 + 本轮召回结果；用例不存在抛 {@code BIZ_ERROR}
+     */
+    ChunkLabelView chunkLabelView(String caseCode);
+
+    /**
+     * 整题替换一道题的块级标注。
+     *
+     * <p>写入会同时把该题的 {@code chunk_label_version} +1：标注是题库的一部分，
+     * 改标注必须让题库指纹跟着变，否则两轮之间的指标差异无法归因。
+     *
+     * @param operatorId 操作人（RuoYi {@code user_id}）
+     * @param caseCode   用例编码
+     * @param labels     新标注；空集合表示清空该题标注
+     * @return 写入的行数
+     */
+    int saveChunkLabels(Long operatorId, String caseCode, java.util.List<ChunkLabelInput> labels);
+
+    /**
+     * 标注进度（管理端顶部展示）。
+     *
+     * @return 可答题数 / 已标注题数 / 标注行数 / 过期标注数
+     */
+    LabelProgressView labelProgress();
 }

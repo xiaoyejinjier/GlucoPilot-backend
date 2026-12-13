@@ -134,4 +134,92 @@ public class AdminKbEvalController {
      */
     public record CaseSetNoteRequest(String note) {
     }
+
+    @Operation(summary = "块级标注工作台：候选块 + 当前标注 + 本轮召回")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    @GetMapping("/cases/{caseCode}/chunks")
+    /**
+     * 取一道题的标注工作台数据。
+     *
+     * <p>会现跑一次检索：把"检索实际选中了哪几块"和"人标的是哪几块"放在一起，
+     * 才能一眼看出"是标注不对"还是"排序不对"。</p>
+     *
+     * @param caseCode 用例编码（如 {@code Q-U-09}）
+     * @return 候选块、当前标注、本轮 topK
+     */
+    public ApiResponse<?> chunkLabels(@PathVariable String caseCode) {
+        return ApiResponse.ok(evalService.chunkLabelView(caseCode));
+    }
+
+    @Operation(summary = "保存一道题的块级标注（整题替换）")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    @PostMapping("/cases/{caseCode}/chunks")
+    /**
+     * 整题替换标注。
+     *
+     * <p>保存后会 bump 该题的 {@code chunk_label_version}，下一次跑批会被题库闸门拦下——
+     * 这是有意的：标了准，历史数字就不能再直接拿来比。</p>
+     *
+     * @param caseCode 用例编码
+     * @param body     新标注列表；空列表表示清空
+     * @return 写入行数
+     */
+    public ApiResponse<?> saveChunkLabels(@PathVariable String caseCode,
+                                          @RequestBody(required = false) ChunkLabelRequest body) {
+        List<KbEvalService.ChunkLabelInput> labels = body == null || body.labels() == null
+                ? List.of()
+                : body.labels().stream()
+                        .map(item -> new KbEvalService.ChunkLabelInput(item.chunkId(), item.grade(), item.note()))
+                        .toList();
+        return ApiResponse.ok(evalService.saveChunkLabels(SecurityUtils.getUserId(), caseCode, labels));
+    }
+
+    @Operation(summary = "块级标注进度")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    @GetMapping("/label-progress")
+    /**
+     * 标注进度：可答题数 / 已标注题数 / 标注行数 / 过期标注数。
+     *
+     * <p>过期标注要显式暴露（块被重新切过、{@code chunk_id} 已不存在）：
+     * 它们不会报错，只会让某道题的块级指标永久为 0，看起来像"检索退步了"。</p>
+     *
+     * @return 进度
+     */
+    public ApiResponse<?> labelProgress() {
+        return ApiResponse.ok(evalService.labelProgress());
+    }
+
+    @Operation(summary = "评测集覆盖矩阵")
+    @PreAuthorize("@ss.hasPermi('ai:kb:admin')")
+    @GetMapping("/coverage")
+    /**
+     * 评测集覆盖：类别 × 难度、题型 × 可否作答、语料规模，以及未达标项。
+     *
+     * <p>指标好看不等于评测集够用——一个只有简单题、没有负样本的集子会把任何系统都测成满分。
+     * 这个接口把「够不够」的判定固化成门槛（每类别 ≥20 题、难度 3 ≥3 条且占比 ≥10%、负样本 ≥5 条），
+     * 未达标时 {@code ready=false} 并把缺口说成人话。</p>
+     *
+     * @return 覆盖矩阵
+     */
+    public ApiResponse<?> coverage() {
+        return ApiResponse.ok(evalService.coverage());
+    }
+
+    /**
+     * 保存标注的请求体。
+     *
+     * @param labels 标注列表；空表示清空该题
+     */
+    public record ChunkLabelRequest(List<Item> labels) {
+
+        /**
+         * 一条标注。
+         *
+         * @param chunkId 块 ID
+         * @param grade   2 必需 / 1 可替代
+         * @param note    备注（可缺省）
+         */
+        public record Item(Long chunkId, Integer grade, String note) {
+        }
+    }
 }

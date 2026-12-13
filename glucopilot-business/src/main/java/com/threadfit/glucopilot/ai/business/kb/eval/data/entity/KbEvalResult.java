@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
@@ -61,6 +62,22 @@ public class KbEvalResult {
     private String judgedBy;
 
     private Long score;
+
+    /**
+     * 块级命中：前 topK 里是否有 grade≥1 的标注块（1 是 / 0 否 / NULL 表示这题没有块级标注）。
+     *
+     * <p>与 {@link #hit}（文档级）分开存：文档进了 top5 而必需的块没进，正是"文档级满分但答不出"的那种情况。
+     */
+    private Integer chunkHit;
+
+    /** 块级精确率：topK 里 grade≥1 的块占比；没有标注时为 NULL。 */
+    private BigDecimal chunkPrecision;
+
+    /** 块级 nDCG@topK（口径见 {@code KbEvalNdCg}）；没有标注时为 NULL。 */
+    private BigDecimal ndcg5;
+
+    /** 该题标了几个块：0/NULL 表示没标过，不能当成"标了但没命中"。 */
+    private Integer chunkLabels;
 
     private String note;
 

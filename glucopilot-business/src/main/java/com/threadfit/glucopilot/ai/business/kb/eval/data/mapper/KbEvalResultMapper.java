@@ -19,7 +19,7 @@ public interface KbEvalResultMapper extends BaseMapper<KbEvalResult> {
 
     @Select("SELECT id, run_id, case_id, hit, hit_rank, top_ids, answer,"
             + " verdict, judge_reason, judge_model, judge_prompt_ver, judged_at,"
-            + " judged_by, score, note, gmt_create"
+            + " judged_by, score, chunk_hit, chunk_precision, ndcg5, chunk_labels, note, gmt_create"
             + " FROM kb_eval_result WHERE run_id = #{runId} ORDER BY case_id")
     List<KbEvalResult> selectByRun(long runId);
 }

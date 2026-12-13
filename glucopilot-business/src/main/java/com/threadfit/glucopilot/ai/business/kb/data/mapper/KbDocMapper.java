@@ -91,4 +91,18 @@ public interface KbDocMapper extends BaseMapper<KbDoc> {
             + "WHERE id = #{docId} AND is_deleted = 0")
     int releaseCodeAndDelete(@Param("docId") long docId, @Param("docCode") String docCode,
                              @Param("deletedBy") Long deletedBy, @Param("now") LocalDateTime now);
+
+    /**
+     * 语料覆盖：受众 × 类别的已发布文档数与块数（评测覆盖矩阵用）。
+     *
+     * <p>只统计 {@code review_state = 'PUBLISHED'} 的版本：草稿与待审版本不进索引，
+     * 把它们算进「库内块数」会让覆盖矩阵虚高。同一文档若存在多个已发布版本（历史遗留），
+     * 文档数用 {@code DISTINCT} 去重、块数取和，宁可偏高也不漏掉。</p>
+     *
+     * @return 每个（受众, 类别）组合一行
+     */
+    @Select("SELECT d.audience, d.category, COUNT(DISTINCT d.id) AS docs, SUM(v.chunk_count) AS chunks"
+            + " FROM kb_doc d JOIN kb_doc_version v ON v.doc_id = d.id AND v.review_state = 'PUBLISHED'"
+            + " WHERE d.is_deleted = 0 GROUP BY d.audience, d.category ORDER BY d.audience, d.category")
+    List<com.threadfit.glucopilot.ai.business.kb.eval.data.po.KbEvalCorpusStat> selectCorpusStats();
 }

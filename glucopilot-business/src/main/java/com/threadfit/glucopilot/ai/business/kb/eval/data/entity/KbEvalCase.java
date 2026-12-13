@@ -50,6 +50,14 @@ public class KbEvalCase {
      */
     private Integer caseSetVersion;
 
+    /**
+     * 块级标注版本：每次改这道题的块级标注（{@code kb_eval_case_chunk}）+1。
+     *
+     * <p>它进题库指纹（{@code caseFingerprint}）：标注也是题库的一部分，改了标注不 bump 版本，
+     * 两轮之间 chunk_recall/nDCG 的变化就分不清是"检索变了"还是"标准变了"。
+     */
+    private Integer chunkLabelVersion;
+
     /** 单题内容指纹（SHA-256 十六进制）：只用于解释「这一题和登记时哪里不一样」，闸门比对的是整集指纹。 */
     private String contentHash;
 

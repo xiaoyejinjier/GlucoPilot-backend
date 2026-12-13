@@ -7,8 +7,12 @@ import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCase;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCaseSet;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalResult;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalRun;
+import com.threadfit.glucopilot.ai.business.kb.data.entity.KbChunk;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.entity.KbEvalCaseChunk;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseChunkMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalCaseSetMapper;
+import com.threadfit.glucopilot.ai.business.kb.eval.data.po.KbEvalCategoryStat;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalResultMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.data.mapper.KbEvalRunMapper;
 import com.threadfit.glucopilot.ai.business.kb.eval.service.KbEvalAnswerer;
@@ -59,6 +63,15 @@ class KbEvalServiceImplTest {
     private final KbDocMapper docMapper = mock(KbDocMapper.class);
 
     private final KbChunkMapper chunkMapper = mock(KbChunkMapper.class);
+
+    /**
+     * 块级标注 Mapper：默认返回空（没标注），块级指标全为 NULL。
+     * 需要验证块级指标时在用例里显式 when(...selectByCaseIds(any())).
+     */
+    private final KbEvalCaseChunkMapper chunkLabelMapper = mock(KbEvalCaseChunkMapper.class,
+            invocation -> "selectByCaseIds".equals(invocation.getMethod().getName())
+                    ? java.util.List.of()
+                    : org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation));
 
     private final KbRetriever retriever = mock(KbRetriever.class);
 
@@ -496,8 +509,9 @@ class KbEvalServiceImplTest {
      * @return 服务实例
      */
     private KbEvalServiceImpl service() {
+        // 默认"这道题没有块级标注"：块级三指标写 NULL，老用例的断言不需要改
         return new KbEvalServiceImpl(caseMapper, caseSetMapper, runMapper, resultMapper, docMapper, chunkMapper,
-                retriever, jsonUtils, kbProperties, answerer, judge);
+                chunkLabelMapper, retriever, jsonUtils, kbProperties, answerer, judge);
     }
 
     /**
@@ -709,5 +723,192 @@ class KbEvalServiceImplTest {
         entity.setContentHash(hash);
         entity.setCaseCount(1);
         return entity;
+    }
+
+    @Test
+    @DisplayName("块级指标只统计有标注的题：没标注的题不进分母，否则 chunk_recall 会被稀释成无意义的值")
+    void chunkMetricsOnlyCountLabeledCases() {
+        KbEvalCase labeled = evalCase(1L, "Q1", "[\"DM-M-01\"]");
+        labeled.setChunkLabelVersion(3);
+        KbEvalCase plain = evalCase(2L, "Q2", "[\"DM-M-01\"]");
+        when(caseMapper.selectEnabled()).thenReturn(List.of(labeled, plain));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L)), result(passage(102L, 11L)));
+        // 只给 Q1 标：101 命中，Q2 没有标注
+        when(chunkLabelMapper.selectByCaseIds(any())).thenReturn(List.of(chunkLabel(1L, 101L, 11L, 2)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().labeledCases()).isEqualTo(1);
+        assertThat(detail.run().chunkRecall5()).isEqualByComparingTo("1.0000");
+        assertThat(detail.run().ndcg5()).isEqualByComparingTo("1.0000");
+        assertThat(detail.run().chunkPrecision()).isEqualByComparingTo("1.000");
+        assertThat(detail.run().chunkLabelVersion()).isEqualTo(3);
+        // 没标注的那题：块级列必须是 NULL（"没标" ≠ "标了没命中"）
+        List<KbEvalResult> inserted = capturedResults();
+        assertThat(inserted).hasSize(2);
+        assertThat(inserted.get(1).getChunkHit()).isNull();
+        assertThat(inserted.get(1).getChunkLabels()).isNull();
+    }
+
+    @Test
+    @DisplayName("标了必需块但没召回：块级命中为 0、nDCG 为 0，而文档级 Recall 仍然是 1")
+    void chunkMissShowsUpWhileDocLevelStillHits() {
+        KbEvalCase evalCase = evalCase(1L, "Q1", "[\"DM-M-01\"]");
+        when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(retriever.retrieve(any())).thenReturn(result(passage(999L, 11L)));
+        when(chunkLabelMapper.selectByCaseIds(any())).thenReturn(List.of(chunkLabel(1L, 101L, 11L, 2)));
+        captureRun();
+
+        KbEvalService.RunDetail detail = service().run(7L, 5);
+
+        assertThat(detail.run().recall5()).isEqualByComparingTo("1.0000");
+        assertThat(detail.run().chunkRecall5()).isEqualByComparingTo("0.0000");
+        assertThat(detail.run().ndcg5()).isEqualByComparingTo("0.0000");
+        List<KbEvalResult> inserted = capturedResults();
+        assertThat(inserted).hasSize(1);
+        assertThat(inserted.get(0).getChunkHit()).isZero();
+        assertThat(inserted.get(0).getChunkLabels()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("必需块排第一的 nDCG 应高于排第二：nDCG 度量的是排序，不只是命中")
+    void chunkNdCgRewardsBetterRanking() {
+        KbEvalCase evalCase = evalCase(1L, "Q1", "[\"DM-M-01\"]");
+        when(caseMapper.selectEnabled()).thenReturn(List.of(evalCase));
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        when(chunkLabelMapper.selectByCaseIds(any()))
+                .thenReturn(List.of(chunkLabel(1L, 101L, 11L, 2), chunkLabel(1L, 102L, 11L, 1)));
+        captureRun();
+
+        // 必需块在第一位
+        when(retriever.retrieve(any())).thenReturn(result(passage(101L, 11L), passage(102L, 11L)));
+        var best = service().run(7L, 3).run().ndcg5();
+        // 必需块在第二位
+        when(retriever.retrieve(any())).thenReturn(result(passage(102L, 11L), passage(101L, 11L)));
+        var worse = service().run(7L, 3).run().ndcg5();
+
+        assertThat(best).isEqualByComparingTo("1.0000");
+        assertThat(worse).isLessThan(best);
+    }
+
+    @Test
+    @DisplayName("标注块不属于该题的必需/可接受文档时必须拒绝：越界标注会让 chunk_recall 永远为 0")
+    void saveChunkLabelsRejectsChunkOutsideAllowedDocs() {
+        KbEvalCase evalCase = evalCase(1L, "Q1", null);
+        evalCase.setRequiredDocIds("[\"DM-M-01\"]");
+        evalCase.setAcceptableDocIds("[\"DM-M-01\"]");
+        when(caseMapper.selectByCode("Q1")).thenReturn(evalCase);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        KbChunk other = new KbChunk();
+        other.setId(999L);
+        other.setDocId(12L);
+        when(chunkMapper.selectBatchIds(any())).thenReturn(List.of(other));
+
+        assertThatThrownBy(() -> service().saveChunkLabels(7L, "Q1",
+                List.of(new KbEvalService.ChunkLabelInput(999L, 2, null))))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("不属于");
+    }
+
+    @Test
+    @DisplayName("标注档位只接受 2/1：传 0 或 3 必须报错，不能静默存成'未标注'")
+    void saveChunkLabelsRejectsIllegalGrade() {
+        KbEvalCase evalCase = evalCase(1L, "Q1", "[\"DM-M-01\"]");
+        when(caseMapper.selectByCode("Q1")).thenReturn(evalCase);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+
+        assertThatThrownBy(() -> service().saveChunkLabels(7L, "Q1",
+                List.of(new KbEvalService.ChunkLabelInput(101L, 3, null))))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("只能是");
+    }
+
+    @Test
+    @DisplayName("保存标注要整题替换并 bump 标注版本：改标注必须让题库指纹变")
+    void saveChunkLabelsReplacesAndBumpsVersion() {
+        KbEvalCase evalCase = evalCase(1L, "Q1", "[\"DM-M-01\"]");
+        evalCase.setChunkLabelVersion(2);
+        when(caseMapper.selectByCode("Q1")).thenReturn(evalCase);
+        when(docMapper.selectByCodes(any())).thenReturn(List.of(doc(11L, "DM-M-01")));
+        KbChunk chunk = new KbChunk();
+        chunk.setId(101L);
+        chunk.setDocId(11L);
+        chunk.setDocVersion(1);
+        chunk.setChunkIndex(3);
+        when(chunkMapper.selectBatchIds(any())).thenReturn(List.of(chunk));
+
+        int saved = service().saveChunkLabels(7L, "Q1",
+                List.of(new KbEvalService.ChunkLabelInput(101L, 2, "漏服这一块才算必需")));
+
+        assertThat(saved).isEqualTo(1);
+        verify(chunkLabelMapper).deleteByCaseId(1L);
+        ArgumentCaptor<KbEvalCaseChunk> captor = ArgumentCaptor.forClass(KbEvalCaseChunk.class);
+        verify(chunkLabelMapper).insert(captor.capture());
+        assertThat(captor.getValue().getGrade()).isEqualTo(2);
+        assertThat(captor.getValue().getChunkIndex()).isEqualTo(3);
+        assertThat(captor.getValue().getLabeledBy()).isEqualTo(7L);
+        verify(caseMapper).bumpChunkLabelVersion(1L);
+    }
+
+    /** 用 insert 的入参断言"落库的行长什么样"——比读回结果更直接（结果表在这几个用例里没桩）。 */
+    private List<KbEvalResult> capturedResults() {
+        org.mockito.ArgumentCaptor<KbEvalResult> captor = org.mockito.ArgumentCaptor.forClass(KbEvalResult.class);
+        org.mockito.Mockito.verify(resultMapper, org.mockito.Mockito.atLeastOnce()).insert(captor.capture());
+        return captor.getAllValues();
+    }
+
+    @Test
+    @DisplayName("覆盖矩阵：用例太少、缺难题、缺负样本时要给出可读缺口")
+    void coverageReportsGapsWhenCategoryIsTooSmall() {
+        KbEvalCategoryStat product = new KbEvalCategoryStat();
+        product.setCategory("PRODUCT");
+        product.setTotal(4L);
+        product.setDifficult1(3L);
+        product.setDifficult2(1L);
+        product.setDifficult3(0L);
+        product.setNegatives(0L);
+        when(caseMapper.selectCategoryStats()).thenReturn(List.of(product));
+
+        KbEvalService.CoverageView view = service().coverage();
+
+        assertThat(view.ready()).isFalse();
+        assertThat(view.gaps()).anyMatch(gap -> gap.contains("PRODUCT 只有 4 条用例"));
+        assertThat(view.gaps()).anyMatch(gap -> gap.contains("难题（难度 3）只有 0 条"));
+        assertThat(view.gaps()).anyMatch(gap -> gap.contains("负样本只有 0 条"));
+        assertThat(view.categories()).singleElement()
+                .satisfies(category -> assertThat(category.ready()).isFalse());
+        assertThat(view.difficulty()).extracting(KbEvalService.DifficultyCoverage::level)
+                .containsExactly(1, 2, 3);
+    }
+
+    @Test
+    @DisplayName("覆盖矩阵：门槛全达标时 ready 为真且 gaps 为空")
+    void coverageReadyWhenThresholdsMet() {
+        KbEvalCategoryStat medical = new KbEvalCategoryStat();
+        medical.setCategory("MEDICAL");
+        medical.setTotal(30L);
+        medical.setDifficult1(10L);
+        medical.setDifficult2(14L);
+        medical.setDifficult3(6L);
+        medical.setNegatives(6L);
+        when(caseMapper.selectCategoryStats()).thenReturn(List.of(medical));
+
+        KbEvalService.CoverageView view = service().coverage();
+
+        assertThat(view.ready()).isTrue();
+        assertThat(view.gaps()).isEmpty();
+        assertThat(view.answerableCases()).isEqualTo(24);
+        assertThat(view.negativeCases()).isEqualTo(6);
+    }
+    private KbEvalCaseChunk chunkLabel(Long caseId, Long chunkId, Long docId, int grade) {
+        KbEvalCaseChunk label = new KbEvalCaseChunk();
+        label.setCaseId(caseId);
+        label.setChunkId(chunkId);
+        label.setDocId(docId);
+        label.setGrade(grade);
+        return label;
     }
 }

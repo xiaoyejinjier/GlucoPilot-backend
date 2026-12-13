@@ -40,6 +40,20 @@ public interface KbChunkMapper extends BaseMapper<KbChunk> {
             + "WHERE doc_id = #{docId} AND doc_version = #{docVersion} ORDER BY chunk_index ASC")
     List<KbChunk> selectByDocVersion(@Param("docId") long docId, @Param("docVersion") int docVersion);
 
+    /**
+     * 一批文档的 READY 块（标注工作台的候选项）。
+     *
+     * <p>只取 {@code vector_state = READY}：还没算向量的块不会被检索命中，把它们列成候选只会
+     * 让人标了却永远命不中。
+     *
+     * @param docIds 文档 ID 集合
+     * @return 块列表（按文档、块序号排序）；没有则空列表
+     */
+    @Select("<script>SELECT id, doc_id, doc_version, chunk_index, heading_path, content, char_count, "
+            + "chunk_state, vector_state FROM kb_chunk WHERE chunk_state = 'ACTIVE' AND vector_state = 'READY' "
+            + "AND doc_id IN <foreach collection='docIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + " ORDER BY doc_id, chunk_index</script>")
+    List<KbChunk> selectReadyByDocIds(@Param("docIds") Collection<Long> docIds);
     /** 正文变了：覆盖内容并回落 {@code PENDING}（id 不变，引用与面包屑都不破）。 */
     @Update("UPDATE kb_chunk SET chunk_index = #{chunk.chunkIndex}, heading_path = #{chunk.headingPath}, "
             + "content = #{chunk.content}, content_hash = #{chunk.contentHash}, token_estimate = #{chunk.tokenEstimate}, "

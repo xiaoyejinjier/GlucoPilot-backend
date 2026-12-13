@@ -18,3 +18,10 @@ glucopilot:
     secret-key: ${MINIO_SECRET_KEY:${OSS_ACCESS_KEY_SECRET:}}
     bucket: ${MINIO_BUCKET:${OSS_BUCKET:}}
     region: ${OSS_REGION:}
+# 生产不暴露接口文档：/v3/api-docs 与 Swagger UI 会把全量接口清单（含 /admin/**）交给访问者。
+# 本地与测试 profile 不设这段，开发时照常使用 http://localhost:8091/swagger-ui/index.html。
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

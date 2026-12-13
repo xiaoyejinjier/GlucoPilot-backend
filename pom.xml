@@ -34,7 +34,7 @@
         <poi.version>5.5.1</poi.version>
         <velocity.version>2.3</velocity.version>
         <jaxb-api.version>2.3.1</jaxb-api.version>
-        <springdoc.version>3.1.0</springdoc.version>
+        <springdoc.version>3.1.1</springdoc.version>
     </properties>
 
     <!-- 依赖声明 -->
